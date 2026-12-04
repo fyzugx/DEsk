@@ -7,6 +7,7 @@
   python3,
   wayland-scanner,
   makeWrapper,
+  wrapGAppsHook3,
   desktop-file-utils,
   wlroots,
   cairo,
@@ -26,6 +27,7 @@
   pam,
   libxcb,
   libxcb-wm,
+  gtk3,
   bash,
   coreutils,
   curl,
@@ -78,8 +80,8 @@ in
 stdenv.mkDerivation (finalAttrs: {
   pname = "desk";
   # the same as meson.build's version; desk --version names the release
-  # by it (0.2.0 is "DEsk v0.2", 0.2.1 "DEsk v0.2.1")
-  version = "0.2.1";
+  # by it (0.2.0 is "DEsk v0.2", 0.2.1 "DEsk v0.2.1", 0.2.2 "DEsk v0.2.2")
+  version = "0.2.2";
 
   # Build the source alongside this packaging, not a separate release download.
   src = lib.cleanSourceWith {
@@ -95,6 +97,7 @@ stdenv.mkDerivation (finalAttrs: {
     python3
     wayland-scanner
     makeWrapper
+    wrapGAppsHook3
   ];
   nativeInstallCheckInputs = [ desktop-file-utils ];
   buildInputs = [
@@ -115,7 +118,12 @@ stdenv.mkDerivation (finalAttrs: {
     pam
     libxcb
     libxcb-wm
+    # desk-mat (the mat's pictures), desk-look (the drawer's looks) and
+    # desk-notepad are built only with GTK 3
+    gtk3
   ];
+  # The programs are wrapped in postFixup, below.
+  dontWrapGApps = true;
 
   postPatch = ''
     # A derivation cannot write to the host's /etc. The NixOS module installs
@@ -175,20 +183,32 @@ stdenv.mkDerivation (finalAttrs: {
     # basename unchanged instead of renaming it to .desk-wrapped.
     mkdir -p "$out/libexec"
     mv "$out/bin/desk" "$out/libexec/desk"
-    for program in "$out"/bin/*; do
-      wrapProgram "$program" \
-        --prefix PATH : "$out/bin" \
-        --suffix PATH : "${runtimePath}" \
-        --prefix XDG_DATA_DIRS : "$out/share:${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name}:/run/current-system/sw/share:/usr/local/share:/usr/share" \
-        --prefix GIO_EXTRA_MODULES : "${lib.getLib dconf}/lib/gio/modules" \
-        --set-default WLR_XWAYLAND "${xwayland}/bin/Xwayland"
-    done
-    makeWrapper "$out/libexec/desk" "$out/bin/desk" \
-      --prefix PATH : "$out/bin" \
-      --suffix PATH : "${runtimePath}" \
-      --prefix XDG_DATA_DIRS : "$out/share:${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name}:/run/current-system/sw/share:/usr/local/share:/usr/share" \
-      --prefix GIO_EXTRA_MODULES : "${lib.getLib dconf}/lib/gio/modules" \
+  '';
+
+  # Wrapped here, after gappsWrapperArgsHook (a pre-fixup phase) has gathered
+  # what GTK needs. Only the GTK 3 programs are given it: the compositor and
+  # the scripts would hand it on to every program they start.
+  postFixup = ''
+    deskWrapperArgs=(
+      --prefix PATH : "$out/bin"
+      --suffix PATH : "${runtimePath}"
+      --prefix XDG_DATA_DIRS : "$out/share:${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name}:/run/current-system/sw/share:/usr/local/share:/usr/share"
+      --prefix GIO_EXTRA_MODULES : "${lib.getLib dconf}/lib/gio/modules"
       --set-default WLR_XWAYLAND "${xwayland}/bin/Xwayland"
+    )
+    for program in "$out"/bin/*; do
+      case "$(basename "$program")" in
+        # the file chooser needs GTK's settings schemas, the pictures
+        # gdk-pixbuf's loaders
+        desk-mat | desk-look | desk-notepad)
+          wrapProgram "$program" "''${deskWrapperArgs[@]}" "''${gappsWrapperArgs[@]}"
+          ;;
+        *)
+          wrapProgram "$program" "''${deskWrapperArgs[@]}"
+          ;;
+      esac
+    done
+    makeWrapper "$out/libexec/desk" "$out/bin/desk" "''${deskWrapperArgs[@]}"
   '';
 
   doInstallCheck = true;
@@ -212,6 +232,11 @@ stdenv.mkDerivation (finalAttrs: {
     grep -Fx "chooser_cmd=$out/bin/desk-screen-chooser" "$out/share/desk/xdg-desktop-portal-wlr/DEsk"
     test -x "$out/bin/desk-screen-chooser"
     test -x "$out/bin/desk-report"
+    # the GTK 3 programs (the Choose and Lay them buttons run desk-mat)
+    test -x "$out/bin/desk-mat"
+    test -x "$out/bin/desk-look"
+    test -x "$out/bin/desk-notepad"
+    test -f "$out/share/applications/desk-notepad.desktop"
     test "$(printf 'HEADLESS-1\n' | "$out/bin/desk-screen-chooser")" = HEADLESS-1
     "$out/bin/desk-report" --help | grep -F desk-report
     test -f "$out/share/desk/pam/desk"

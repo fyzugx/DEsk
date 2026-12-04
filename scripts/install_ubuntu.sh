@@ -268,7 +268,7 @@ app|archives: zip|zip
 app|archives: unzip|unzip
 app|music and video (Parole)|parole
 set|asking for passwords (MATE polkit agent)|mate-polkit
-set|keeping passwords (keyring)|gnome-keyring
+set|keeping passwords (keyring, or KWallet)|gnome-keyring kwallet6 libkf5wallet-bin
 set|keyring: unlocked at login|libpam-gnome-keyring
 app|networks (applet; it brings NetworkManager)|network-manager-applet network-manager-gnome
 set|networks: connection editor|nm-connection-editor network-manager-gnome
@@ -301,6 +301,16 @@ set|theme, icons and cursor (nwg-look)|nwg-look gnome-tweaks
 set|Qt 6 programs dressed as the GTK ones|qt6-gtk-platformtheme
 set|Qt 5 programs dressed as the GTK ones|qt5-gtk-platformtheme
 '
+# The passwords: gnome-keyring, unless KWallet is here (Plasma's), which
+# keeps them then -- the row names it. Installed beside it, gnome-keyring
+# starts itself in every session whatever the desktop, and takes the
+# Secret Service from KWallet in Plasma too; so it is left out, and its
+# PAM module with it, and Seahorse, which would bring it in here: KWallet's
+# own manager instead.
+if ! installed gnome-keyring && { installed kwallet6 || installed libkf5wallet-bin; }; then
+	LIST=$(printf '%s\n' "$LIST" | grep -v '|libpam-gnome-keyring$' \
+		| sed 's/^set|passwords and keys (Seahorse)|seahorse$/set|passwords and keys (KWallet Manager)|kwalletmanager/')
+fi
 # IBus, for every desk: Shell Settings' Input method opens its setup, and
 # DEsk hands it the keys itself -- unless fcitx5 is here, which someone has
 # chosen (and whose own setup that row opens then).

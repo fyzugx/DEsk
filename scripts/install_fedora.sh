@@ -262,7 +262,7 @@ app|archives: unzip|unzip
 app|music and video (Parole)|parole
 app|web browser (Firefox)|firefox
 set|asking for passwords (MATE polkit agent)|mate-polkit
-set|keeping passwords (keyring)|gnome-keyring
+set|keeping passwords (keyring, or KWallet)|gnome-keyring kf6-kwallet kf5-kwallet
 set|keyring: unlocked at login|gnome-keyring-pam
 app|networks (applet; it brings NetworkManager)|network-manager-applet
 set|networks: connection editor|nm-connection-editor
@@ -292,6 +292,14 @@ set|theme, icons and cursor (GNOME Tweaks)|gnome-tweaks
 set|Qt 6 programs dressed as the GTK ones|qt6-qtbase-gui
 set|Qt 5 programs dressed as the GTK ones|qt5-qtbase-gui
 '
+# The passwords: gnome-keyring, unless KWallet is here (Plasma's), which
+# keeps them then -- the row names it. Installed beside it, gnome-keyring
+# starts itself in every session whatever the desktop, and takes the
+# Secret Service from KWallet in Plasma too; so it is left out, and its
+# PAM module with it.
+if ! installed gnome-keyring && { installed kf6-kwallet || installed kf5-kwallet; }; then
+	LIST=$(printf '%s\n' "$LIST" | grep -v '|gnome-keyring-pam$')
+fi
 # IBus, for every desk: Shell Settings' Input method opens its setup, and
 # DEsk hands it the keys itself -- unless fcitx5 is here, which someone has
 # chosen (and whose own setup that row opens then).

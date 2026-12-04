@@ -526,5 +526,7 @@ const struct desk_thing desk_thing_clipboard = {
 	.drawer_item = cb_drawer_item,
 	.in_drawer = cb_in_drawer,
 	.take_out = cb_take_out,
+	/* (as the calculator is: 2026-12-02, #76) */
+	.q_when_last = true,
 	.put_away = cb_put_away,
 };

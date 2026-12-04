@@ -14,7 +14,7 @@ iOS 6 のころのように画面の中の物を本物そっくりに描く考�
 部屋はレイトレースで描かれ、一つの電気スタンドがそのすべてを照らします。
 フラットな懐古スキンではなく、ウォルナットの木目・引き出しのフェルト・紙の繊維・レザーのステッチをピクセル単位で組んでいます。
 
-**v0.2.1 (BETA)** — v0.2 の直しの版です（遅めの機械とタッチでの Control Panel の鍵と蓋、開けた蓋の上の縁、引き出しの動きに合う音）。v0.2 は机の道具が増えた版です（電卓、打つのも書くのもできるノート、録画もできる Print のカメラ、古い電話になった動画の小窓）。タッチ・画面のタイプライター・ペンと手書き・画面の自動回転、四つの区画に作り直した Control Panel、木とステインと机のマット、お気に入り・クリップボード・引き出しの見た目も。直したこと・中身・分かっている制限は [RELEASE-NOTES.ja.md](RELEASE-NOTES.ja.md) に。
+**v0.2.2 (BETA)** — v0.2.1 の直しの版です（ログアウトでログインが closing のまま残る件、Super+Q とクリップボード、KWallet のある機械の gnome-keyring、Nix のパッケージ、数分ごとの一瞬の止まり、DISPLAY と Super+P は 5 秒待ってから切り替える、GPU が無い時のログアウトでの落ちと、すぐ消える言葉）。v0.2 は机の道具が増えた版です（電卓、打つのも書くのもできるノート、録画もできる Print のカメラ、古い電話になった動画の小窓）。タッチ・画面のタイプライター・ペンと手書き・画面の自動回転、四つの区画に作り直した Control Panel、木とステインと机のマット、お気に入り・クリップボード・引き出しの見た目も。直したこと・中身・分かっている制限は [RELEASE-NOTES.ja.md](RELEASE-NOTES.ja.md) に。
 
 ホームページ： https://fyzugx.github.io/DEsk/ （ハイライト、ブラウザで触れる机、インストールの手順、よくある質問）
 
@@ -873,7 +873,7 @@ sudo apt install gcc libc6-dev meson ninja-build pkg-config python3 \
 | | 最低 | 推奨 |
 | --- | --- | --- |
 | CPU | x86-64 の 2 コア（1 コアでも動きます） | 4 コア以上 |
-| メモリ | 4 GB（DEsk 自身は 200〜450 MB） | 8 GB 以上（ブラウザなどのため） |
+| メモリ | 4 GB（DEsk 自身は GPU なしで約 370 MB、GPU ありで 530〜700 MB。1920×1080 の Ultra は最大 900 MB ほど。下の「メモリ」） | 8 GB 以上（ブラウザなどのため） |
 | GPU | 無くても動きます（初回の部屋の焼き上げが長くなります） | OpenGL ES 3.0 と GBM の使えるもの（Mesa の Intel・AMD・Nouveau、VM の SVGA3D でも） |
 | 画面 | 800×600（部屋ごと縮み、札の小さな字はとても小さくなります。下の「狭い画面」） | 1366×768 以上（設計の基準は 1440×900） |
 | ディスク | 約 1 GB（`--bare`。`--no-apps` は Shell Settings が開くプログラムの分さらに） | 約 2〜2.7 GB（おすすめのプログラムも全部） |
@@ -899,6 +899,23 @@ MemoryMax と `taskset` で絞る）:
 
 （2D フォールバックはアニメーションが無いので、同じ操作でもフレームの数が少なくなります。
 部屋を焼いている間、机は変わるものが無ければ描き直さないので、その間のフレームもありません。）
+
+**メモリ**（2026-12-02 に測り直し）：上の表の「ピークのメモリ」は 2026-10-09（v0.1）のもので、
+今はこれより多く使います。入れ子の机（画面の合成は CPU の pixman、「GPU」の行は部屋を VMware の
+SVGA3D で焼く）で Mousepad を 2 つ開き、毎分、本棚・Control Panel・引き出し・クリップボード・
+ポストを開け閉めして Alt+Tab、DEsk 自身の分を 30 秒ごとに読みました。
+
+| 条件 | 落ち着いた値 | ピーク |
+| --- | --- | --- |
+| 1440×900、GPU なし、2D フォールバック（GPU が無い時の既定）、10 分 | 371 MB | 371 MB |
+| 1440×900、GPU なし、Low、10 分 | 373 MB | 470 MB |
+| 1440×900、GPU、Low、10 分 | 529 MB | 573 MB |
+| 1440×900、GPU、Ultra、10 分 | 681 MB | 681 MB |
+| 1920×1080、GPU、Medium、40 分 | 662 MB | 699 MB |
+| 1920×1080、GPU、Ultra、10 分 | 842〜912 MB | 913 MB |
+
+どれも数分で落ち着き、その後は増えませんでした（1920×1080 の Medium は、4 分目から 40 分目まで
+661〜662 MB）。
 
 **2010 年ごろの機械を真似て**（2026-10-10）：2 CPU に CPUQuota 25%（周期 2 ms。1 スレッドが
 この機械の 4 分の 1 ほど、2010 年ごろのノートの 1 コアくらい）、メモリ 2 GB、部屋は CPU で
@@ -1061,7 +1078,7 @@ sudo apt install ./desk-desktop_*_all.deb
 | 画面・見た目・既定のプログラム | wdisplays、nwg-look（Ubuntu 24.04 と Fedora では GNOME Tweaks）、Xfce の MIME の設定（xfce4-settings） |
 | 印刷 | system-config-printer、CUPS |
 | 知らせ | udiskie（メモリスティック）、poweralertd（電池。Arch は batsignal、Fedora には無い）、package-update-indicator（更新。Debian・Ubuntu） |
-| 管理 | QDirStat（ディスクの使用量）、LXQt の日付と時刻・ユーザー、mugshot（名前と写真）、seahorse（パスワードと鍵）、gnome-packagekit（プログラムの追加と削除）、Back In Time（バックアップ）、Xfce タスクマネージャ、hardinfo2（このコンピュータについて）。Arch では QDirStat と Back In Time が AUR なので baobab と Déjà Dup。Fedora には mugshot が無い |
+| 管理 | QDirStat（ディスクの使用量）、LXQt の日付と時刻・ユーザー、mugshot（名前と写真）、seahorse（パスワードと鍵。KWallet がある機械ではパスワードは KWallet が持ち、gnome-keyring は入れない。Debian・Ubuntu では seahorse の代わりに KWallet Manager）、gnome-packagekit（プログラムの追加と削除）、Back In Time（バックアップ）、Xfce タスクマネージャ、hardinfo2（このコンピュータについて）。Arch では QDirStat と Back In Time が AUR なので baobab と Déjà Dup。Fedora には mugshot が無い |
 | 足回り（見えないもの） | colord（色）、mesa-utils（hardinfo2 が使う）、Qt の Wayland プラグイン（qt6-wayland・qtwayland5）、昔ながらの色付きアイコン（adwaita-icon-theme-legacy。Ubuntu 24.04 は Yaru。Back In Time が要る） |
 | パスワード | MATE の認証エージェント、GNOME キーリング |
 | 足回り | xdg-desktop-portal（wlr・gtk）、Xwayland、xdg-user-dirs、xdg-utils、wl-clipboard、grim、ffmpeg、curl |
@@ -2436,7 +2453,7 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 | **THIS COMPUTER** | | | |
 | Your name and picture | | | mugshot（玄関の札とログイン画面。Fedora には無い） |
 | Users | | | lxqt-admin-user |
-| Passwords and keys | | | seahorse |
+| Passwords and keys | | | seahorse → KWallet Manager（kwalletmanager5。KWallet がある機械） |
 | Adding and removing programs | | | gnome-packagekit（gpk-application）→ GNOME Software |
 | Backups | | | Back In Time → Déjà Dup（Arch は Déjà Dup） |
 | What the computer is doing | | | Xfce タスクマネージャ → GNOME システムモニター |

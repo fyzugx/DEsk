@@ -314,7 +314,10 @@ static const struct prog P_INPUT[] = { { "ibus-setup" }, { "fcitx5-config-qt" },
 static const struct prog P_TIME[] = { { "lxqt-admin-time" }, { NULL } };
 static const struct prog P_FACE[] = { { "mugshot" }, { NULL } };
 static const struct prog P_USERS[] = { { "lxqt-admin-user" }, { NULL } };
-static const struct prog P_KEYS[] = { { "seahorse" }, { NULL } };
+/* (KWallet's manager where KWallet keeps them, and Seahorse is not there: the installers
+ * leave gnome-keyring out beside it, which Debian's Seahorse would bring) */
+static const struct prog P_KEYS[] = { { "seahorse" }, { "kwalletmanager5" }, { "kwalletmanager" },
+	{ NULL } };
 static const struct prog P_SOFTWARE[] = { { "gpk-application" }, { "gnome-software" }, { NULL } };
 static const struct prog P_BACKUP[] = { { "backintime-qt" }, { "deja-dup" }, { NULL } };
 static const struct prog P_TASKS[] = { { "xfce4-taskmanager" }, { "gnome-system-monitor" },

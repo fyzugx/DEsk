@@ -138,6 +138,10 @@ report() {
 	for f in /etc/xdg/desk/shell.conf "${XDG_CONFIG_HOME:-$HOME/.config}/desk/shell.conf"; do
 		[ -r "$f" ] && { echo "-- $f"; grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$'; }
 	done
+	# where the desk played its sounds (the sound server, ALSA, or nowhere):
+	# said once, at the start, which the end of session.log below leaves out
+	said=$(grep -h 'desk: sound: ' "$state/session.log" 2>/dev/null | head -n 6)
+	echo "${said:-sound: nothing said in session.log}"
 
 	section "Did DEsk fall? (coredumpctl)"
 	if command -v coredumpctl >/dev/null 2>&1; then

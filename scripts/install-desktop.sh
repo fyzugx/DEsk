@@ -62,7 +62,7 @@ core|archives: unzip|unzip
 core|music and video (Parole)|parole
 core|web browser (Firefox)|firefox-esr firefox MozillaFirefox
 core|asking for passwords (MATE polkit agent)|mate-polkit
-core|keeping passwords (keyring)|gnome-keyring
+core|keeping passwords (keyring, or KWallet)|gnome-keyring kwallet kwallet6 libkf5wallet-bin kf6-kwallet kf5-kwallet kwalletd6 kwalletd5
 core|keyring: unlocked at login|libpam-gnome-keyring gnome-keyring-pam|apt dnf zypper
 core|networks (NetworkManager)|network-manager NetworkManager networkmanager
 core|networks: the applet in the tray|network-manager-applet network-manager-gnome NetworkManager-applet
@@ -169,6 +169,24 @@ elif command -v zypper >/dev/null 2>&1; then
 else
 	echo "install-desktop.sh: no apt, dnf, pacman or zypper here; the list is in this script" >&2
 	exit 1
+fi
+
+# The passwords: gnome-keyring, unless KWallet is here (Plasma's), which
+# keeps them then -- the row names it. Installed beside it, gnome-keyring
+# starts itself in every session whatever the desktop, and takes the
+# Secret Service from KWallet in Plasma too; so it is left out, and its
+# PAM module with it, and with apt Seahorse, which would bring it in there:
+# KWallet's own manager instead.
+if ! have gnome-keyring; then
+	for n in kwallet kwallet6 libkf5wallet-bin kf6-kwallet kf5-kwallet kwalletd6 kwalletd5; do
+		if have "$n"; then
+			LIST=$(printf '%s\n' "$LIST" | grep -v '^core|keyring: unlocked at login|')
+			if [ "$pm" = apt ]; then
+				LIST=$(printf '%s\n' "$LIST" | sed 's/^core|passwords and keys (Seahorse)|seahorse$/core|passwords and keys (KWallet Manager)|kwalletmanager/')
+			fi
+			break
+		fi
+	done
 fi
 
 list=$(mktemp)

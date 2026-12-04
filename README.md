@@ -2,7 +2,7 @@
 
 # DEsk
 
-**v0.2.1 (BETA)** -- fixes for v0.2: the Control Panel's key and lid on a slower machine and on a touch screen, the top edge of the opened lid, and the drawer's sounds in time with the drawer. v0.2 brought new things to the desk: a calculator, one notebook to type and write in, Print as a camera that also films, and picture-in-picture as an old phone; touch, an on-screen typewriter, a pen and handwriting, and a screen that turns with the machine; the Control Panel redesigned in four; woods, stains and desk mats; favourites, a clipboard and looks for the drawer. See [RELEASE-NOTES.md](RELEASE-NOTES.md).
+**v0.2.2 (BETA)** -- fixes for v0.2.1: logging out that could leave the login closing, Super+Q and the clipboard, gnome-keyring beside KWallet, the Nix package, a short stand-still every few minutes, DISPLAY and Super+P waiting five seconds before they switch the screens, and without a GPU, a crash on logging out and words gone too fast to read. v0.2 brought new things to the desk: a calculator, one notebook to type and write in, Print as a camera that also films, and picture-in-picture as an old phone; touch, an on-screen typewriter, a pen and handwriting, and a screen that turns with the machine; the Control Panel redesigned in four; woods, stains and desk mats; favourites, a clipboard and looks for the drawer. See [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
 Homepage: https://fyzugx.github.io/DEsk/ -- the highlights, a desk you can try in your browser, the install steps and an FAQ.
 
@@ -221,8 +221,8 @@ browser, a file manager and a text editor. The drawer's things and
   settings, borrowed programs, sounds, the room, things on the desk.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) -- every setting, file and
   environment variable.
-- [RELEASE-NOTES.md](RELEASE-NOTES.md) -- what is in v0.2.1 and v0.2, and what
-  is known not to work yet.
+- [RELEASE-NOTES.md](RELEASE-NOTES.md) -- what is in v0.2.2, v0.2.1 and v0.2,
+  and what is known not to work yet.
 - [docs/design.md](docs/design.md) -- the full development log (in Japanese).
 
 ## As a desktop
@@ -266,7 +266,7 @@ Ubuntu the same set is also one package:
 | displays, looks, defaults | wdisplays, nwg-look (GNOME Tweaks on Ubuntu 24.04 and Fedora), Xfce's MIME settings |
 | printing | system-config-printer, CUPS |
 | notices | udiskie (memory sticks mounted, with a letter), poweralertd (low battery; batsignal on Arch; none on Fedora), package-update-indicator (updates; Debian and Ubuntu) |
-| looking after the machine | QDirStat (disk usage), LXQt's date and time and users, Mugshot (your name and picture), Seahorse (passwords and keys), gnome-packagekit (adding and removing programs), Back In Time (backups), Xfce Task Manager, hardinfo2 (about this computer); baobab and Deja Dup on Arch; no Mugshot on Fedora |
+| looking after the machine | QDirStat (disk usage), LXQt's date and time and users, Mugshot (your name and picture), Seahorse (passwords and keys; where KWallet is installed, it keeps the passwords, gnome-keyring is not added, and Debian and Ubuntu get KWallet Manager in Seahorse's place), gnome-packagekit (adding and removing programs), Back In Time (backups), Xfce Task Manager, hardinfo2 (about this computer); baobab and Deja Dup on Arch; no Mugshot on Fedora |
 | passwords | MATE's polkit agent, GNOME Keyring |
 | plumbing | xdg-desktop-portal (wlr, gtk), Xwayland, xdg-user-dirs, xdg-utils, wl-clipboard, grim, ffmpeg, curl |
 | looks | Qt's GTK platform theme, so Qt programs match the GTK ones |
@@ -426,11 +426,15 @@ advance (then it is cached).
 | | minimum | recommended |
 | --- | --- | --- |
 | CPU | 2 x86-64 cores (1 works) | 4 cores or more |
-| memory | 4 GB (DEsk itself 200-450 MB) | 8 GB or more |
+| memory | 4 GB (DEsk itself about 370 MB without a GPU, 530-700 MB with one, up to about 900 MB at Ultra on 1920x1080) | 8 GB or more |
 | GPU | none needed (a long first login) | OpenGL ES 3.0 with GBM (Mesa Intel, AMD, Nouveau; VMware's SVGA3D) |
 | screen | 800x600 (the whole room shrinks; small labels get very small) | 1366x768 or more (1440x900 is the size it was designed at) |
 | disk | about 1 GB (`--bare`; `--no-apps` adds what Shell Settings opens) | 2-2.7 GB with the whole set |
 | system | Debian 13, Ubuntu 24.04 / 26.04 LTS, Arch Linux, Fedora 43 / 44 | the same |
+
+The memory is what DEsk itself held after 10-40 minutes of use (nested, the
+screen put together on the CPU; 2026-12-02). It levels off within a few
+minutes and stays there.
 
 ## Build
 

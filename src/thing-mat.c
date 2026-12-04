@@ -39,7 +39,8 @@ extern const struct desk_thing desk_thing_mat;
 
 #define REACH_PT 30.0       /* how near its corner, along both edges, the hand has it */
 #define PEEK_PT 26.0        /* how far a corner turns up under a hand resting on it */
-#define PEEK_AFTER_S 0.14   /* and how long the hand rests there first */
+#define PEEK_AFTER_S 0.14   /* and how long the hand rests there first (desk_read_sec: a hand's while,
+                             * not the desk's, which in 2D would have it up as the hand went by) */
 #define LIFT_PT 120.0       /* how far it is turned up, held */
 #define TURN_UP_S 0.18      /* how long turning it up or down takes */
 #define HELD_LIFT_PT 14.0   /* a print in the hand stands this far off the desk */
@@ -49,7 +50,7 @@ extern const struct desk_thing desk_thing_mat;
 
 static struct {
 	int hover;               /* the corner the hand is on, lying flat: -1 */
-	double hover_at;         /* since when */
+	double hover_at;         /* since when (desk_read_sec) */
 	int corner;              /* the corner turned up: under the hand, or held; -1 */
 	bool lifted;             /* held up, what is under it to be moved */
 	double cut_from, cut_to, cut_at;   /* how far it is turned up, in points, on its way */
@@ -503,7 +504,7 @@ static enum desk_thing_hold mat_drag(struct desk_server *server)
 			unpeek(server);
 		}
 		m.hover = corner;
-		m.hover_at = monotonic_sec();
+		m.hover_at = desk_read_sec();
 		server_schedule_frames(server);
 	}
 	if (corner >= 0) {
@@ -654,7 +655,7 @@ static void mat_tick(struct desk_server *server)
 	}
 	/* the hand resting on a corner turns it up */
 	if (!m.lifted && m.hover >= 0 && m.corner != m.hover
-		&& monotonic_sec() - m.hover_at >= PEEK_AFTER_S) {
+		&& desk_read_sec() - m.hover_at >= PEEK_AFTER_S) {
 		peek(server, m.hover);
 	} else if (!m.lifted && m.hover >= 0 && m.corner == m.hover && m.cut_to < PEEK_PT * 0.5) {
 		turn_to(server, PEEK_PT);   /* come back to it on its way down */

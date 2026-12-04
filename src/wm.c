@@ -1408,7 +1408,7 @@ struct desk_server {
 	 * slow to make the rest), when the count reached the end. */
 	bool boot_on, boot_lamp;
 	double boot_t0, boot_at, boot_p, boot_light, boot_floor;
-	double boot_desk_at, boot_done_at, boot_warm_at;
+	double boot_desk_at, boot_done_at, boot_warm_at;   /* boot_done_at: read_sec */
 	bool first_frame_logged, boot_lit;
 	unsigned views_logged;   /* the views whose coming up is in the log, a bit each */
 	bool soft_render;    /* the screen put together on the processor (pixman) */
@@ -1583,7 +1583,12 @@ struct desk_server {
 	int screens_mode;
 	struct wlr_output *screens_home;
 	int screens_said;
-	double screens_said_at;
+	double screens_said_at;     /* read_sec */
+	/* the way the presses have come round to, made when they have been let be SCREENS_WAIT
+	 * seconds (screens_wait) */
+	bool screens_picking;
+	int screens_pick;
+	struct wl_event_source *screens_wait;
 	/* the wireless aerial, going up and down on its motor with the lever */
 	double cc_ant, cc_ant_from, cc_ant_to, cc_ant_start, cc_ant_dur;
 	int cc_ant_moving, cc_ant_snd;
@@ -1708,6 +1713,7 @@ struct desk_server {
 	bool lock_picture_tried, lock_hand;
 	double lock_films_at;   /* the door's moves last asked to be filmed ahead */
 	int lock_films_asked;   /* and for what (lock_films), or -1 */
+	double lock_films_held_at;   /* since when they have waited for the hand to rest, or 0 */
 	char lock_name[128];
 	cairo_surface_t *lock_picture, *lock_inside;
 	struct wlr_scene_tree *layer_lock;
@@ -1804,6 +1810,9 @@ struct desk_server {
 	bool hand_unseen;
 	bool touch_woke;
 	uint32_t over_all_button;
+	/* the thing the hand was last at, or last taken out: none once a window is clicked or
+	 * given the keys, or anything else is (Super+Q puts away one with q_when_last) */
+	const struct desk_thing *hand_last;
 	struct wlr_output *finger_screen;   /* where a finger last was (only compared, and looked for) */
 	/* The keyboard on the screen: its layer, and the line what is typed in keeps above */
 	struct wlr_scene_tree *layer_keys;
@@ -2874,6 +2883,23 @@ static double hand_sec(void)
 {
 	return real_sec() / g_time_slow;
 }
+
+/* The clock a word put up to be read is timed by, and a wait for you to make up your mind: the
+ * wall's -- the motion setting, and 2D's hundredth, are how fast things move, not how long it
+ * takes to read or to choose -- except under DESK_SLOW, as the fingers'. */
+static double read_sec(void)
+{
+	return real_sec() / g_time_slow;
+}
+
+double desk_read_sec(void)
+{
+	return read_sec();
+}
+
+/* DISPLAY and Super+P: how long the way the presses have come round to waits, left be, before
+ * the screens are made so (2026-12-03, the owner) */
+#define SCREENS_WAIT 5.0
 
 /* How many seconds on the clock a span of the desk's own time is. */
 static double real_secs(double virt)
@@ -4749,6 +4775,7 @@ static bool thing_out(struct desk_server *server, const struct desk_thing *t)
 	}
 	wlr_log(WLR_INFO, "taking the %s out of the drawer", t->name);
 	t->take_out(server);
+	server->hand_last = t;
 	server_schedule_frames(server);
 	return true;
 }
@@ -8853,9 +8880,13 @@ static void console_state(const struct desk_server *server,
 	st->screens_mode = server->screens_mode;
 	st->screens_ok = screens_count(server) >= 2;
 	st->screens_said = server->screens_said;
-	/* the tube's word: two seconds, and gone in half another */
-	st->screens_word = server->screens_said_at > 0.0
-		? clampf_d((2.6 - (monotonic_sec() - server->screens_said_at)) / 0.5, 0.0, 1.0) : 0.0;
+	/* the tube's word: there all the while a way waits to be made, and after, two seconds and
+	 * gone in half another -- on the wall's clock, a word being read (read_sec) */
+	double since = read_sec() - server->screens_said_at;
+	st->screens_word = server->screens_picking ? 1.0 : server->screens_said_at > 0.0
+		? clampf_d((2.6 - since) / 0.5, 0.0, 1.0) : 0.0;
+	st->screens_wait = server->screens_picking
+		? clampf_d(1.0 - since / SCREENS_WAIT, 0.0, 1.0) : 0.0;
 }
 
 struct cc_piece_args {
@@ -14756,6 +14787,7 @@ static void drawer_activate(struct desk_server *server, int i)
 		/* onto the desk as the drawer goes in */
 		wlr_log(WLR_INFO, "taking the %s out of the drawer", e->thing->name);
 		e->thing->take_out(server);
+		server->hand_last = e->thing;
 		drawer_move_to(server, 0.0);
 		return;
 	case DRAWER_SHEET: {
@@ -15430,6 +15462,7 @@ void focus_toplevel(struct desk_toplevel *toplevel)
 		view_set_activated(was, false);
 	}
 	view_set_activated(toplevel, true);
+	server->hand_last = NULL;
 	for (const struct desk_thing *const *t = desk_things; *t; t++) {
 		if ((*t)->keys_gone) {
 			(*t)->keys_gone(server);
@@ -19972,7 +20005,7 @@ static void own_letter_action(struct desk_server *server, unsigned id, const cha
 
 #define BOOT_LIGHT_S 1.0     /* the lamp comes up over this, once the desk is there */
 #define BOOT_RATE 1.6        /* and the count goes no faster than this a second */
-#define BOOT_HOLD_S 0.8      /* READY, before the clock is a clock again */
+#define BOOT_HOLD_S 0.8      /* READY, before the clock is a clock again (read_sec) */
 #define BOOT_WARM_S 0.12     /* the pictures made ahead, one this often */
 
 /* At Low, half as long: a full-screen change every frame is what an old
@@ -20432,10 +20465,12 @@ static void boot_tick(struct desk_server *server)
 		wlr_log(WLR_INFO, "the light is on (%.1f s since the start)", real_sec() - g_start_real);
 	}
 	if (server->boot_p >= 0.999 && real >= 0.999) {
+		/* READY is a word to be read: on the wall's clock (read_sec), or in 2D, where the
+		 * desk's runs a hundred times as fast, it was gone in 8 ms */
 		if (server->boot_done_at <= 0.0) {
-			server->boot_done_at = now;
+			server->boot_done_at = read_sec();
 		}
-		if (now - server->boot_done_at >= BOOT_HOLD_S) {
+		if (read_sec() - server->boot_done_at >= BOOT_HOLD_S) {
 			boot_end(server);
 			return;
 		}
@@ -21191,13 +21226,16 @@ static void termites_requests(struct desk_server *server)
 }
 
 /* One of the round's chores, timed: the screen stands still while it is
- * done, so a round that is long says in the log which chore it was. */
+ * done, so a round that is long says in the log which chore it was. Timed
+ * on the wall's clock, not the desk's: in 2D the desk's runs a hundred
+ * times as fast (motion_of), and a round of a millisecond was put in the
+ * log as a tenth of a second. */
 static void tick_chore(struct desk_server *server, const char *what,
 	void (*chore)(struct desk_server *))
 {
-	double t0 = monotonic_sec();
+	double t0 = real_sec();
 	chore(server);
-	double ms = (monotonic_sec() - t0) * 1000.0;
+	double ms = (real_sec() - t0) * 1000.0;
 	if (ms > server->tick_worst_ms) {
 		server->tick_worst_ms = ms;
 		server->tick_worst = what;
@@ -21229,7 +21267,7 @@ static int tick_cb(void *data)
 			server_schedule_frames(server);
 		}
 	}
-	double round_at = monotonic_sec();
+	double round_at = real_sec();   /* the wall's clock, as tick_chore's */
 	server->tick_worst = NULL;
 	server->tick_worst_ms = 0.0;
 	tick_chore(server, "the gadgets' faces", desktop_tick);
@@ -21249,12 +21287,12 @@ static int tick_cb(void *data)
 	 * clock that differs from the last picture of a clock. */
 	bool shelf = shelf_up(server);
 	if (shelf) {
-		double t0 = monotonic_sec();
+		double t0 = real_sec();
 		paint_shelf(server);
 		server_schedule_frames(server);
 		/* the book's stills for the next turn, while it lies still */
 		book_ahead(server);
-		double ms = (monotonic_sec() - t0) * 1000.0;
+		double ms = (real_sec() - t0) * 1000.0;
 		if (ms > server->tick_worst_ms) {
 			server->tick_worst_ms = ms;
 			server->tick_worst = "the bookcase's shelf";
@@ -21262,7 +21300,7 @@ static int tick_cb(void *data)
 	}
 	/* A round of a tenth of a second is a hitch anybody can see; it is
 	 * put in the log (once a minute at most), and a desk-report shows it. */
-	double round_ms = (monotonic_sec() - round_at) * 1000.0;
+	double round_ms = (real_sec() - round_at) * 1000.0;
 	if (round_ms >= 100.0 && real_sec() - server->tick_said_at >= 60.0) {
 		server->tick_said_at = real_sec();
 		wlr_log(WLR_INFO, "the once-a-second round took %.0f ms, the screen standing still "
@@ -22171,13 +22209,18 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 		return true;
 	}
 	/* Super+P, as Windows+P: the screens the next way round, as DISPLAY on the Control Panel's
-	 * lid -- to be had with nothing on a screen you can see to find the lid by */
+	 * lid -- to be had with nothing on a screen you can see to find the lid by. The Control
+	 * Panel comes up with it, as for Super+C, so that what the tube says is there to be seen
+	 * while it waits (2026-12-03, the owner: Control Panelが上がるように); it stays up, as
+	 * when you went to it yourself. */
 	if ((mods & WLR_MODIFIER_LOGO) && (sym == XKB_KEY_p || sym == XKB_KEY_P)) {
 		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.5);
 		screens_next(server);
 		if (console_up(server)) {
 			console_live(server, true);
 			paint_console(server);
+		} else if (!shelf_up(server) && !post_up(server)) {
+			console_toggle(server);
 		}
 		server_schedule_frames(server);
 		return true;
@@ -22194,6 +22237,7 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 				if ((*t)->in_drawer(server)) {
 					wlr_log(WLR_INFO, "Super+V: taking the clipboard out of the drawer");
 					(*t)->take_out(server);
+					server->hand_last = *t;
 				} else if ((*t)->put_away) {
 					(*t)->put_away(server);
 				}
@@ -22301,6 +22345,18 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 			for (const struct desk_thing *const *t = desk_things; *t; t++) {
 				if ((*t)->has_keys && (*t)->has_keys(server)) {
 					(*t)->put_away(server);
+					return true;
+				}
+			}
+			{
+				/* or the one last touched, that never takes the keys (the clipboard) */
+				const struct desk_thing *t = server->hand_last;
+				if (t && t->q_when_last && t->put_away && t->in_drawer
+						&& !t->in_drawer(server) && !desk_covered(server)) {
+					/* (still the last touched: pressed again on its way, it goes
+					 * on its way, not a window) */
+					wlr_log(WLR_INFO, "Super+Q: the %s, last touched", t->name);
+					t->put_away(server);
 					return true;
 				}
 			}
@@ -22709,6 +22765,8 @@ static int lock_open_view(const struct desk_server *server, int from)
  * painter makes them again when it is not (the hour, the weather, the
  * screen, the level). Not while a move is under way: its film is in use. */
 #define LOCK_FILMS_AFTER_S 60.0   /* after the lamp is up, before the door is filmed ahead */
+#define LOCK_FILMS_QUIET_S 2.0    /* the hand and the keys at rest that long, first */
+#define LOCK_FILMS_HELD_S 120.0   /* but held back no longer than this */
 
 static void lock_films(struct desk_server *server)
 {
@@ -22751,6 +22809,22 @@ static void lock_films(struct desk_server *server)
 	if (asked == server->lock_films_asked && now - server->lock_films_at < 5.0) {
 		return;
 	}
+	/* Not while the hand or the keys are busy: getting the films ready (the
+	 * board, and the room as it is now for a film that ends or starts in it)
+	 * holds the screen still for a moment -- 20 ms at 1080p here, near 0.1 s
+	 * on a machine with more on it (#83) -- and in a drag, or typing, that is
+	 * a stutter, and a press late for libinput. So it waits until they have
+	 * rested a moment, for two minutes at the most. (Not at the door, where
+	 * the films are wanted at once.) */
+	if (!locked(server) && real_sec() - server->idle_at < LOCK_FILMS_QUIET_S) {
+		if (server->lock_films_held_at <= 0.0) {
+			server->lock_films_held_at = now;
+		}
+		if (now - server->lock_films_held_at < LOCK_FILMS_HELD_S) {
+			return;
+		}
+	}
+	server->lock_films_held_at = 0.0;
 	server->lock_films_at = now;
 	server->lock_films_asked = asked;
 	lock_who(server);
@@ -24096,10 +24170,15 @@ static void om_test_cb(struct wl_listener *listener, void *data)
  * the four ways Windows' Project has (2026-11-10, the owner) -- the desk going on onto the
  * screens beside it (EXTEND), the desk's own screen on all of them (DUPLICATE), the desk's
  * screen only (THIS SCREEN), and the others only, the desk going over onto one of them (OTHER
- * SCREEN) -- and round again. Done as a display tool's settings are (om_try), and kept for the
- * session only: a screen plugged in or taken out, or a display tool, and the screens are as
- * they are set out (EXTEND). The lamp in the button has the colour of the way they are, and
- * the tube says it in words a moment. A way the screens will not take is passed over. */
+ * SCREEN) -- and round again. A press does not make it at once: the tube shows the way it has
+ * come round to, and five marks under it going out one a second, and when it has been let be
+ * that long (SCREENS_WAIT) the screens are made so -- pressed on through the ways you do not
+ * want, the screens are not turned off and on for each (2026-12-03, the owner: 5秒そのまま
+ * 放置すると変更). Come round again to the way they are, and nothing is to be done. Made as a
+ * display tool's settings are (om_try), and kept for the session only: a screen plugged in or
+ * taken out, or a display tool, and the screens are as they are set out (EXTEND), whatever was
+ * waiting let go. The lamp in the button has the colour of the way they are; a way the screens
+ * will not take, the tube says so (NOT POSSIBLE) and they are left as they were. */
 
 static int screens_count(const struct desk_server *server)
 {
@@ -24153,6 +24232,8 @@ static void screens_forget(struct desk_server *server)
 	screens_unmirror(server);
 	server->screens_mode = DESK_SCREENS_EXTEND;
 	server->screens_home = NULL;
+	/* a way that was waiting was for the screens as they were */
+	server->screens_picking = false;
 }
 
 static const char *const SCREENS_NAME[DESK_SCREENS_MODES] = {
@@ -24276,26 +24357,67 @@ static bool screens_set(struct desk_server *server, int mode)
 	return true;
 }
 
-/* The next way round; one the screens will not take is passed over. What the tube says is
- * what they are now, or that there is only one screen, or that none would do. */
+/* The way the presses came round to, let be its while: made, and the tube says what the screens
+ * are now, or that they would not take it. */
+static int screens_wait_cb(void *data)
+{
+	struct desk_server *server = data;
+	if (!server->screens_picking) {
+		return 0;
+	}
+	int mode = server->screens_pick;
+	server->screens_picking = false;
+	server->screens_said_at = read_sec();
+	if (screens_set(server, mode)) {
+		server->screens_said = mode;
+		wlr_log(WLR_INFO, "screens: %s", SCREENS_NAME[mode]);
+	} else {
+		server->screens_said = DESK_SCREENS_REFUSED;
+		wlr_log(WLR_INFO, "screens: they will not take %s; left as they were",
+			SCREENS_NAME[mode]);
+	}
+	if (console_up(server)) {
+		console_live(server, true);
+		paint_console(server);
+	}
+	server_schedule_frames(server);
+	return 0;
+}
+
+/* A press: the next way round from the one waiting, or from the way they are, put on the tube
+ * to wait its while -- or, round again to the way they are, nothing waiting. What the tube says
+ * is that way, or that there is only one screen. */
 static void screens_next(struct desk_server *server)
 {
-	server->screens_said_at = monotonic_sec();
+	server->screens_said_at = read_sec();
 	if (screens_count(server) < 2) {
+		server->screens_picking = false;
 		server->screens_said = DESK_SCREENS_ONE;
 		wlr_log(WLR_INFO, "screens: there is only the one");
 		return;
 	}
-	for (int k = 1; k <= DESK_SCREENS_MODES; k++) {
-		int mode = (server->screens_mode + k) % DESK_SCREENS_MODES;
-		if (screens_set(server, mode)) {
-			server->screens_said = mode;
-			wlr_log(WLR_INFO, "screens: %s", SCREENS_NAME[mode]);
-			return;
-		}
-		wlr_log(WLR_INFO, "screens: they will not take %s; the next", SCREENS_NAME[mode]);
+	int from = server->screens_picking ? server->screens_pick : server->screens_mode;
+	int mode = (from + 1) % DESK_SCREENS_MODES;
+	server->screens_said = mode;
+	if (mode == server->screens_mode) {
+		server->screens_picking = false;
+		wlr_log(WLR_INFO, "screens: round again to %s, as they are", SCREENS_NAME[mode]);
+		return;
 	}
-	server->screens_said = DESK_SCREENS_REFUSED;
+	server->screens_picking = true;
+	server->screens_pick = mode;
+	if (!server->screens_wait) {
+		server->screens_wait = wl_event_loop_add_timer(
+			wl_display_get_event_loop(server->wl_display), screens_wait_cb, server);
+	}
+	if (server->screens_wait) {
+		wl_event_source_timer_update(server->screens_wait,
+			(int)(SCREENS_WAIT * 1000.0 * g_time_slow + 0.5));
+		wlr_log(WLR_INFO, "screens: %s, made in %.0f seconds unless pressed again",
+			SCREENS_NAME[mode], SCREENS_WAIT);
+	} else {
+		screens_wait_cb(server);
+	}
 }
 
 /* ---- the screens as they were left -----------------------------------
@@ -29568,6 +29690,9 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 		return;
 	}
 	desk_sound_awake();
+	if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		server->hand_last = NULL;   /* (again below, if a thing takes it) */
+	}
 	/* what lies over everything has the hand first */
 	for (const struct desk_thing *const *t = desk_things; *t; t++) {
 		if (!(*t)->over_all) {
@@ -29576,6 +29701,7 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 		if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
 			if ((*t)->hand_down && (*t)->hand_down(server, event->button)) {
 				server->over_all_button = event->button;
+				server->hand_last = *t;
 				return;
 			}
 		} else if (server->over_all_button == event->button) {
@@ -29924,6 +30050,7 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 	}
 	for (const struct desk_thing *const *t = desk_things; *t; t++) {
 		if ((*t)->hand_down && (*t)->hand_down(server, event->button)) {
+			server->hand_last = *t;
 			return;
 		}
 	}
@@ -31610,6 +31737,7 @@ static void server_touch_down(struct wl_listener *listener, void *data)
 		if (view && first) {
 			focus_toplevel(view);
 		}
+		server->hand_last = NULL;   /* (as a click on it) */
 		f->ox = x - sx;
 		f->oy = y - sy;
 		wlr_seat_touch_notify_down(server->seat, surface, event->time_msec, f->id, sx, sy);
@@ -36104,6 +36232,8 @@ int main(int argc, char **argv)
 	xwayland_stop(&server);
 #endif
 	wl_display_destroy_clients(server.wl_display);
+	/* the windows gone, what autostart started goes too (session.c) */
+	desk_session_end();
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
 	wlr_cursor_destroy(server.cursor);

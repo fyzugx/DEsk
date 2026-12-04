@@ -1,8 +1,76 @@
 **English** | [日本語](RELEASE-NOTES.ja.md)
 
-# DEsk v0.2.1 (BETA)
+# DEsk v0.2.2 (BETA)
 
-## What changed since v0.2
+## What changed since v0.2.1
+
+- **Fixed: Super+Q closed the window in front when you meant the clipboard**
+  (#76, thanks picarica). Super+Q puts the clipboard away when it is the last
+  thing you touched (taken out, or clicked), as it does the calculator. A click
+  on a window, or the keys going to one, makes it close the window again.
+- **Fixed: logging out could leave the login "closing"** (#83, thanks
+  gabrielpinones). What DEsk starts at login (the tray's applets, the agents)
+  was started and then left alone; one that did not end with the display kept
+  the login open, and carried over into the desktop logged in to after it.
+  Logging out now asks each of them to quit, and stops any still running two
+  seconds later. A program that has gone off on its own as a service is left
+  alone.
+- **Fixed: a moment's stand-still every few minutes** (#83). DEsk gets the
+  door's moves ready to be filmed ahead (its board, and the room as it is), and
+  that held up the desk's own thread for a few hundredths of a second each
+  time. It waits now until the mouse and the keys have rested for two seconds (two
+  minutes at most), so never in the middle of a drag or of typing. At the door
+  itself, with the desk locked, it does not wait.
+- **Fixed: on a machine with KWallet (Plasma's), the installers added
+  gnome-keyring**, which then took the Secret Service from KWallet in Plasma as
+  well (#82, thanks gabrielpinones). Where KWallet is there and gnome-keyring is
+  not, the installers leave gnome-keyring out: KWallet keeps the passwords, and
+  Shell Settings' Passwords and keys opens KWallet Manager where Seahorse is not
+  there. At login DEsk starts no keyring if something has the Secret Service
+  already, and KWallet's where there is no gnome-keyring; the portals ask
+  gnome-keyring for secrets, else KWallet.
+- **Fixed: the Nix package left out desk-mat, desk-look and desk-notepad**,
+  which need GTK 3, so the mat's Choose and Lay them buttons did nothing (#77,
+  thanks picarica). It builds all three now.
+- **Fixed: the README's memory figure was too low** (#83). It said 200-450 MB.
+  DEsk itself uses about 370 MB without a GPU and 530-700 MB with one (up to
+  about 900 MB at Ultra on 1920x1080), measured over 10-40 minutes of use; it
+  levels off within a few minutes and stays there.
+- **Fixed: without a GPU, the log said every minute or so that the
+  once-a-second round had taken over a tenth of a second.** It had taken about
+  a millisecond: the round was timed on the desk's own clock, which runs a
+  hundred times fast when the desk is drawn in 2D, so that its moves are
+  instant (and faster or slower with the Motion setting). It is timed on the
+  wall's clock now.
+- **Faster: with no mat on the desk** (as it comes), the desk no longer looks
+  over the whole screen every second for the mat's picture; that was up to
+  4 ms a second at Ultra on a 4K screen.
+- **Fixed: `desk-report` did not say where DEsk plays its sounds** (the sound
+  server, ALSA, or nowhere). The desk says it once, at the start, and the report
+  keeps only the end of the log; it picks those lines out now.
+- **Changed: DISPLAY on the Control Panel, and Super+P, no longer switch the
+  screens at every press.** Going round to the way you wanted turned screens
+  off and on at each press (at THIS SCREEN and OTHER SCREEN, the one you were
+  looking at among them). Now the tube shows the way it has come round to, with
+  five marks under it going out one a second; leave it for five seconds and the
+  screens are set that way. Pressing again starts the five seconds over, and
+  coming round to how the screens are already does nothing. If the screens will
+  not take that way, the tube says NOT POSSIBLE and leaves them as they were.
+- **Changed: Super+P brings up the Control Panel**, so that the tube can be
+  seen while it waits (not while the bookcase or the post box is out, as with
+  Super+C). It stays up after the screens are set; Esc puts it back.
+- **Fixed: without a GPU, what DISPLAY showed on the tube was gone in an
+  instant**, and READY on the clock at the start was up for a single frame.
+  Words to read were timed on the desk's own clock, which runs a hundred times
+  fast in 2D; they are timed on the wall's clock now, and stay as long as they
+  do with a GPU.
+- **Fixed: without a GPU, the clear mat's corner turned up as the pointer went
+  past it.** It waits for the hand to rest there, as it does with a GPU.
+- **Fixed: without a GPU, logging out soon after DEsk started, while it was
+  still getting the room ready, could make it crash on its way out**, leaving
+  what logging out tidies up undone.
+
+## What changed in v0.2.1
 
 - **Fixed: on a slower machine, the Control Panel's key did not seem to turn
   until the lid moved.** The Control Panel draws a little of itself in each
@@ -603,7 +671,7 @@ lights a ray-traced room.
 
 ## Installing
 
-Unpack the release (`DEsk-v0.2.1-BETA.zip` or `.tar.gz`), go into its folder
+Unpack the release (`DEsk-v0.2.2-BETA.zip` or `.tar.gz`), go into its folder
 and run the line for your system:
 
 ```sh
@@ -679,14 +747,21 @@ another: the Control Panel at a Surface Pro 7's size on a processor slowed
 down, the drawer with its sounds recorded and timed; then all of them again
 under AddressSanitizer and UndefinedBehaviorSanitizer. The four
 configurations build with no warnings and `meson test` passes.
+For v0.2.2, each fix was tried in a desk run inside another: logging out
+with stand-in system tools, DISPLAY and Super+P on two screens, the ones
+without a GPU on a desk drawn in 2D (the crash on logging out made to happen
+before the fix, and not after), and the installers' choices run dry for each
+system; several also under AddressSanitizer and UndefinedBehaviorSanitizer.
+The Nix package was not built (there is no Nix on the machine it was tested
+on). The four configurations build with no warnings and `meson test` passes.
 
 ## Checking your copy
 
 The folder carries `SHA256SUMS`, which the installer checks before it builds.
-The archive comes with `DEsk-v0.2.1-BETA.tar.gz.sha256`:
+The archive comes with `DEsk-v0.2.2-BETA.tar.gz.sha256`:
 
 ```sh
-sha256sum -c DEsk-v0.2.1-BETA.tar.gz.sha256
+sha256sum -c DEsk-v0.2.2-BETA.tar.gz.sha256
 ```
 
 ## License

@@ -170,6 +170,9 @@ struct desk_thing {
 	void (*take_out)(struct desk_server *server);
 	/* Is what is typed for this? Then Super+Q puts it away, not a window. */
 	bool (*has_keys)(const struct desk_server *server);
+	/* One that never takes the keys is put away by Super+Q too, if it is the last thing the
+	 * hand was at or was taken out, with no window clicked or given the keys since. */
+	bool q_when_last;
 	void (*put_away)(struct desk_server *server);
 };
 
@@ -200,6 +203,9 @@ bool desk_at_front(struct desk_server *server, double x, double y);
 
 /* The desk's own time, in seconds: it runs as slowly as the desk does. */
 double monotonic_sec(void);
+/* The wall's, for a word put up to be read or a wait on the hand -- not the desk's, which in 2D
+ * runs a hundred times as fast -- but as slowly as DESK_SLOW has it. */
+double desk_read_sec(void);
 /* Something has moved: draw the next frame. */
 void server_schedule_frames(struct desk_server *server);
 /* A sound, from where along the desk it comes. */

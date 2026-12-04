@@ -10596,7 +10596,16 @@ static void room_build_now(int cw, int ch, int hq, int wcw, int wch, int whq, in
 				at += n > 0 ? (size_t)n : 0;
 			}
 		}
-		if (each[0] || !whole) {
+		if (rr->film_div <= 0) {
+			/* no films at this level (2D): only the console's lid was being
+			 * made, and there is no frame size to divide out. Said without
+			 * one, for a session ending while the lid was made had the
+			 * desk divide by nothing here (B28, 2026-12-04) */
+			if (!whole) {
+				room_log("the console's lid let go part way: %s", room_stopping()
+					? "the session is ending" : "another room is wanted");
+			}
+		} else if (each[0] || !whole) {
 			room_log("the films of the moves, %dx%d a frame: %s%s; in all %.1f s",
 				rr->w / rr->film_div, rr->h / rr->film_div, each[0] ? each : "none",
 				whole ? "" : room_stopping() ? " (stopped part way: the session is ending)"
@@ -26335,11 +26344,13 @@ static void crt_screen(cairo_t *cr, double x0, double y0, double x1, double y1, 
 	}
 }
 
-/* What DISPLAY has just made of the screens, on the tube a moment over the trace: SCREENS, the
- * two drawn as they are used -- side by side, the same on both, the one or the other alone --
- * and the word for it. */
+/* What DISPLAY has come round to, or has just made of the screens, on the tube over the trace:
+ * SCREENS, the two drawn as they are used -- side by side, the same on both, the one or the
+ * other alone -- and the word for it; and while it waits to be made, five marks under the
+ * screens going out one a second, the last of them when it is made (wait: what is left of it,
+ * 1 .. 0). */
 static void crt_screens_word(cairo_t *cr, double w, double h, int said, double word,
-	double lit)
+	double wait, double lit)
 {
 	static const char *const WORD[] = { "EXTEND", "DUPLICATE", "THIS SCREEN", "OTHER SCREEN",
 		"ONE SCREEN", "NOT POSSIBLE" };
@@ -26383,12 +26394,21 @@ static void crt_screens_word(cairo_t *cr, double w, double h, int said, double w
 		break;
 	}
 	}
+	if (wait > 0.0) {
+		/* a mark a second, the last going as it is made */
+		int left = (int)ceil(wait * 5.0 - 1e-6);
+		double dx = w * 0.055, y = h * 0.630, r = h * 0.014;
+		for (int k = 0; k < 5; k++) {
+			double x = w * 0.5 + (k - 2) * dx;
+			crt_screen(cr, x - r, y - r, x + r, y + r, a * (k < left ? 1.0 : 0.16), w, h);
+		}
+	}
 	crt_text_fit(cr, TR(WORD[said]), w * 0.50, h * 0.775, h * 0.120, w * 0.78, a, w, h);
 }
 
 static void cc_face_crt(cairo_t *cr, double w, double h,
 	const struct desk_meters *m, double warm, double clock,
-	const double *trace, int ntrace, int said, double word)
+	const double *trace, int ntrace, int said, double word, double wait)
 {
 	cairo_set_source_rgb(cr, 0.010, 0.020, 0.014);
 	cairo_paint(cr);
@@ -26505,8 +26525,8 @@ static void cc_face_crt(cairo_t *cr, double w, double h,
 	}
 	crt_text(cr, buf, w * 0.672, h * 0.845, h * 0.090, lit * 0.88, w, h);
 
-	/* and over it a moment, what DISPLAY has made of the screens */
-	crt_screens_word(cr, w, h, said, word, lit);
+	/* and over it, what DISPLAY has come round to, or a moment what it has made of the screens */
+	crt_screens_word(cr, w, h, said, word, wait, lit);
 
 	/* the raster */
 	cairo_set_source_surface(cr, g_crt.comb, 0, 0);
@@ -27673,7 +27693,8 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	switch (i) {
 	case CC_CRT:
 		cc_face_crt(fc, fw, fh, &m, lit, st ? st->clock : 0.0,
-			g_cc_trace, CC_TRACE, st ? st->screens_said : -1, st ? st->screens_word : 0.0);
+			g_cc_trace, CC_TRACE, st ? st->screens_said : -1, st ? st->screens_word : 0.0,
+			st ? st->screens_wait : 0.0);
 		break;
 	case CC_BATT:
 		cc_face_battery(fc, fw, fh, &m, lit);
@@ -28628,6 +28649,7 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 		KEY_ADD(h, st ? st->clock : 0.0);
 		KEY_ADD(h, st ? st->screens_said : -1);
 		KEY_ADD(h, st ? st->screens_word : 0.0);
+		KEY_ADD(h, st ? st->screens_wait : 0.0);
 		KEY_ADD(h, m->cpu);
 		KEY_ADD(h, m->mem);
 		KEY_ADD(h, m->temp_c);
@@ -41225,7 +41247,13 @@ static bool mat_box(int w, int h, double box[4])
 	int kind = m.kind;
 	double size = mat_size_of(&m);
 	if (kind == DESK_MAT_NONE) {
-		return false;
+		/* a box of nothing, as the clear sheet's is without one. With no
+		 * box at all the sprite was drawn on a scratch the size of the
+		 * screen, every pixel of it looked at for what it covers, and
+		 * nothing found -- so tried again, every second, for as long as
+		 * there was no mat: 0.8 ms at 1440x900, 4 ms at 4K at Ultra. */
+		box[0] = box[1] = box[2] = box[3] = 0.0;
+		return true;
 	}
 	if (kind == DESK_MAT_CLEAR) {
 		under_box(w, h, &m, box);

@@ -15,7 +15,10 @@
  * screensaver for X, a colour daemon for X, the authentication agents of
  * other desktops (DEsk starts one of its own, desk-session-helper), and
  * the network applet's own entry (DEsk starts it in the form the tray can
- * show). */
+ * show).
+ *
+ * At the end of the session, what autostart started is stopped (see
+ * desk_session_end). */
 
 /* syscall(), for pidfd_open, which glibc has had a name for only lately */
 #define _DEFAULT_SOURCE
@@ -24,6 +27,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +35,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <wayland-server-core.h>
@@ -344,6 +349,11 @@ static bool read_entry(const char *file, struct entry *e)
 static char g_seen[AUTOSTART_MAX][128];
 static int g_nseen;
 
+/* what was started, each in a session of its own (desk_exec_launch): the
+ * session's number, which is what it was given back */
+static pid_t g_started[AUTOSTART_MAX];
+static int g_nstarted;
+
 static bool seen(const char *file)
 {
 	for (int i = 0; i < g_nseen; i++) {
@@ -392,9 +402,13 @@ static void autostart_dir(const char *dir)
 			|| !on_path(argv[0], found, sizeof found)) {
 			continue;
 		}
-		if (desk_exec_launch(argv, e.path) > 0) {
+		pid_t sid = desk_exec_launch(argv, e.path);
+		if (sid > 0) {
 			wlr_log(WLR_INFO, "autostart: %s (%s)", e.name[0] ? e.name : de->d_name,
 				de->d_name);
+			if (g_nstarted < AUTOSTART_MAX) {
+				g_started[g_nstarted++] = sid;
+			}
 		}
 	}
 	closedir(d);
@@ -429,6 +443,91 @@ static void autostart(void)
 	 * stands in for one of these */
 	autostart_dir(DESK_DATADIR "/desk/autostart");
 #endif
+}
+
+/* ---- at the end ----
+ *
+ * What autostart started goes with the session. Left, a program that does
+ * not end by itself when the display does -- a tray applet, an agent --
+ * keeps the login open: logind has it "closing" until it goes, and what it
+ * holds is carried over into the next desktop this user logs in to
+ * (2026-12-02, #83: a printer applet and an update tray, after a logout).
+ * Every process still in a session autostart made is asked to go, as
+ * other desktops ask, and those there two seconds later are made to. What
+ * has left that session -- a daemon that made one of its own -- is let be,
+ * as is anything the user started. (A session's number cannot be another's
+ * while anything is still in it, and one that has emptied would have to
+ * come round the whole count of pids again in one login to be taken for
+ * it.) */
+
+/* How many processes are still in those sessions; each sent sig, unless it is 0. */
+static int started_signal(int sig)
+{
+	DIR *d = opendir("/proc");
+	if (!d) {
+		return 0;
+	}
+	int n = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		char *end;
+		long pid = strtol(de->d_name, &end, 10);
+		if (*end || pid <= 1 || pid == (long)getpid()) {
+			continue;
+		}
+		char path[64], buf[512];
+		snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+		FILE *f = fopen(path, "r");
+		if (!f) {
+			continue;
+		}
+		size_t k = fread(buf, 1, sizeof buf - 1, f);
+		fclose(f);
+		buf[k] = '\0';
+		/* after the name, which is in brackets and may hold anything:
+		 * state, parent, group, session */
+		char *p = strrchr(buf, ')');
+		char state;
+		long ppid, pgrp, sess;
+		if (!p || sscanf(p + 1, " %c %ld %ld %ld", &state, &ppid, &pgrp, &sess) != 4
+			|| state == 'Z' || state == 'X') {
+			continue;   /* (gone, if not yet waited for) */
+		}
+		for (int i = 0; i < g_nstarted; i++) {
+			if (sess == (long)g_started[i]) {
+				if (sig) {
+					kill((pid_t)pid, sig);
+				}
+				n++;
+				break;
+			}
+		}
+	}
+	closedir(d);
+	return n;
+}
+
+void desk_session_end(void)
+{
+	if (!desk_session_is_desktop() || g_nstarted == 0) {
+		return;
+	}
+	int asked = started_signal(SIGTERM);
+	if (asked == 0) {
+		return;
+	}
+	const struct timespec tick = { 0, 50 * 1000 * 1000 };
+	for (int i = 0; i < 40 && started_signal(0) > 0; i++) {
+		nanosleep(&tick, NULL);
+	}
+	int made = started_signal(SIGKILL);
+	if (made) {
+		wlr_log(WLR_INFO, "session: what autostart started asked to go (%d), %d made to",
+			asked, made);
+	} else {
+		wlr_log(WLR_INFO, "session: what autostart started asked to go (%d), and gone",
+			asked);
+	}
 }
 
 void desk_session_start(struct wl_event_loop *loop)

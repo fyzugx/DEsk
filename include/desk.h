@@ -189,6 +189,9 @@ struct desk_console_state {
 	bool screens_ok;
 	int screens_said;
 	double screens_word;
+	/* while a way the presses have come round to waits to be made: how much of the wait is
+	 * left, 1 .. 0 (0: nothing waiting) */
+	double screens_wait;
 };
 void desk_draw_console(cairo_t *cr, int w, int h,
 	const struct desk_console_state *st, int hover);

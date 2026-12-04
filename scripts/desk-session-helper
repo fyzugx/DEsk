@@ -106,10 +106,26 @@ polkit)
 	exec "$agent"
 	;;
 keyring)
-	command -v gnome-keyring-daemon >/dev/null 2>&1 || exit 0
-	# already unlocked at login by the display manager's PAM, if it is set
-	# up for that; started here otherwise, locked until first used
-	exec gnome-keyring-daemon --start --components=secrets,pkcs11 >/dev/null
+	# Let be if something has the Secret Service already (KWallet,
+	# KeePassXC). Else gnome-keyring -- already unlocked at login by the
+	# display manager's PAM, if it is set up for that; started here
+	# otherwise, locked until first used -- or, where there is no
+	# gnome-keyring, KWallet's: the installers leave gnome-keyring out
+	# where KWallet is, as it would take the Secret Service from it in
+	# Plasma too.
+	if command -v gdbus >/dev/null 2>&1 && gdbus call --session \
+		--dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+		--method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets \
+		2>/dev/null | grep -q true; then
+		exit 0
+	fi
+	if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+		exec gnome-keyring-daemon --start --components=secrets,pkcs11 >/dev/null
+	fi
+	for d in ksecretd kwalletd6 kwalletd5; do
+		command -v "$d" >/dev/null 2>&1 && exec "$d"
+	done
+	exit 0
 	;;
 ime-kind)
 	ime_kind

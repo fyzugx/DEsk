@@ -73,7 +73,11 @@ in
     security.polkit.enable = true;
     programs.dconf.enable = lib.mkDefault true;
     programs.xwayland.enable = lib.mkDefault true;
-    services.gnome.gnome-keyring.enable = lib.mkDefault true;
+    # Not beside Plasma's KWallet: gnome-keyring would take the Secret
+    # Service from it in Plasma too.
+    services.gnome.gnome-keyring.enable = lib.mkDefault (
+      !(config.services.desktopManager.plasma6.enable or false)
+    );
     services.dbus.enable = true;
     services.upower.enable = lib.mkDefault true;
     services.udisks2.enable = lib.mkDefault true;
@@ -109,7 +113,10 @@ in
         ];
         "org.freedesktop.impl.portal.Screenshot" = [ "wlr" ];
         "org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ];
-        "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+        "org.freedesktop.impl.portal.Secret" = [
+          "gnome-keyring"
+          "kwallet"
+        ];
         "org.freedesktop.impl.portal.Inhibit" = [ "none" ];
       };
     };

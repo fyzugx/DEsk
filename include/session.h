@@ -16,4 +16,7 @@ bool desk_session_is_desktop(void);
 /* Once, with WAYLAND_DISPLAY (and DISPLAY, if there is Xwayland) set. */
 struct wl_event_loop;
 void desk_session_start(struct wl_event_loop *loop);
-/* At its end: what was for this session only taken back. */
+/* At its end: what was for this session only taken back -- what autostart
+ * started is asked to go, and made to if it stays (once the windows are
+ * gone, before the desk itself goes). */
+void desk_session_end(void);

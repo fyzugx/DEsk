@@ -194,6 +194,11 @@ wlroots|wlroots-0.18|0.18.3|0.18.3|https://gitlab.freedesktop.org/wlroots/wlroot
 # else. Where those two name packages Arch does not have, Arch has them in
 # another: the keyring's PAM module is in gnome-keyring, and the theme that
 # dresses Qt programs as the GTK ones is in Qt itself (qt6-base, qt5-base).
+# Where KWallet (Plasma's) is installed, it keeps the passwords, and
+# gnome-keyring is left out: installed beside it, gnome-keyring starts
+# itself in every session whatever the desktop, and takes the Secret
+# Service from KWallet in Plasma too. (Seahorse asks only for something
+# that is the Secret Service, which KWallet is.)
 # The PipeWire session manager and JACK are named because several packages
 # provide each, and pacman would otherwise stop to ask which.
 LIST='
@@ -262,7 +267,7 @@ app|archives: unzip|unzip
 app|music and video (Parole)|parole
 app|web browser (Firefox)|firefox
 set|asking for passwords (MATE polkit agent)|mate-polkit
-set|keeping passwords (keyring, and its PAM module)|gnome-keyring
+set|keeping passwords (keyring and its PAM module, or KWallet)|gnome-keyring kwallet
 app|networks (applet; it brings NetworkManager)|network-manager-applet
 set|networks: connection editor|nm-connection-editor
 set|Bluetooth (Blueman)|blueman
