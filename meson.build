@@ -64,6 +64,8 @@ foreach spec : [
     wp / 'unstable/relative-pointer/relative-pointer-unstable-v1.xml'],
   # and its tablet header, one for what it says to a pen
   ['tablet-v2-protocol.h', wp / 'stable/tablet/tablet-v2.xml'],
+  # and its cursor-shape header (programs that name the pointer's picture)
+  ['cursor-shape-v1-protocol.h', wp / 'staging/cursor-shape/cursor-shape-v1.xml'],
   # the screens for display tools (wlr-randr, kanshi, wdisplays) and their
   # power (wlopm): wlr-protocols, which wayland-protocols does not carry,
   # kept in protocols/ -- wlroots' own header for the power one includes it

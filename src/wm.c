@@ -128,6 +128,7 @@
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_buffer.h>
@@ -913,6 +914,21 @@ struct desk_server {
 
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *cursor_mgr;
+	/* the pointer's picture at the size of each screen's pixels (pointer_by_size):
+	 * the theme and its size as programs have it, the theme again at other sizes,
+	 * the picture shown when it is the desk's own ("" when it is a program's own
+	 * picture, or none), and the screen it was made for */
+	char cursor_theme[128];
+	int cursor_px;
+	struct {
+		int px;
+		struct wlr_xcursor_manager *mgr;
+	} cursor_sized[4];
+	char cursor_name[48];
+	struct wlr_output *cursor_out;
+	/* programs that name the picture they want rather than send one (cursor-shape-v1) */
+	struct wlr_cursor_shape_manager_v1 *cursor_shape;
+	struct wl_listener cursor_shape_request;
 	struct wl_listener cursor_motion;
 	struct wl_listener cursor_motion_absolute;
 	struct wl_listener cursor_button;
@@ -2442,12 +2458,23 @@ static bool pointer_on_side(struct desk_server *server);
 static void things_text_wanted(struct desk_server *server, bool wanted);
 static void room_update(struct desk_server *server);
 
-/* The pointer's picture: none while fingers are at work. */
+static struct wlr_xcursor_manager *cursor_mgr_here(struct desk_server *server);
+static void cursor_screen_check(struct desk_server *server);
+
+/* The pointer's picture: none while fingers are at work. At the size of
+ * the pixels of the screen it is on (cursor_mgr_here). */
 static void cursor_image(struct desk_server *server, const char *name)
 {
+	snprintf(server->cursor_name, sizeof server->cursor_name, "%s", name);
 	if (!server->hand_unseen) {
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, name);
+		wlr_cursor_set_xcursor(server->cursor, cursor_mgr_here(server), name);
 	}
+}
+
+/* The picture taken away, or a program's own put up: not the desk's to size. */
+static void cursor_not_ours(struct desk_server *server)
+{
+	server->cursor_name[0] = '\0';
 }
 struct wlr_output *view_screen(struct desk_toplevel *view);
 static void desk_screen_lay(struct desk_server *server, struct wlr_scene_buffer *b,
@@ -25848,6 +25875,7 @@ static void snip_freeze(struct desk_server *server)
 	server->snip_still_wanted = 0;
 	server->snip_freeze_at = real_sec();
 	wlr_cursor_unset_image(server->cursor);
+	cursor_not_ours(server);
 	struct desk_output *o;
 	wl_list_for_each(o, &server->outputs, link) {
 		struct wlr_scene_output *so = wlr_scene_get_scene_output(server->scene, o->wlr_output);
@@ -29068,6 +29096,7 @@ static void desk_constraint_set(struct desk_server *server,
 		wlr_pointer_constraint_v1_send_activated(next);
 		if (next->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
 			wlr_cursor_unset_image(server->cursor);
+			cursor_not_ours(server);
 		}
 	} else {
 		cursor_image(server, "default");
@@ -29131,6 +29160,25 @@ static void seat_request_cursor(struct wl_listener *listener, void *data)
 	}
 	if (focused_client == event->seat_client && !server->hand_unseen) {
 		wlr_cursor_set_surface(server->cursor, event->surface, event->hotspot_x, event->hotspot_y);
+		cursor_not_ours(server);
+	}
+}
+
+/* A program naming the picture it wants (cursor-shape-v1): drawn as the
+ * desk's own, at the size of the screen under it -- taken from the program
+ * the pointer is over only, as its own picture is (seat_request_cursor). */
+static void cursor_shape_request(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, cursor_shape_request);
+	struct wlr_cursor_shape_manager_v1_request_set_shape_event *event = data;
+	if (event->device_type != WLR_CURSOR_SHAPE_MANAGER_V1_DEVICE_TYPE_POINTER) {
+		return;  /* a pen's picture is the pen's (pen_set_cursor) */
+	}
+	if (server->active_constraint && server->active_constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
+		return;
+	}
+	if (server->seat->pointer_state.focused_client == event->seat_client && !server->hand_unseen) {
+		cursor_image(server, wlr_cursor_shape_v1_name(event->shape));
 	}
 }
 
@@ -29401,6 +29449,8 @@ static void process_cursor_motion(struct desk_server *server, uint32_t time)
 	if (server->hand_unseen && !server->hand_on) {
 		return;
 	}
+	/* onto another screen: the pointer's picture at its size */
+	cursor_screen_check(server);
 	desk_sound_awake();
 	for (const struct desk_thing *const *t = desk_things; *t; t++) {
 		if ((*t)->over_all && server->over_all_button && (*t)->drag
@@ -29658,6 +29708,117 @@ static void pointer_over_paper(struct desk_server *server, uint32_t time)
 	}
 }
 
+/* Millimetres a pixel of the layout on out (laid at b): what the screen
+ * says of its size, or shell.conf's screen.<id>.size_mm; and in *offset,
+ * shell.conf's screen.<id>.offset_mm. 0 if the size is not known. */
+static double screen_mmpp(const struct desk_server *server, const struct wlr_output *out,
+	const struct wlr_box *b, double *offset)
+{
+	const struct shell_conf *c = &server->conf;
+	double pw = out->phys_width, ph = out->phys_height;
+	if (offset) {
+		*offset = 0.0;
+	}
+	for (int i = 0; i < c->n_screens; i++) {
+		if ((out->serial && !strcmp(c->screens[i].id, out->serial))
+			|| !strcmp(c->screens[i].id, out->name)) {
+			if (offset) {
+				*offset = c->screens[i].offset_mm;
+			}
+			if (c->screens[i].w_mm > 0.0) {
+				pw = c->screens[i].w_mm;
+				ph = c->screens[i].h_mm;
+			}
+		}
+	}
+	if (out->transform % 2 == 1) {
+		/* on its side: the panel's width goes down the layout */
+		double t = pw;
+		pw = ph;
+		ph = t;
+	}
+	if (!(pw > 0.0) || !(ph > 0.0) || b->width <= 0 || b->height <= 0) {
+		return 0.0;
+	}
+	/* the two ways about the same, and taken together for what the screen rounds off */
+	return (pw / b->width + ph / b->height) / 2.0;
+}
+
+/* How much bigger the pointer's picture is drawn on out than on the desk's
+ * screen, for it to be the same size on the table (pointer_by_size): 1
+ * when it does not go by size, or a size is not known. */
+static double cursor_size_factor(struct desk_server *server, struct wlr_output *out)
+{
+	if (!server->conf.pointer_by_size || !out) {
+		return 1.0;
+	}
+	struct wlr_output *home = first_output(server);
+	if (!home || home == out) {
+		return 1.0;
+	}
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		if (o->mirror) {
+			return 1.0;
+		}
+	}
+	struct wlr_box hb, ob;
+	wlr_output_layout_get_box(server->output_layout, home, &hb);
+	wlr_output_layout_get_box(server->output_layout, out, &ob);
+	double hm = screen_mmpp(server, home, &hb, NULL), om = screen_mmpp(server, out, &ob, NULL);
+	if (!(hm > 0.0) || !(om > 0.0)) {
+		return 1.0;
+	}
+	return clampf_d(hm / om, 0.5, 3.0);
+}
+
+/* The pointer's theme at the size for the screen the pointer is on: the
+ * theme loaded again at each size wanted, a few at most. */
+static struct wlr_xcursor_manager *cursor_mgr_here(struct desk_server *server)
+{
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
+		server->cursor->x, server->cursor->y);
+	int px = (int)lround(server->cursor_px * cursor_size_factor(server, out));
+	if (px == server->cursor_px || px <= 0) {
+		return server->cursor_mgr;
+	}
+	size_t n = sizeof server->cursor_sized / sizeof server->cursor_sized[0];
+	for (size_t i = 0; i < n; i++) {
+		if (server->cursor_sized[i].mgr && server->cursor_sized[i].px == px) {
+			return server->cursor_sized[i].mgr;
+		}
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (!server->cursor_sized[i].mgr) {
+			server->cursor_sized[i].mgr = wlr_xcursor_manager_create(
+				server->cursor_theme[0] ? server->cursor_theme : NULL, (uint32_t)px);
+			if (!server->cursor_sized[i].mgr) {
+				break;
+			}
+			server->cursor_sized[i].px = px;
+			wlr_log(WLR_INFO, "pointer: its picture at %d px, for %s", px,
+				out ? out->name : "?");
+			return server->cursor_sized[i].mgr;
+		}
+	}
+	return server->cursor_mgr;
+}
+
+/* The pointer gone onto another screen: the desk's own picture drawn
+ * again at that screen's size. */
+static void cursor_screen_check(struct desk_server *server)
+{
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
+		server->cursor->x, server->cursor->y);
+	if (!out || out == server->cursor_out) {
+		return;
+	}
+	server->cursor_out = out;
+	if (server->cursor_name[0] && !server->hand_unseen) {
+		wlr_cursor_set_xcursor(server->cursor, cursor_mgr_here(server), server->cursor_name);
+	}
+}
+
 /* Where a move of the hand by (dx, dy) takes the pointer when it goes by
  * the screens' real size (pointer_by_size, src/physmouse.c): false if it
  * is not to, and the move is the layout's own, pixel for pixel. Not while
@@ -29690,31 +29851,14 @@ static bool pointer_by_size(struct desk_server *server, double dx, double dy,
 		if (n == DESK_PM_SCREENS) {
 			return false;
 		}
-		double pw = out->phys_width, ph = out->phys_height, off = 0.0;
-		for (int i = 0; i < c->n_screens; i++) {
-			if ((out->serial && !strcmp(c->screens[i].id, out->serial))
-				|| !strcmp(c->screens[i].id, out->name)) {
-				off = c->screens[i].offset_mm;
-				if (c->screens[i].w_mm > 0.0) {
-					pw = c->screens[i].w_mm;
-					ph = c->screens[i].h_mm;
-				}
-			}
-		}
-		if (out->transform % 2 == 1) {
-			/* on its side: the panel's width goes down the layout */
-			double t = pw;
-			pw = ph;
-			ph = t;
-		}
+		double off = 0.0;
+		double mmpp = screen_mmpp(server, out, &b, &off);
 		memset(&s[n], 0, sizeof s[n]);
 		s[n].x = b.x;
 		s[n].y = b.y;
 		s[n].w = b.width;
 		s[n].h = b.height;
-		/* a pixel of the layout, in millimetres: the two ways about the
-		 * same, and taken together for what the screen rounds off */
-		s[n].mmpp = pw > 0.0 && ph > 0.0 ? (pw / b.width + ph / b.height) / 2.0 : 0.0;
+		s[n].mmpp = mmpp;
 		s[n].offset_mm = off;
 		if (out == home_out) {
 			home = n;
@@ -36150,6 +36294,13 @@ int main(int argc, char **argv)
 	int cur_px = cur_size && atoi(cur_size) > 0 && atoi(cur_size) <= 256 ? atoi(cur_size) : 24;
 	server.cursor_mgr = wlr_xcursor_manager_create(cur_theme && *cur_theme ? cur_theme : NULL,
 		(uint32_t)cur_px);
+	snprintf(server.cursor_theme, sizeof server.cursor_theme, "%s", cur_theme ? cur_theme : "");
+	server.cursor_px = cur_px;
+	server.cursor_shape = wlr_cursor_shape_manager_v1_create(server.wl_display, 1);
+	if (server.cursor_shape) {
+		server.cursor_shape_request.notify = cursor_shape_request;
+		wl_signal_add(&server.cursor_shape->events.request_set_shape, &server.cursor_shape_request);
+	}
 	server.cursor_mode = DESK_CUR_PASSTHROUGH;
 	server.cursor_motion.notify = server_cursor_motion;
 	wl_signal_add(&server.cursor->events.motion, &server.cursor_motion);
@@ -36388,6 +36539,11 @@ int main(int argc, char **argv)
 	desk_session_end();
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
+	for (size_t i = 0; i < sizeof server.cursor_sized / sizeof server.cursor_sized[0]; i++) {
+		if (server.cursor_sized[i].mgr) {
+			wlr_xcursor_manager_destroy(server.cursor_sized[i].mgr);
+		}
+	}
 	wlr_cursor_destroy(server.cursor);
 	wlr_allocator_destroy(server.allocator);
 	wlr_renderer_destroy(server.renderer);
