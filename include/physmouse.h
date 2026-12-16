@@ -32,8 +32,8 @@ struct desk_pm_screen {
 	/* told */
 	double x, y, w, h;     /* in the layout, in pixels (turned as the screen is) */
 	double mmpp;           /* millimetres a pixel; 0 or less: not known */
-	double offset_mm;      /* moved this much along the edge it is laid against
-	                        * (down or right), as measured on the table */
+	double offset_mm;      /* moved this much further along the edge it is laid
+	                        * against (down or right) than the layout has it */
 	/* worked out (desk_pm_place) */
 	double mx, my, mw, mh; /* where it is on the table, in millimetres */
 	bool placed;
@@ -41,8 +41,9 @@ struct desk_pm_screen {
 
 /* Lays the screens out in millimetres: the one at home (the desk's) at
  * 0,0; each other against the screen it touches in the layout, on that
- * side, with the middles of the two along their edge where they are in the
- * layout (and offset_mm on top). A screen touching none is put where its
+ * side, the row of pixels at the middle of the edge they share going
+ * straight on from one to the other as it does in the layout (and
+ * offset_mm on top). A screen touching none is put where its
  * pixels are, taken at the home screen's size. False if a screen's size is
  * not known: then the pointer is to go by pixels, as without this. */
 bool desk_pm_place(struct desk_pm_screen *s, int n, int home);

@@ -104,11 +104,25 @@ int main(void)
 	TRUE(desk_pm_move(s, 2, 0, DESK_PM_STOP, 5999.5, 100, 20, 0, &x, &y));
 	NEAR(x, 6000, 1e-2);
 
-	/* measured on the table: 10 mm lower than the middles level */
+	/* the layout says where they stand: the other set 294 px higher there,
+	 * as it is on the table here, and the rows at the middle of the edge
+	 * (800) go straight on -- a window over both is whole there */
+	two(s);
+	s[1].y = -1414;
+	TRUE(desk_pm_place(s, 2, 0));
+	NEAR(s[0].my + 800 * s[0].mmpp, s[1].my + (800 + 1414) * s[1].mmpp, 1e-9);
+	NEAR(s[1].my, -222.6, 0.1);      /* its middle 54 mm over the other's */
+	NEAR(s[1].my + s[1].mh / 2, s[0].mh / 2 - 54, 0.1);
+	TRUE(desk_pm_move(s, 2, 0, DESK_PM_STOP, 3839.5, 800, 1, 0, &x, &y));
+	NEAR(y, 800, 1e-6);              /* the pointer goes on in the same row there */
+	TRUE(desk_pm_move(s, 2, 0, DESK_PM_STOP, 3839.5, 0, 1, 0, &x, &y));
+	NEAR(y, -1414 + (s[0].my - s[1].my) / s[1].mmpp, 1e-6);
+
+	/* measured on the table: 10 mm lower than the layout has it */
 	two(s);
 	s[1].offset_mm = 10;
 	TRUE(desk_pm_place(s, 2, 0));
-	NEAR(s[1].my + s[1].mh / 2, s[0].mh / 2 + 10, 1e-9);
+	NEAR(s[1].my + s[1].mh / 2, s[0].mh / 2 + 10, 1e-9);   /* (middles level in the layout) */
 
 	/* a screen that does not say its size: by pixels, as without this */
 	two(s);

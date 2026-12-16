@@ -31,16 +31,20 @@ static bool overlap(double a0, double a1, double b0, double b1)
 	return a0 < b1 && b0 < a1;
 }
 
-/* b laid against p, which is on the table, if they touch in the layout */
+/* b laid against p, which is on the table, if they touch in the layout:
+ * so that the row (or column) of pixels at the middle of the edge they
+ * share goes straight on from one to the other on the table, as it does in
+ * the layout -- a window lying over both is then whole there, and where the
+ * screens stand is said once, by the layout -- and offset_mm on top */
 static bool place_against(struct desk_pm_screen *b, const struct desk_pm_screen *p)
 {
-	/* along the edge: the middles as far apart as in the layout, at p's size */
-	double along_y = p->my + p->mh / 2.0 + ((b->y + b->h / 2.0) - (p->y + p->h / 2.0)) * p->mmpp
-		- b->mh / 2.0 + b->offset_mm;
-	double along_x = p->mx + p->mw / 2.0 + ((b->x + b->w / 2.0) - (p->x + p->w / 2.0)) * p->mmpp
-		- b->mw / 2.0 + b->offset_mm;
 	bool rows = overlap(b->y, b->y + b->h, p->y, p->y + p->h);
 	bool cols = overlap(b->x, b->x + b->w, p->x, p->x + p->w);
+	/* the middle of the shared edge, in the layout */
+	double ym = (fmax(b->y, p->y) + fmin(b->y + b->h, p->y + p->h)) / 2.0;
+	double xm = (fmax(b->x, p->x) + fmin(b->x + b->w, p->x + p->w)) / 2.0;
+	double along_y = p->my + (ym - p->y) * p->mmpp - (ym - b->y) * b->mmpp + b->offset_mm;
+	double along_x = p->mx + (xm - p->x) * p->mmpp - (xm - b->x) * b->mmpp + b->offset_mm;
 	if (rows && fabs(b->x - (p->x + p->w)) < PM_TOUCH) {
 		b->mx = p->mx + p->mw;   /* to its right */
 		b->my = along_y;
