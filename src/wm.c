@@ -129,6 +129,7 @@
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_buffer.h>
@@ -318,6 +319,7 @@ struct shell_conf {
 		char id[64];            /* the screen's serial, or its connector (DP-1) */
 		double offset_mm;       /* along the edge it is laid against */
 		double w_mm, h_mm;      /* its size, the panel's own way up; 0: the screen's word */
+		double scale;           /* a screen beside the desk's: its own scale for programs; 0: 1 */
 	} screens[8];
 	char kb_layout[32];         /* an xkb layout; "" the system's */
 	char kb_second[32];         /* a second one to change to; "" none */
@@ -12556,7 +12558,7 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		const char *dot = strrchr(key + 7, '.');
 		size_t len = dot ? (size_t)(dot - (key + 7)) : 0;
 		if (!dot || len == 0 || len >= sizeof c->screens[0].id
-			|| (strcmp(dot, ".offset_mm") && strcmp(dot, ".size_mm"))) {
+			|| (strcmp(dot, ".offset_mm") && strcmp(dot, ".size_mm") && strcmp(dot, ".scale"))) {
 			wlr_log(WLR_ERROR, "%s: nothing is called \"%s\" (screen.<serial>.offset_mm "
 				"or .size_mm)", path, key);
 			return true;
@@ -12576,6 +12578,15 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 			c->n_screens++;
 		}
 		char *end = NULL;
+		if (!strcmp(dot, ".scale")) {
+			double v = strtod(val, &end);
+			if (end != val && !*end && v >= 0.5 && v <= 4.0) {
+				c->screens[i].scale = v;
+			} else {
+				wlr_log(WLR_ERROR, "%s: %s is 0.5 to 4, not \"%s\"", path, key, val);
+			}
+			return true;
+		}
 		if (!strcmp(dot, ".offset_mm")) {
 			double v = strtod(val, &end);
 			if (end != val && !*end && fabs(v) <= 10000.0) {
@@ -12893,6 +12904,7 @@ static void shell_conf_put_scale(struct desk_server *server, double scale)
 }
 
 static void shell_apply_all(struct desk_server *server);
+static void screens_scale_apply(struct desk_server *server);
 static void input_apply(struct desk_server *server);
 static void desk_relayout(struct desk_server *server);
 static void idle_rearm(struct desk_server *server);
@@ -13014,6 +13026,9 @@ static void shell_conf_poll(struct desk_server *server)
 	double night_was = c->night;
 	bool rotate_was = c->auto_rotate;
 	shell_conf_load(c);
+	if (!first) {
+		screens_scale_apply(server);   /* a screen's own scale, as now set */
+	}
 	if (!first && c->auto_rotate != rotate_was) {
 		orient_switched(server);
 	}
@@ -16155,10 +16170,87 @@ static void windows_onto_screens(struct desk_server *server)
 	}
 }
 
+/* A screen beside the desk's at a scale of its own (shell.conf's
+ * screen.<id>.scale): programs on it are told to draw that much bigger
+ * (fractional-scale-v1), so that on two screens of different density a
+ * window is as big on the table on either. The desk's own screen is
+ * always at 1 -- the desk is drawn for its pixels, at the size of a point
+ * -- and a screen showing the desk's (DISPLAY's duplicate) at the scale
+ * that fits it (screens_set). 0 if out has none. */
+static double screen_own_scale(const struct desk_server *server, const struct wlr_output *out)
+{
+	const struct shell_conf *c = &server->conf;
+	double s = 0.0;
+	for (int i = 0; i < c->n_screens; i++) {
+		if (c->screens[i].scale > 0.0 && ((out->serial && !strcmp(c->screens[i].id, out->serial))
+				|| !strcmp(c->screens[i].id, out->name))) {
+			s = c->screens[i].scale;
+		}
+	}
+	return s;
+}
+
+/* The name a screen goes by in shell.conf's screen.<id>. keys: its serial,
+ * as displays.conf has it, or its connector where the serial would not
+ * read back as one word. */
+static const char *screen_conf_id(const struct wlr_output *out)
+{
+	const char *s = out->serial;
+	if (!s || !*s) {
+		return out->name;
+	}
+	for (const char *q = s; *q; q++) {
+		if (!isalnum((unsigned char)*q) && *q != '_' && *q != '-') {
+			return out->name;
+		}
+	}
+	return s;
+}
+
+/* The scale a screen is said to be at, to display tools and in the desk's
+ * own settings of the screens: the desk's point for its own screen (and
+ * one showing it), and a screen beside it its own scale where it has one. */
+static float screen_said_scale(struct desk_server *server, const struct desk_output *o)
+{
+	double own = o->wlr_output == first_output(server) || o->mirror ? 0.0
+		: screen_own_scale(server, o->wlr_output);
+	return (float)(own > 0.0 ? own : desk_ui_scale());
+}
+
+static void screens_scale_apply(struct desk_server *server)
+{
+	bool changed = false;
+	struct wlr_output *home = first_output(server);
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		struct wlr_output *out = o->wlr_output;
+		if (o->mirror || o->off || !out->enabled) {
+			continue;
+		}
+		double own = out == home ? 0.0 : screen_own_scale(server, out);
+		double want = own > 0.0 ? own : 1.0;
+		if (fabs(out->scale - want) < 1e-3) {
+			continue;
+		}
+		struct wlr_output_state st;
+		wlr_output_state_init(&st);
+		wlr_output_state_set_scale(&st, (float)want);
+		bool ok = wlr_output_commit_state(out, &st);
+		wlr_output_state_finish(&st);
+		wlr_log(WLR_INFO, "screens: %s at a scale of %.3f: %s", out->name, want,
+			ok ? "done" : "refused");
+		changed |= ok;
+	}
+	if (changed) {
+		om_publish(server);   /* the display tools told */
+	}
+}
+
 static void screens_idle_cb(void *data)
 {
 	struct desk_server *server = data;
 	server->screens_idle = NULL;
+	screens_scale_apply(server);
 	side_desks_paint(server, false);
 	windows_onto_screens(server);
 	server_schedule_frames(server);
@@ -23834,7 +23926,7 @@ static void om_publish(struct desk_server *server)
 			head->state.custom_mode.height = o->dark_h;
 			head->state.custom_mode.refresh = o->dark_refresh;
 		}
-		head->state.scale = (float)desk_ui_scale();
+		head->state.scale = screen_said_scale(server, o);
 		struct wlr_box box;
 		wlr_output_layout_get_box(server->output_layout, o->wlr_output, &box);
 		if (!wlr_box_empty(&box)) {
@@ -24130,6 +24222,33 @@ static bool om_try(struct desk_server *server, struct wlr_output_configuration_v
 		wlr_output_schedule_frame(out);
 	}
 
+	/* a screen beside the desk's given another scale by a display tool: its
+	 * own from now on (screens_scale_apply, when shell.conf is read again);
+	 * the desk's own settings of the screens (DISPLAY, displays.conf) carry
+	 * the scale each is at, and are not a word on it */
+	bool from_tool = !strcmp(who, "display tool");
+	wl_list_for_each(head, &config->heads, link) {
+		if (!from_tool) {
+			break;
+		}
+		struct wlr_output *hout = head->state.output;
+		struct desk_output *ho = desk_output_of(server, hout);
+		if (head == desk || !ho || ho->mirror || !head->state.enabled) {
+			continue;
+		}
+		double own = screen_own_scale(server, hout);
+		double was = own > 0.0 ? own : desk_ui_scale();
+		/* (in programs' steps of 1/120: the protocol carries it in 1/256ths) */
+		if (lround(head->state.scale * 120.0) != lround(was * 120.0) && head->state.scale >= 0.5
+			&& head->state.scale <= 4.0) {
+			char key[96], word[32];
+			snprintf(key, sizeof key, "screen.%s.scale", screen_conf_id(hout));
+			snprintf(word, sizeof word, "%g", round(head->state.scale * 120.0) / 120.0);
+			if (shell_conf_put(key, word)) {
+				wlr_log(WLR_INFO, "shell.conf: %s = %s, as a display tool asked", key, word);
+			}
+		}
+	}
 	/* and the desk set out again, for its screen's new size or point --
 	 * a new point being Shell Settings' scale from now on */
 	if (fabs(scale - desk_ui_scale()) > 1e-3) {
@@ -24386,7 +24505,7 @@ static bool screens_set(struct desk_server *server, int mode)
 		if (!is_home && !o->ext_known) {
 			right += w > 0 ? w : hw;
 		}
-		st->scale = (float)desk_ui_scale();
+		st->scale = is_home ? (float)desk_ui_scale() : screen_said_scale(server, o);
 		switch (mode) {
 		case DESK_SCREENS_MIRROR:
 			st->enabled = true;
@@ -24882,7 +25001,10 @@ static void displays_put_back(struct desk_server *server)
 		}
 		struct wlr_output_head_v1_state *st = &head->state;
 		st->enabled = was->enabled;
-		st->scale = (float)desk_ui_scale();
+		/* the desk's screen (at 0,0) at the point; one beside it at its own scale */
+		bool at_home = was->have_pos && was->x == 0 && was->y == 0;
+		double own = at_home ? 0.0 : screen_own_scale(server, is->out);
+		st->scale = (float)(own > 0.0 ? own : desk_ui_scale());
 		differ |= was->enabled != is->enabled;
 		if (!was->enabled) {
 			continue;
@@ -36297,6 +36419,8 @@ int main(int argc, char **argv)
 	snprintf(server.cursor_theme, sizeof server.cursor_theme, "%s", cur_theme ? cur_theme : "");
 	server.cursor_px = cur_px;
 	server.cursor_shape = wlr_cursor_shape_manager_v1_create(server.wl_display, 1);
+	/* programs told the scale of the screen they are on (screens_scale_apply) */
+	wlr_fractional_scale_manager_v1_create(server.wl_display, 1);
 	if (server.cursor_shape) {
 		server.cursor_shape_request.notify = cursor_shape_request;
 		wl_signal_add(&server.cursor_shape->events.request_set_shape, &server.cursor_shape_request);
