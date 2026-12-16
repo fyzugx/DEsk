@@ -64,6 +64,8 @@ foreach spec : [
     wp / 'unstable/relative-pointer/relative-pointer-unstable-v1.xml'],
   # and its tablet header, one for what it says to a pen
   ['tablet-v2-protocol.h', wp / 'stable/tablet/tablet-v2.xml'],
+  # and its cursor-shape header (programs that name the pointer's picture)
+  ['cursor-shape-v1-protocol.h', wp / 'staging/cursor-shape/cursor-shape-v1.xml'],
   # the screens for display tools (wlr-randr, kanshi, wdisplays) and their
   # power (wlopm): wlr-protocols, which wayland-protocols does not carry,
   # kept in protocols/ -- wlroots' own header for the power one includes it
@@ -237,7 +239,7 @@ executable('desk-preview',
   install: true,
 )
 
-wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
+wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/physmouse.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
   'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c']
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
 # the screen lock checks the password as login does
@@ -519,6 +521,12 @@ test('words', import('python').find_installation(),
 )
 # and fingers are taken to have done what they did (tests/touch-test.c)
 test('touch', executable('touch-test', ['tests/touch-test.c', 'src/touch.c'],
+  include_directories: include_directories('include'),
+  dependencies: math,
+  install: false,
+))
+# and the pointer goes over the screens by their real size (tests/physmouse-test.c)
+test('physmouse', executable('physmouse-test', ['tests/physmouse-test.c', 'src/physmouse.c'],
   include_directories: include_directories('include'),
   dependencies: math,
   install: false,
