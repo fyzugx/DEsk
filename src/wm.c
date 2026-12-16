@@ -43,6 +43,7 @@
 #include "thing.h"
 #include "looks.h"
 #include "touch.h"
+#include "physmouse.h"
 /* What a letter is, bus or no bus: without one the box is simply empty. */
 #include "post.h"
 #include "ime.h"
@@ -308,6 +309,15 @@ struct shell_conf {
 	bool natural_wheel;         /* a mouse: the page goes the way the wheel turns */
 	bool left_handed;           /* the buttons the other way round */
 	double pointer_speed;       /* libinput's, -1 to 1 */
+	/* the pointer over the screens by their real size (pointer_by_size) */
+	bool pointer_by_size;
+	int pointer_edge;           /* DESK_PM_STOP or DESK_PM_SLIDE */
+	int n_screens;
+	struct {
+		char id[64];            /* the screen's serial, or its connector (DP-1) */
+		double offset_mm;       /* along the edge it is laid against */
+		double w_mm, h_mm;      /* its size, the panel's own way up; 0: the screen's word */
+	} screens[8];
 	char kb_layout[32];         /* an xkb layout; "" the system's */
 	char kb_second[32];         /* a second one to change to; "" none */
 	char kb_switch[40];         /* the xkb option that changes between them */
@@ -12263,6 +12273,9 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->natural_wheel = false;
 	c->left_handed = false;
 	c->pointer_speed = 0.0;
+	c->pointer_by_size = false;
+	c->pointer_edge = DESK_PM_STOP;
+	c->n_screens = 0;
 	c->kb_layout[0] = c->kb_second[0] = '\0';
 	snprintf(c->kb_switch, sizeof c->kb_switch, "grp:alt_shift_toggle");
 	c->repeat_rate = 25;
@@ -12501,6 +12514,67 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		}
 		return true;
 	}
+	if (!strcmp(key, "pointer_edge")) {
+		if (!strcasecmp(val, "stop")) {
+			c->pointer_edge = DESK_PM_STOP;
+		} else if (!strcasecmp(val, "slide")) {
+			c->pointer_edge = DESK_PM_SLIDE;
+		} else {
+			wlr_log(WLR_ERROR, "%s: pointer_edge is stop or slide, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strncmp(key, "screen.", 7)) {
+		/* screen.<serial or connector>.offset_mm, .size_mm (pointer_by_size) */
+		const char *dot = strrchr(key + 7, '.');
+		size_t len = dot ? (size_t)(dot - (key + 7)) : 0;
+		if (!dot || len == 0 || len >= sizeof c->screens[0].id
+			|| (strcmp(dot, ".offset_mm") && strcmp(dot, ".size_mm"))) {
+			wlr_log(WLR_ERROR, "%s: nothing is called \"%s\" (screen.<serial>.offset_mm "
+				"or .size_mm)", path, key);
+			return true;
+		}
+		int i = 0;
+		while (i < c->n_screens && (strlen(c->screens[i].id) != len
+				|| strncmp(c->screens[i].id, key + 7, len))) {
+			i++;
+		}
+		if (i == c->n_screens) {
+			if (i == (int)(sizeof c->screens / sizeof c->screens[0])) {
+				wlr_log(WLR_ERROR, "%s: %s: no more than %d screens", path, key, i);
+				return true;
+			}
+			memset(&c->screens[i], 0, sizeof c->screens[i]);
+			snprintf(c->screens[i].id, sizeof c->screens[i].id, "%.*s", (int)len, key + 7);
+			c->n_screens++;
+		}
+		char *end = NULL;
+		if (!strcmp(dot, ".offset_mm")) {
+			double v = strtod(val, &end);
+			if (end != val && !*end && fabs(v) <= 10000.0) {
+				c->screens[i].offset_mm = v;
+			} else {
+				wlr_log(WLR_ERROR, "%s: %s is millimetres, not \"%s\"", path, key, val);
+			}
+		} else {
+			double w = strtod(val, &end), h = 0.0;
+			if (end != val && (*end == 'x' || *end == 'X')) {
+				const char *hs = end + 1;
+				h = strtod(hs, &end);
+				if (end == hs) {
+					h = 0.0;
+				}
+			}
+			if (w > 0.0 && h > 0.0 && !*end) {
+				c->screens[i].w_mm = w;
+				c->screens[i].h_mm = h;
+			} else {
+				wlr_log(WLR_ERROR, "%s: %s is <width>x<height> in millimetres, not \"%s\"",
+					path, key, val);
+			}
+		}
+		return true;
+	}
 	if (!strcmp(key, "pointer_speed")) {
 		char *end = NULL;
 		double v = strtod(val, &end);
@@ -12703,6 +12777,8 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			c->natural_wheel = b;
 		} else if (!strcmp(key, "left_handed")) {
 			c->left_handed = b;
+		} else if (!strcmp(key, "pointer_by_size")) {
+			c->pointer_by_size = b;
 		} else if (!strncmp(key, "paper.", 6) && key[6]
 			&& c->n_apps < (int)(sizeof c->apps / sizeof c->apps[0])) {
 			snprintf(c->apps[c->n_apps].id, sizeof c->apps[0].id, "%s", key + 6);
@@ -29582,6 +29658,76 @@ static void pointer_over_paper(struct desk_server *server, uint32_t time)
 	}
 }
 
+/* Where a move of the hand by (dx, dy) takes the pointer when it goes by
+ * the screens' real size (pointer_by_size, src/physmouse.c): false if it
+ * is not to, and the move is the layout's own, pixel for pixel. Not while
+ * a screen shows the desk's own (DISPLAY's duplicate), nor when a screen
+ * does not say how big it is and shell.conf does not either. */
+static bool pointer_by_size(struct desk_server *server, double dx, double dy,
+	double *nx, double *ny)
+{
+	const struct shell_conf *c = &server->conf;
+	if (!c->pointer_by_size) {
+		return false;
+	}
+	struct desk_pm_screen s[DESK_PM_SCREENS];
+	int n = 0, home = -1;
+	struct wlr_output *home_out = first_output(server);
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		struct wlr_output *out = o->wlr_output;
+		if (o->mirror) {
+			return false;
+		}
+		if (o->off || !out->enabled) {
+			continue;
+		}
+		struct wlr_box b;
+		wlr_output_layout_get_box(server->output_layout, out, &b);
+		if (wlr_box_empty(&b)) {
+			continue;
+		}
+		if (n == DESK_PM_SCREENS) {
+			return false;
+		}
+		double pw = out->phys_width, ph = out->phys_height, off = 0.0;
+		for (int i = 0; i < c->n_screens; i++) {
+			if ((out->serial && !strcmp(c->screens[i].id, out->serial))
+				|| !strcmp(c->screens[i].id, out->name)) {
+				off = c->screens[i].offset_mm;
+				if (c->screens[i].w_mm > 0.0) {
+					pw = c->screens[i].w_mm;
+					ph = c->screens[i].h_mm;
+				}
+			}
+		}
+		if (out->transform % 2 == 1) {
+			/* on its side: the panel's width goes down the layout */
+			double t = pw;
+			pw = ph;
+			ph = t;
+		}
+		memset(&s[n], 0, sizeof s[n]);
+		s[n].x = b.x;
+		s[n].y = b.y;
+		s[n].w = b.width;
+		s[n].h = b.height;
+		/* a pixel of the layout, in millimetres: the two ways about the
+		 * same, and taken together for what the screen rounds off */
+		s[n].mmpp = pw > 0.0 && ph > 0.0 ? (pw / b.width + ph / b.height) / 2.0 : 0.0;
+		s[n].offset_mm = off;
+		if (out == home_out) {
+			home = n;
+		}
+		n++;
+	}
+	if (home < 0 || !desk_pm_place(s, n, home)) {
+		return false;
+	}
+	return desk_pm_move(s, n, home, (enum desk_pm_edge)c->pointer_edge,
+		server->cursor->x, server->cursor->y, dx, dy, nx, ny);
+}
+
 /* The pointer moved by (dx, dy): a mouse's own movement, or worked out from
  * where a tablet's or a virtual machine's pointer now is. A game is told
  * the movement as it is; a game that holds the pointer still keeps it
@@ -29605,6 +29751,12 @@ static void pointer_moved(struct desk_server *server, struct wlr_input_device *d
 	struct wlr_pointer_constraint_v1 *c = server->active_constraint;
 	if (c && c->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
 		return; /* game gets the delta; desktop cursor stays fixed */
+	}
+	double nx, ny;
+	if (!c && pointer_by_size(server, dx, dy, &nx, &ny)) {
+		wlr_cursor_warp_closest(server->cursor, dev, nx, ny);
+		process_cursor_motion(server, time_msec);
+		return;
 	}
 	if (c && c->type == WLR_POINTER_CONSTRAINT_V1_CONFINED) {
 		double sx, sy;
