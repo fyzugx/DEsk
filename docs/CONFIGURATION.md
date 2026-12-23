@@ -216,10 +216,36 @@ takes them all away.
 | `keyboard_layout` | `system`, or an xkb layout (`us`, `jp`, `de`, `us(intl)`) | `system` | |
 | `keyboard_second` | `none`, or an xkb layout (`ara`, `ru`, `gr`) | `none` | A second layout to switch to. DEsk's shortcuts go by the first layout's keys while it is on. |
 | `keyboard_switch` | `alt_shift`, `super_space`, `ctrl_shift`, `caps_lock` | `alt_shift` | |
-| `key_repeat` | `slow`, `normal`, `fast` | `normal` | |
+| `key_repeat` | `slow`, `normal`, `fast`, or rate and delay (e.g. `33 500`) | `normal` | Rate in keys per second (0 disables repeat), delay in milliseconds. |
+| `touchpad_click_method` | `default`, `none`, `areas`, `fingers` | `default` | Physical clicks on the pad. |
+| `touchpad_scroll_method` | `default`, `none`, `two_finger`, `edge` | `default` | Scrolling on the pad. |
+| `touchpad_disable_while_typing` | `default`, `yes`, `no` | `default` | Ignore accidental touchpad movement while typing. |
+| `gnome_gestures` | `yes`, `no` | `no` | Three-finger swipes anywhere switch desks horizontally or show windows and the bookcase vertically. Swipes act on release. Requires touchpad gestures enabled. |
+| `gnome_screenshots` | `yes`, `no` | `no` | Shift+Print captures the screen; Ctrl+Alt+Shift+R opens the recording camera. |
 | `super_opens_bookcase` | `yes`, `no` | `yes` | The Super key pressed and let go on its own, with no other key, click or wheel in between and within a second and a half, opens the bookcase, as `Super+A` does. Not while a window has asked for every key, at the front door, or while something on the desk is being typed into. Held on its own a little longer (0.9 s), it brings up the key card instead, whatever this says: the desk's keys printed on a card, as shell.conf has them, your own `launch.` lines too; let go and it goes down (another key, a click or the wheel and it goes down and that does what it does). |
 | `shortcut.<action>` | keys, or `none` | (below) | One of the desk's keys moved: see [The desk's keys](#the-desks-keys). |
 | `launch.<keys>` | a program's desktop file id, or a command line | none | A program started by keys of your own: see [Your own keys for programs](#your-own-keys-for-programs). |
+
+### Importing GNOME or Ubuntu preferences
+
+The optional `scripts/desk-import-gnome` helper (Python 3 with PyGObject)
+reads the current user's GNOME GSettings and prints a DEsk configuration
+snippet. It works from either desktop and does not modify GNOME. Review the
+output and copy it into `~/.config/desk/shell.conf` after backing up that file.
+Run it again when you want to import updated preferences.
+
+The snippet includes scrolling, tapping, click and scroll methods, typing
+suppression, pointer speed, keyboard layouts and repeat, supported GNOME
+shortcut actions and custom program launch shortcuts. It enables four fixed
+desks, GNOME-style three-finger navigation and screenshot bindings. DEsk's
+normal behavior remains the default without those settings.
+
+DEsk supports two XKB layouts, a shared mouse/touchpad speed and one binding
+per shortcut action. The importer selects the first supported accelerator for
+each action. Dynamic workspaces, GNOME's dock application shortcuts and
+unsupported modifier-only or unmodified custom shortcuts are not imported.
+The window spread and searchable bookcase serve as DEsk's overview and
+application view.
 
 ### The desk's keys
 
@@ -247,6 +273,7 @@ every setting.
 | `next_program` | `Super+Tab` | The next program's windows. |
 | `fold` | `Super+m` | The window folded, or unfolded. |
 | `fullscreen` | `Super+f` | The window on the whole screen, or back. |
+| `maximize`, `restore`, `toggle_maximize` | `none` | Maximize, restore, or toggle the maximized state of the focused window. |
 | `left_half`, `right_half` | `Super+Left`, `Super+Right` | The window on half of its screen, or back. |
 | `drawer` | `Super+d` | The drawer out, or in. |
 | `bookcase` | `Super+a` | Up to the bookcase (ALL APPS), or back. |

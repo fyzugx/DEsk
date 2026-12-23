@@ -409,6 +409,9 @@ struct shell_conf {
 	bool tap_click;             /* a touchpad: a tap is a click */
 	bool natural_scroll;        /* a touchpad: the page follows the fingers */
 	bool natural_wheel;         /* a mouse: the page goes the way the wheel turns */
+	bool gnome_gestures;        /* three-finger swipes switch desks and show windows */
+	bool gnome_screenshots;     /* GNOME screenshot key conventions */
+	int pad_click_method, pad_scroll_method, pad_dwt; /* -1: libinput default */
 	bool pad_gestures;          /* a touchpad: three fingers and four are a hand */
 	bool left_handed;           /* the buttons the other way round */
 	double pointer_speed;       /* libinput's, -1 to 1 */
@@ -2239,6 +2242,7 @@ struct desk_server {
 	struct wl_listener pad_hold_begin, pad_hold_end;
 	struct desk_pad pad;
 	int pad_goes;
+	double pad_dx, pad_dy;
 	int pad_was;                      /* told to the program: DESK_PAD_SWIPE or DESK_PAD_PINCH */
 	struct wlr_input_device *pad_dev;  /* the touchpad they are on (only compared) */
 	struct wl_list touch_devices;
@@ -15361,6 +15365,9 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->tap_click = true;
 	c->natural_scroll = false;
 	c->pad_gestures = true;
+	c->gnome_gestures = false;
+	c->gnome_screenshots = false;
+	c->pad_click_method = c->pad_scroll_method = c->pad_dwt = -1;
 	c->natural_wheel = false;
 	c->left_handed = false;
 	c->pointer_speed = 0.0;
@@ -16228,6 +16235,28 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		}
 		return true;
 	}
+	if (!strcmp(key, "touchpad_click_method") || !strcmp(key, "touchpad_scroll_method")
+		|| !strcmp(key, "touchpad_disable_while_typing")) {
+		int *out = !strcmp(key, "touchpad_click_method") ? &c->pad_click_method
+			: !strcmp(key, "touchpad_scroll_method") ? &c->pad_scroll_method : &c->pad_dwt;
+		const char *const *choices;
+		static const char *const click[] = { "none", "areas", "fingers", NULL };
+		static const char *const scroll[] = { "none", "two_finger", "edge", NULL };
+		static const char *const dwt[] = { "no", "yes", NULL };
+		choices = out == &c->pad_click_method ? click : out == &c->pad_scroll_method ? scroll : dwt;
+		if (!strcasecmp(val, "default")) {
+			*out = -1;
+			return true;
+		}
+		for (int i = 0; choices[i]; i++) {
+			if (!strcasecmp(val, choices[i])) {
+				*out = i;
+				return true;
+			}
+		}
+		wlr_log(WLR_ERROR, "%s: invalid %s: %s", path, key, val);
+		return true;
+	}
 	if (!strcmp(key, "key_repeat")) {
 		if (!strcasecmp(val, "slow")) {
 			c->repeat_rate = 15;
@@ -16239,7 +16268,15 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 			c->repeat_rate = 40;
 			c->repeat_delay = 300;
 		} else {
-			wlr_log(WLR_ERROR, "%s: key_repeat is slow, normal or fast, not \"%s\"", path, val);
+			int rate, delay;
+			char extra;
+			if (sscanf(val, "%d %d %c", &rate, &delay, &extra) == 2
+				&& rate >= 0 && rate <= 1000 && delay >= 0 && delay <= 60000) {
+				c->repeat_rate = rate;
+				c->repeat_delay = delay;
+			} else {
+				wlr_log(WLR_ERROR, "%s: key_repeat requires slow, normal, fast or rate delay: %s", path, val);
+			}
 		}
 		return true;
 	}
@@ -16405,6 +16442,10 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			c->natural_scroll = b;
 		} else if (!strcmp(key, "natural_scrolling_mouse")) {
 			c->natural_wheel = b;
+		} else if (!strcmp(key, "gnome_gestures")) {
+			c->gnome_gestures = b;
+		} else if (!strcmp(key, "gnome_screenshots")) {
+			c->gnome_screenshots = b;
 		} else if (!strcmp(key, "touchpad_gestures")) {
 			c->pad_gestures = b;
 		} else if (!strcmp(key, "left_handed")) {
@@ -29009,6 +29050,25 @@ static bool shortcut_switch(struct desk_server *server, int sc)
 			}
 		}
 		return true;
+	case DESK_SC_MAXIMIZE:
+	case DESK_SC_RESTORE:
+	case DESK_SC_TOGGLE_MAXIMIZE: {
+		struct desk_toplevel *v = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+		if (!v) {
+			v = front_view(server);
+		}
+		if (v && v->scene_tree && !v->unmanaged && v->sheet.phase == SHEET_IDLE) {
+			if (sc == DESK_SC_RESTORE && v->fullscreen) {
+				view_set_fullscreen(v, false);
+			} else if (sc == DESK_SC_RESTORE && v->half && !v->maximized) {
+				view_lay_half(v, v->half, view_screen(v));
+			} else if (sc == DESK_SC_TOGGLE_MAXIMIZE || (sc == DESK_SC_MAXIMIZE && !v->maximized)
+				|| (sc == DESK_SC_RESTORE && v->maximized)) {
+				view_toggle_max(v);
+			}
+		}
+		return true;
+	}
 	case DESK_SC_KEEP_ON_TOP:
 		/* a paperweight on the window in front, or taken off it (2026-12-16) */
 		if (!wl_list_empty(&server->toplevels)) {
@@ -36137,14 +36197,21 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 	 * screen, Alt+Print of the window in front, whatever is in your hand;
 	 * Shift+Print puts a tape in the camera, for a film; and a film being
 	 * made, any of them stops it */
-	if (!asked && (sym0 == XKB_KEY_Print || sym0 == XKB_KEY_Sys_Req)) {
+	bool record_key = server->conf.gnome_screenshots
+		&& xkb_keysym_to_lower(sym0) == XKB_KEY_r
+		&& (modifiers & (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT | WLR_MODIFIER_LOGO))
+			== (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT);
+	if (!asked && (record_key || sym0 == XKB_KEY_Print || sym0 == XKB_KEY_Sys_Req)) {
 		/* (with Alt held, most keymaps call the key SysRq) */
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 			if (server->rec) {
 				rec_end(server);
+			} else if (record_key) {
+				snip_begin(server, true);
 			} else if (modifiers & WLR_MODIFIER_ALT) {
 				screenshot_take(server, true);
-			} else if (modifiers & WLR_MODIFIER_CTRL) {
+			} else if ((modifiers & WLR_MODIFIER_CTRL) || (server->conf.gnome_screenshots
+				&& (modifiers & WLR_MODIFIER_SHIFT))) {
 				screenshot_take(server, false);
 			} else {
 				snip_begin(server, (modifiers & WLR_MODIFIER_SHIFT) != 0);
@@ -36460,6 +36527,20 @@ static void pointer_configure(struct desk_server *server, struct wlr_input_devic
 	if (pad) {
 		libinput_device_config_tap_set_enabled(d,
 			c->tap_click ? LIBINPUT_CONFIG_TAP_ENABLED : LIBINPUT_CONFIG_TAP_DISABLED);
+		static const enum libinput_config_click_method click[] = {
+			LIBINPUT_CONFIG_CLICK_METHOD_NONE, LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS,
+			LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER };
+		static const enum libinput_config_scroll_method scroll[] = {
+			LIBINPUT_CONFIG_SCROLL_NO_SCROLL, LIBINPUT_CONFIG_SCROLL_2FG, LIBINPUT_CONFIG_SCROLL_EDGE };
+		libinput_device_config_click_set_method(d, c->pad_click_method < 0
+			? libinput_device_config_click_get_default_method(d) : click[c->pad_click_method]);
+		libinput_device_config_scroll_set_method(d, c->pad_scroll_method < 0
+			? libinput_device_config_scroll_get_default_method(d) : scroll[c->pad_scroll_method]);
+		if (libinput_device_config_dwt_is_available(d)) {
+			libinput_device_config_dwt_set_enabled(d, c->pad_dwt < 0
+				? libinput_device_config_dwt_get_default_enabled(d) : c->pad_dwt
+					? LIBINPUT_CONFIG_DWT_ENABLED : LIBINPUT_CONFIG_DWT_DISABLED);
+		}
 	}
 	/* the touchpad and the wheel each their own way: a laptop's pad
 	 * natural and its mouse not is common */
@@ -42236,6 +42317,7 @@ enum pad_goes {
 	PAD_PROGRAM,    /* told to the program under the pointer, as libinput said it */
 	PAD_WHOLE,      /* the whole hand */
 	PAD_LOOKS,      /* the drawer, and the looks round */
+	PAD_GNOME,      /* three-finger swipes for desktop navigation */
 };
 
 /* Whose fingers that have begun to go somewhere together are. */
@@ -42252,6 +42334,9 @@ static enum pad_goes pad_whose(struct desk_server *server, uint32_t fingers, boo
 	if (fingers_on(server) || server->hand_on || server->whole_work != WHOLE_NOTHING
 		|| server->cursor_mode != DESK_CUR_PASSTHROUGH) {
 		return PAD_NOWHERE;
+	}
+	if (swipe && fingers == 3 && server->conf.gnome_gestures) {
+		return PAD_GNOME;
 	}
 	return swipe && fingers >= 4 ? PAD_LOOKS : PAD_WHOLE;
 }
@@ -42364,6 +42449,8 @@ static void pad_forget(struct desk_server *server, uint32_t time)
 			wlr_pointer_gestures_v1_send_swipe_end(server->gestures, server->seat, time, true);
 		}
 		server->pad_goes = PAD_NOWHERE;
+	} else if (server->pad_goes == PAD_GNOME) {
+		server->pad_goes = PAD_NOWHERE;
 	} else if (server->pad_goes != PAD_NOWHERE) {
 		pad_lifted(server, true, time);
 	}
@@ -42377,10 +42464,11 @@ static void server_pad_swipe_begin(struct wl_listener *listener, void *data)
 	server->pad_dev = &e->pointer->base;
 	server->pad_was = DESK_PAD_SWIPE;
 	server->pad_goes = pad_whose(server, e->fingers, true);
+	server->pad_dx = server->pad_dy = 0.0;
 	if (server->pad_goes == PAD_PROGRAM) {
 		wlr_pointer_gestures_v1_send_swipe_begin(server->gestures, server->seat, e->time_msec,
 			e->fingers);
-	} else if (server->pad_goes != PAD_NOWHERE) {
+	} else if (server->pad_goes != PAD_NOWHERE && server->pad_goes != PAD_GNOME) {
 		desk_pad_begin(&server->pad, DESK_PAD_SWIPE, (int)e->fingers, server->cursor->x,
 			server->cursor->y, hand_sec());
 	}
@@ -42390,7 +42478,10 @@ static void server_pad_swipe_update(struct wl_listener *listener, void *data)
 {
 	struct desk_server *server = wl_container_of(listener, server, pad_swipe_update);
 	struct wlr_pointer_swipe_update_event *e = data;
-	if (server->pad_goes == PAD_PROGRAM) {
+	if (server->pad_goes == PAD_GNOME) {
+		server->pad_dx += e->dx;
+		server->pad_dy += e->dy;
+	} else if (server->pad_goes == PAD_PROGRAM) {
 		wlr_pointer_gestures_v1_send_swipe_update(server->gestures, server->seat, e->time_msec,
 			e->dx, e->dy);
 	} else if (server->pad_goes != PAD_NOWHERE) {
@@ -42404,7 +42495,36 @@ static void server_pad_swipe_end(struct wl_listener *listener, void *data)
 {
 	struct desk_server *server = wl_container_of(listener, server, pad_swipe_end);
 	struct wlr_pointer_swipe_end_event *e = data;
-	if (server->pad_goes == PAD_PROGRAM) {
+	if (server->pad_goes == PAD_GNOME) {
+		server->pad_goes = PAD_NOWHERE;
+		double dx = server->pad_dx, dy = server->pad_dy;
+		if (e->cancelled || locked(server) || server->snip_on || console_dying(server)
+			|| fmax(fabs(dx), fabs(dy)) < 60.0 * desk_ui_scale()) {
+			return;
+		}
+		if (fabs(dx) > fabs(dy)) {
+			if (server->sw_on) {
+				switcher_finish(server, false);
+			}
+			desks_go(server, server->desk_now + (dx < 0 ? 1 : -1), NULL);
+		} else if (dy < 0 && !shelf_up(server)) {
+			if (!server->sw_on) {
+				switcher_step(server, 1);
+				if (server->sw_on && !server->sw_shown) {
+					switcher_spread(server);
+				} else if (!server->sw_on) {
+					shelf_toggle(server);
+				}
+			} else {
+				switcher_finish(server, false);
+				shelf_toggle(server);
+			}
+		} else if (dy > 0 && shelf_up(server)) {
+			shelf_toggle(server);
+		} else if (dy > 0 && server->sw_on) {
+			switcher_finish(server, false);
+		}
+	} else if (server->pad_goes == PAD_PROGRAM) {
 		wlr_pointer_gestures_v1_send_swipe_end(server->gestures, server->seat, e->time_msec,
 			e->cancelled);
 		server->pad_goes = PAD_NOWHERE;

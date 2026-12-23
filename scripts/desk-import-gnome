@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+"""Print DEsk shell.conf settings based on the current user's GNOME preferences."""
+
+import re
+import sys
+
+from gi.repository import Gio
+
+
+def settings(schema):
+    source = Gio.SettingsSchemaSource.get_default()
+    if not source or not source.lookup(schema, True):
+        raise SystemExit(f"GNOME settings schema unavailable: {schema}")
+    return Gio.Settings.new(schema)
+
+
+def emit(key, value):
+    if isinstance(value, bool):
+        value = "yes" if value else "no"
+    print(f"{key} = {value}")
+
+
+def accelerator(value):
+    """Translate a GTK accelerator supported by DEsk's shortcut syntax."""
+    aliases = {"primary": "Ctrl", "control": "Ctrl", "ctrl": "Ctrl",
+               "super": "Super", "alt": "Alt", "shift": "Shift"}
+    modifiers = re.findall(r"<([^>]+)>", value)
+    key = re.sub(r"<[^>]+>", "", value)
+    if not key or not re.fullmatch(r"[A-Za-z0-9_]+", key):
+        return None
+    if any(mod.lower() not in aliases for mod in modifiers):
+        return None
+    mods = [aliases[mod.lower()] for mod in modifiers]
+    if not any(mod in mods for mod in ("Ctrl", "Alt", "Super")):
+        return None
+    return "+".join([*mods, key])
+
+
+def shortcut(action, source, key, fallback=None):
+    bindings = source.get_strv(key)
+    for binding in bindings:
+        converted = accelerator(binding)
+        if converted:
+            emit(f"shortcut.{action}", converted)
+            return
+    if fallback:
+        emit(f"shortcut.{action}", fallback)
+
+
+def main():
+    touchpad = settings("org.gnome.desktop.peripherals.touchpad")
+    mouse = settings("org.gnome.desktop.peripherals.mouse")
+    keyboard = settings("org.gnome.desktop.peripherals.keyboard")
+    sources = settings("org.gnome.desktop.input-sources")
+    wm = settings("org.gnome.desktop.wm.keybindings")
+    shell = settings("org.gnome.shell.keybindings")
+    media = settings("org.gnome.settings-daemon.plugins.media-keys")
+
+    print("# GNOME preferences imported by desk-import-gnome")
+    emit("natural_scrolling", touchpad.get_boolean("natural-scroll"))
+    emit("natural_scrolling_mouse", mouse.get_boolean("natural-scroll"))
+    emit("tap_to_click", touchpad.get_boolean("tap-to-click"))
+    emit("pointer_speed", touchpad.get_double("speed"))
+    emit("left_handed", mouse.get_boolean("left-handed"))
+    emit("touchpad_click_method", touchpad.get_string("click-method"))
+    emit("touchpad_disable_while_typing", touchpad.get_boolean("disable-while-typing"))
+    scroll = ("two_finger" if touchpad.get_boolean("two-finger-scrolling-enabled")
+              else "edge" if touchpad.get_boolean("edge-scrolling-enabled") else "none")
+    emit("touchpad_scroll_method", scroll)
+    rate = round(1000 / max(1, keyboard.get_uint("repeat-interval"))) if keyboard.get_boolean("repeat") else 0
+    emit("key_repeat", f"{rate} {keyboard.get_uint('delay')}")
+    layouts = [name.replace("+", "(") + (")" if "+" in name else "")
+               for kind, name in sources.get_value("sources").unpack() if kind == "xkb"]
+    if layouts:
+        emit("keyboard_layout", layouts[0])
+    if len(layouts) > 1:
+        emit("keyboard_second", layouts[1])
+        emit("keyboard_switch", "super_space")
+    emit("gnome_gestures", True)
+    emit("gnome_screenshots", True)
+    emit("super_opens_bookcase", True)
+    emit("desks", 4)
+    shortcut("terminal", media, "terminal", "Ctrl+Alt+t")
+    shortcut("lock", media, "screensaver", "Super+l")
+    shortcut("fold", wm, "minimize", "Super+h")
+    shortcut("maximize", wm, "maximize", "Super+Up")
+    shortcut("restore", wm, "unmaximize", "Super+Down")
+    shortcut("toggle_maximize", wm, "toggle-maximized", "Alt+F10")
+    shortcut("bookcase", shell, "toggle-application-view", "Super+a")
+    shortcut("control_panel", shell, "toggle-quick-settings", "Super+s")
+    shortcut("post_box", shell, "toggle-message-tray", "Super+v")
+    for action, key in (
+        ("desk_previous", "switch-to-workspace-left"),
+        ("desk_next", "switch-to-workspace-right"),
+        ("move_to_previous_desk", "move-to-workspace-left"),
+        ("move_to_next_desk", "move-to-workspace-right"),
+        ("desk_1", "switch-to-workspace-1"),
+        ("desk_4", "switch-to-workspace-last"),
+    ):
+        fallback = "Super+Home" if action == "desk_1" else None
+        shortcut(action, wm, key, fallback)
+    emit("launch.Super+e", 'xdg-open "$HOME"')
+    for path in media.get_strv("custom-keybindings"):
+        custom = Gio.Settings.new_with_path(
+            "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding", path)
+        binding = accelerator(custom.get_string("binding"))
+        command = custom.get_string("command")
+        if binding and command and "\n" not in command and "\r" not in command and len(command.encode()) < 256:
+            emit(f"launch.{binding}", command)
+        else:
+            print(f"Unsupported custom shortcut: {custom.get_string('name')}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

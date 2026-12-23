@@ -12,7 +12,7 @@ static const char *const NAMES[DESK_SC_COUNT] = {
 	"right_half", "drawer", "bookcase", "control_panel", "post_box", "clipboard", "screens",
 	"camera", "settings", "desk_previous", "desk_next", "desk_1", "desk_2", "desk_3", "desk_4",
 	"move_to_previous_desk", "move_to_next_desk", "game_chat", "game_space", "quiet",
-	"keep_on_top",
+	"keep_on_top", "maximize", "restore", "toggle_maximize",
 };
 
 /* as they come: Super and the key, but for the camera (Super+Shift+S, as
@@ -22,7 +22,7 @@ static const char *const KEYS[DESK_SC_COUNT] = {
 	"Super+Right", "Super+d", "Super+a", "Super+c", "Super+n", "Super+v", "Super+p",
 	"Super+Shift+s", "none", "Super+Ctrl+Left", "Super+Ctrl+Right", "Super+1", "Super+2",
 	"Super+3", "Super+4", "Super+Shift+Ctrl+Left", "Super+Shift+Ctrl+Right", "Super+Shift+g", "Super+g",
-	"none", "none",
+	"none", "none", "none", "none", "none",
 };
 
 const char *desk_shortcut_name(int action)

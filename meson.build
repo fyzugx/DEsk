@@ -529,6 +529,7 @@ install_data('session/pam/desk', install_dir: '/etc/pam.d')
 install_data('scripts/desk-session-helper', 'scripts/desk-screenshot', 'scripts/desk-record',
   'scripts/desk-ctl', 'scripts/desk-display-settings',
   'scripts/desk-report', 'scripts/desk-screen-chooser', 'scripts/desk-update',
+  'scripts/desk-import-gnome',
   install_dir: get_option('bindir'),
   install_mode: 'rwxr-xr-x',
 )
