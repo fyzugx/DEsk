@@ -39,6 +39,9 @@ enum desk_shortcut_action {
 	                         * (a pad's middle button too) */
 	DESK_SC_QUIET,          /* none: do not disturb, on or off (2026-12-16) */
 	DESK_SC_KEEP_ON_TOP,    /* none: a paperweight on the window in front, or off it (2026-12-16) */
+	DESK_SC_MAXIMIZE,
+	DESK_SC_RESTORE,
+	DESK_SC_TOGGLE_MAXIMIZE,
 	DESK_SC_COUNT
 };
 
