@@ -32,10 +32,14 @@
 #include "i18n.h"
 #include "memo.h"
 #include "desk.h"
+#include "console-parts.h"
+#include "clock-parts.h"
+#include "shelf-row.h"
 #include "agenda.h"
 #include "apps.h"
 #include "panel.h"
 #include "post.h"
+#include "gamespace.h"
 #include <pango/pangocairo.h>
 
 #include <strings.h>
@@ -52,6 +56,9 @@
 #include <pthread.h>
 #include <sys/resource.h>
 #include <stdatomic.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
@@ -75,6 +82,12 @@ extern char **environ;
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
+#endif
+#ifndef M_SQRT2
+#define M_SQRT2 1.41421356237309504880
+#endif
+#ifndef M_SQRT1_2
+#define M_SQRT1_2 0.70710678118654752440
 #endif
 
 static double clampf(double v, double lo, double hi)
@@ -277,6 +290,167 @@ static _Atomic double g_rm_hx = RM_HX_MIN;
 #define RM_HX g_rm_hx
 /* the things at the two back corners move out with the corners */
 #define RM_HX_GROW (g_rm_hx - RM_HX_MIN)
+
+/* ---- what stands at the back, and where (desk_set_back) ----
+ *
+ * The Control Panel, the clock's tray and the post box stand along the back
+ * of the desk in one of six orders, left to right (shell.conf back =
+ * console clock post; 2026-12-11). As the
+ * desk was made, each is where it was drawn. In any other order they are
+ * packed in from the two back corners: the one at the left with its left
+ * end where the panel's is, the one at the right with its right end where
+ * the post box's is, and the third half way between them. As the desk
+ * grows wider the two in the corners go out with them and the one between
+ * stays put. So each one is dx from where it was made, and goes out b times
+ * as far as the desk has grown: what RM_CC_X0 and the rest of the panel's,
+ * RM_PB_CX and the clock's gadget_x are made of, in the C and in room.glsl
+ * (u_back_dx, u_back_b) alike.
+ *
+ * Each was rendered in Blender where it was made (room_cases_paint), so it
+ * is a picture only there (pictured); anywhere else it is traced with the
+ * desk. The things on the bookcase's lower board step aside for the post
+ * box, which is tall enough to stand in front of them (gd_dx, gd_b).
+ *
+ * The ALL APPS plate is the fourth along the back, last as made; put before
+ * one of them, that one and those to its right move over for it (BK_OVER,
+ * 2026-12-22), each order four ways (BACK_CODES). */
+struct back_at {
+	double dx[3], b[3];        /* by thing: DESK_BACK_* */
+	double gd_dx[DESK_GADGET_COUNT], gd_b[DESK_GADGET_COUNT];   /* by gadget */
+	int place[3];              /* by thing: which of its places it is in (BK_*), the
+	                            * pictures of it there (room_cases_paint) */
+};
+
+/* Each thing's places: where it was made, and the others the orders put
+ * it in. The Control Panel between two has two -- the clock and the post
+ * box at the corners are not of a width -- the post box one, whatever
+ * stands either side of it (BK_PB_MID). */
+enum { BK_CC_MADE, BK_CC_RIGHT, BK_CC_MIDA, BK_CC_MIDB };
+enum { BK_CK_MADE, BK_CK_LEFT, BK_CK_RIGHT, BK_CK_MID };
+enum { BK_PB_MADE, BK_PB_LEFT, BK_PB_MIDDLE };
+
+/* each one's width, and where it was made (its middle) */
+#define BK_W_CC 10.10    /* RM_CC_X1_0 - RM_CC_X0_0 */
+#define BK_W_CK 10.32    /* the clock's tray: twice its hx */
+#define BK_W_PB 3.80     /* twice RM_PB_HX */
+#define BK_AT_CC (-10.15)
+#define BK_AT_CK 0.50
+#define BK_AT_PB 9.60
+/* where its middle is in the left corner, the right, and between two */
+#define BK_LEFT(w) (-15.20 + (w) * 0.5)
+#define BK_RIGHT(w) (11.50 - (w) * 0.5)
+#define BK_MID(wl, wr) ((-15.20 + (wl) + 11.50 - (wr)) * 0.5)
+#define BK_ALL ((1u << DESK_BACK_CONSOLE) | (1u << DESK_BACK_CLOCK) | (1u << DESK_BACK_POST))
+/* the post box between the panel and the clock, either way round: within a
+ * hair of half way between them (-1.96 and -1.74), so that one set of
+ * pictures does for both (art/case.py PLACES) */
+#define BK_PB_MID (-1.85)
+
+/* (2026-12-22) The ALL APPS plate is the fourth along the back:
+ * as made it lies to the right of all three, in the room the desk keeps at its right (from where the
+ * post box ends to 0.80 short of the edge); put before one of them, that one and those to its right
+ * move over by as much -- the plate's length and the room left between it and the post box -- and the
+ * plate lies in the room they leave. So nothing stands on anything, the three keep the room between
+ * them they had, and the plate is as long as it was made on any desk. A place moved over is the place
+ * with BK_OVER in it: each one's pictures there are of it moved over (art/case.py --at PLACE_over). The
+ * room's order is one of the six orders and how many of the three, counting from the right, moved
+ * over: code = order + 6 * that (BACK_CODES); 0 as made. */
+#define BK_OVER 16
+#define BK_OVER_X 3.70          /* 15.20 - 11.50 */
+#define BACK_ORDERS 6
+#define BACK_CODES (BACK_ORDERS * 4)
+#define BACK_CODE(order, plate) ((order) + BACK_ORDERS * (3 - (plate)))
+#define BACK_CODE_ORDER(code) ((code) % BACK_ORDERS)
+#define BACK_CODE_PLATE(code) (3 - (code) / BACK_ORDERS)   /* how many of the three are left of the plate */
+
+/* the orders, as shell.conf names them left to right */
+static const int BACK_ORDER[6][3] = {
+	{ DESK_BACK_CONSOLE, DESK_BACK_CLOCK, DESK_BACK_POST },
+	{ DESK_BACK_CONSOLE, DESK_BACK_POST, DESK_BACK_CLOCK },
+	{ DESK_BACK_CLOCK, DESK_BACK_CONSOLE, DESK_BACK_POST },
+	{ DESK_BACK_CLOCK, DESK_BACK_POST, DESK_BACK_CONSOLE },
+	{ DESK_BACK_POST, DESK_BACK_CONSOLE, DESK_BACK_CLOCK },
+	{ DESK_BACK_POST, DESK_BACK_CLOCK, DESK_BACK_CONSOLE },
+};
+
+/* The lower board's things were set out clear of the post box, which is tall enough to stand in
+ * front of anything on that board as the bookcase sees it, and went aside when it stood in front of
+ * them; since 2026-12-13 (night) the post box and the Control Panel step out of the board's way as
+ * it is looked at (front_set), and its places are where they are whatever stands at the back. Only
+ * the clock's tray goes with the clock. */
+#define BK_GD_NONE { 0.0, 0.0, 0.0, 0.0 }
+
+static const struct back_at BACK_AT_MADE[6] = {
+	/* console, clock, post: as made */
+	{ { 0.0, 0.0, 0.0 }, { -1.0, 0.0, 1.0 }, BK_GD_NONE, BK_GD_NONE,
+		{ BK_CC_MADE, BK_CK_MADE, BK_PB_MADE } },
+	/* console, post, clock */
+	{ { 0.0, BK_RIGHT(BK_W_CK) - BK_AT_CK, BK_PB_MID - BK_AT_PB },
+		{ -1.0, 1.0, 0.0 },
+		{ BK_RIGHT(BK_W_CK) - BK_AT_CK, 0.0, 0.0, 0.0 },
+		{ 1.0, 0.0, 0.0, 0.0 }, { BK_CC_MADE, BK_CK_RIGHT, BK_PB_MIDDLE } },
+	/* clock, console, post */
+	{ { BK_MID(BK_W_CK, BK_W_PB) - BK_AT_CC, BK_LEFT(BK_W_CK) - BK_AT_CK, 0.0 },
+		{ 0.0, -1.0, 1.0 },
+		{ BK_LEFT(BK_W_CK) - BK_AT_CK, 0.0, 0.0, 0.0 },
+		{ -1.0, 0.0, 0.0, 0.0 }, { BK_CC_MIDA, BK_CK_LEFT, BK_PB_MADE } },
+	/* clock, post, console */
+	{ { BK_RIGHT(BK_W_CC) - BK_AT_CC, BK_LEFT(BK_W_CK) - BK_AT_CK,
+		BK_PB_MID - BK_AT_PB }, { 1.0, -1.0, 0.0 },
+		{ BK_LEFT(BK_W_CK) - BK_AT_CK, 0.0, 0.0, 0.0 },
+		{ -1.0, 0.0, 0.0, 0.0 }, { BK_CC_RIGHT, BK_CK_LEFT, BK_PB_MIDDLE } },
+	/* post, console, clock */
+	{ { BK_MID(BK_W_PB, BK_W_CK) - BK_AT_CC, BK_RIGHT(BK_W_CK) - BK_AT_CK,
+		BK_LEFT(BK_W_PB) - BK_AT_PB }, { 0.0, 1.0, -1.0 },
+		{ BK_RIGHT(BK_W_CK) - BK_AT_CK, 0.0, 0.0, 0.0 },
+		{ 1.0, 0.0, 0.0, 0.0 }, { BK_CC_MIDB, BK_CK_RIGHT, BK_PB_LEFT } },
+	/* post, clock, console */
+	{ { BK_RIGHT(BK_W_CC) - BK_AT_CC, BK_MID(BK_W_PB, BK_W_CC) - BK_AT_CK,
+		BK_LEFT(BK_W_PB) - BK_AT_PB }, { 1.0, 0.0, -1.0 },
+		{ BK_MID(BK_W_PB, BK_W_CC) - BK_AT_CK, 0.0, 0.0, 0.0 },
+		{ 0.0, 0.0, 0.0, 0.0 }, { BK_CC_RIGHT, BK_CK_MID, BK_PB_LEFT } },
+};
+
+/* the order wanted (desk_set_back), and the one the room being traced is
+ * of: latched as it begins with the wood (wood_bake_begin), so that every
+ * sheet of one room -- and the GPU's and the C's of it -- have the things
+ * in one place whatever is chosen meanwhile, and what is laid over the
+ * room goes where they are in it */
+static _Atomic int g_back_want, g_back_bake;
+
+/* The orders as the room being traced has them: as made (BACK_AT_MADE), or with the Control Panel
+ * made another size (2026-12-13, back_table): in a corner it stands with its end in the corner as
+ * it did, and the one between the other two moves half way between them if it is now too near
+ * either. Two copies, the one in use and the one built for the next room (cc_latch). */
+static struct back_at g_back_tab[2][BACK_CODES];
+static _Atomic int g_back_tab_cur;
+#define BACK_AT (g_back_tab[atomic_load_explicit(&g_back_tab_cur, memory_order_acquire)])
+
+static const struct back_at *back_at(void)
+{
+	return &BACK_AT[atomic_load_explicit(&g_back_bake, memory_order_relaxed)];
+}
+
+/* x, where the thing would be at x_made as the desk was made */
+static double back_x(int thing, double x_made)
+{
+	const struct back_at *a = back_at();
+	return x_made + a->dx[thing] + a->b[thing] * RM_HX_GROW;
+}
+
+/* Which of them there are no pictures of where they stand in the room
+ * being traced (1u << thing): latched with the order (wood_bake_begin).
+ * Those are traced with the desk; the rest are laid over it as pictures
+ * (room_cases_paint). */
+static _Atomic unsigned g_back_missing;
+static unsigned back_missing_for(int code, int ck, int lamp);
+/* (and with the Control Panel put together as cc has it: if not as made, no pictures of it) */
+static unsigned back_missing_with(int code, uint64_t cc, bool panel, int ck, int lamp);
+
+static bool back_pictured(int thing)
+{
+	return !((atomic_load_explicit(&g_back_missing, memory_order_relaxed) >> thing) & 1u);
+}
 #define RM_ZN 7.2           /* near edge of the top */
 #define RM_TOP_T 0.55       /* thickness of the top board */
 #define RM_FLOOR (-19.0)
@@ -304,14 +478,90 @@ static void room_set_aspect(double aspect)
 	g_rm_zf = RM_ZN - 2.0 * RM_HX / a;
 }
 
-#define RM_DR_HX 13.2       /* half width of the drawer box */
+/* The drawer as long and as deep as it is made now (2026-12-13): half its width, and how much deeper than it was made -- its box,
+ * and as much more of it coming out when it is pulled. Wanted (desk_set_drawer) and latched with
+ * the wood (wood_bake_begin), so that every sheet of one room has one drawer. */
+#define DR_HX_MADE 13.2
+#define DR_HX_LO 8.0
+#define DR_HX_HI 15.2
+#define DR_DEEP_LO 0.80
+#define DR_DEEP_HI 1.30   /* (the desk's view takes in the drawer pulled all the way: deeper, and it takes in a little more of the floor) */
+static _Atomic double g_dr_hx_want = DR_HX_MADE, g_dr_hx_bake = DR_HX_MADE;
+static _Atomic double g_dr_deep_want = 1.0, g_dr_deep_bake = 1.0;
+#define RM_DR_HX (atomic_load_explicit(&g_dr_hx_bake, memory_order_relaxed))   /* half width of the drawer box */
+#define RM_DR_DEEP (atomic_load_explicit(&g_dr_deep_bake, memory_order_relaxed))
 #define RM_DR_TOP (-1.05)
 #define RM_DR_BOT (-3.65)
 #define RM_DR_FACE 8.05     /* z of the drawer face when shut */
-#define RM_DR_BACK 2.20
-#define RM_DR_PULL 3.30     /* how far it travels when opened: a hand's
-                             * pull, not the whole of it -- the back of it
-                             * stays in the desk */
+#define RM_DR_BACK (RM_DR_FACE - 5.85 * RM_DR_DEEP)
+#define RM_DR_PULL (3.30 * RM_DR_DEEP)   /* how far it travels when opened: a hand's
+                                          * pull, not the whole of it -- the back of it
+                                          * stays in the desk */
+
+bool desk_set_drawer(double hx, double deep)
+{
+	hx = hx > 0.0 ? fmax(DR_HX_LO, fmin(DR_HX_HI, hx)) : DR_HX_MADE;
+	deep = deep > 0.0 ? fmax(DR_DEEP_LO, fmin(DR_DEEP_HI, deep)) : 1.0;
+	double was_hx = atomic_exchange(&g_dr_hx_want, hx), was_deep = atomic_exchange(&g_dr_deep_want, deep);
+	return fabs(was_hx - hx) > 1e-9 || fabs(was_deep - deep) > 1e-9;
+}
+
+/* What the clock's case is made of (2026-12-16;
+ * clock-parts.h DESK_CKC_*): wanted (desk_set_clock_case), and the room being traced's, latched with
+ * the wood (wood_bake_begin) -- the case is traced with the room in the views and the films, and
+ * pictured over the desk where there are pictures of it of that make. */
+static _Atomic int g_ck_case_want = DESK_CKC_BAKELITE, g_ck_case_bake = DESK_CKC_BAKELITE;
+
+bool desk_set_clock_case(int ck)
+{
+	ck = ck >= 0 && ck < DESK_CKC_COUNT ? ck : DESK_CKC_BAKELITE;
+	return atomic_exchange(&g_ck_case_want, ck) != ck;
+}
+
+static int ck_case_now(void)
+{
+	return atomic_load_explicit(&g_ck_case_bake, memory_order_relaxed);
+}
+
+/* Where the lamp stands (desk_set_lamp): as wanted, and as latched with the rest for the room
+ * being traced (wood_bake_begin) -- what ROOM_LAMP_POS0 and ROOM_LAMP_AIM are. */
+static _Atomic int g_lamp_want = DESK_LAMP_RIGHT, g_lamp_bake = DESK_LAMP_RIGHT;
+
+bool desk_set_lamp(int lamp)
+{
+	lamp = lamp >= 0 && lamp < DESK_LAMP_COUNT ? lamp : DESK_LAMP_RIGHT;
+	return atomic_exchange(&g_lamp_want, lamp) != lamp;
+}
+
+static int lamp_now(void)
+{
+	return atomic_load_explicit(&g_lamp_bake, memory_order_relaxed);
+}
+
+/* The case as the tracer has it, of each make: two colours and how they are mixed -- by the marbling
+ * (Bakelite, and a little in ivory), by the grain along its length (teak), by the brushing along it
+ * (aluminium) -- how rough it is and how much more where the mix is high, its coat and how rough that
+ * is, whether it is a metal, and how deep the skin of it goes. Bakelite is as it was made. The same
+ * numbers go to room.glsl (u_ck_*). */
+static const struct ck_mat {
+	double lo[3], hi[3];
+	double marble, grain, brush;
+	double rough, rough_t, coat, coat_rough, metal, bump;
+} CK_MAT[DESK_CKC_COUNT] = {
+	{ { 0.036, 0.030, 0.028 }, { 0.082, 0.062, 0.050 }, 0.8, 0.0, 0.0, 0.26, 0.10, 0.34, 0.185, 0.0, 0.020 },
+	{ { 0.150, 0.068, 0.028 }, { 0.400, 0.215, 0.095 }, 0.25, 0.75, 0.0, 0.40, 0.14, 0.22, 0.30, 0.0, 0.030 },
+	{ { 0.720, 0.725, 0.735 }, { 0.900, 0.905, 0.915 }, 0.0, 0.0, 1.0, 0.24, 0.10, 0.0, 0.20, 1.0, 0.004 },
+	{ { 0.640, 0.585, 0.455 }, { 0.735, 0.685, 0.565 }, 0.5, 0.0, 0.0, 0.34, 0.06, 0.40, 0.16, 0.0, 0.012 },
+};
+
+/* as a number folded into the room's look: 0 as made */
+static unsigned drawer_look(double hx, double deep)
+{
+	if (fabs(hx - DR_HX_MADE) < 1e-9 && fabs(deep - 1.0) < 1e-9) {
+		return 0u;
+	}
+	return 1u + (unsigned)lround((hx - DR_HX_LO) * 20.0) * 64u + (unsigned)lround((deep - DR_DEEP_LO) * 40.0);
+}
 
 /* Where the drawer objects sit: on the felt, in the middle of the box. */
 #define RM_ITEM_Y (RM_DR_BOT + 0.30)
@@ -618,8 +868,19 @@ static const vec3 LAMP_POS = { 1.30, 7.60, 5.40 };
  * in points -- has the lamp moved out and up with it, about the middle of
  * the near edge, and its brightness and size with it: the same pool on
  * more desk, and the machines in the corners lit as they were designed. */
-static const vec3 ROOM_LAMP_POS0 = { 8.0, 12.5, 3.5 };
-static const vec3 ROOM_LAMP_AIM = { -0.16, -0.97, -0.18 };
+/* (And it can stand elsewhere, desk_set_lamp -- 2026-12-19:
+ * at the near left, the same the other way round about the middle of the desk, or in the middle
+ * of the near edge, the pool then on the middle of the desk and both far corners as dim as each
+ * other. The desk is the same either side of x 0; what stands at its back is not.) */
+static const struct room_lamp {
+	vec3 pos0, aim;
+} ROOM_LAMPS[DESK_LAMP_COUNT] = {
+	[DESK_LAMP_RIGHT] = { { 8.0, 12.5, 3.5 }, { -0.16, -0.97, -0.18 } },
+	[DESK_LAMP_LEFT] = { { -8.0, 12.5, 3.5 }, { 0.16, -0.97, -0.18 } },
+	[DESK_LAMP_MIDDLE] = { { 0.0, 12.5, 3.5 }, { 0.0, -0.97, -0.18 } },
+};
+#define ROOM_LAMP_POS0 (ROOM_LAMPS[lamp_now()].pos0)
+#define ROOM_LAMP_AIM (ROOM_LAMPS[lamp_now()].aim)
 #define ROOM_LAMP_REF0 16.4
 #define ROOM_LAMP_RADIUS0 2.30
 #define ROOM_LAMP_K (RM_HX / RM_HX_MIN)
@@ -1249,7 +1510,8 @@ static int g_room_layer;
  * the way anything stood up on a shelf leans. They are not things you need
  * in the corner of your eye; they are things you look up at. */
 struct room_gadget {
-	double x, z;       /* centre on whatever it stands on */
+	double x_made, z;  /* centre on whatever it stands on (x as the desk was
+	                    * made: where it is now is gadget_x) */
 	double hx, hz;     /* half across, and half deep (flat) or half deep (upright) */
 	double h;          /* how far it stands off that surface */
 	double inset;      /* how far the face is recessed */
@@ -1296,6 +1558,123 @@ static bool gadget_upright(const struct room_gadget *g)
 	return g->tilt != 0.0 || g->foot != 0.0;
 }
 
+static const struct room_gadget ROOM_GADGETS[DESK_GADGET_COUNT];
+
+/* What stands on the bookcase's lower board, and where (2026-12-13): places along it -- at the left end of the left bay, and where the
+ * memo pad, the calendar and the clock were made to stand; and since that night, with the post box and the Control Panel stepping out of its way (front_set),
+ * the right bay's middle and right end too -- and for each thing (DESK_SHELF_THING_*: the three
+ * that are traced, and the plant, the frame and the hourglass that are pictures), the place it
+ * stands in or none (a nibble each: 0 none, 1..6 the places). Wanted and latched with the wood as
+ * the binders are. */
+#define THINGS_MADE 0x432u
+static _Atomic uint32_t g_things_want = THINGS_MADE, g_things_bake = THINGS_MADE;
+
+/* What the post box and the Control Panel do as the bookcase is looked at (2026-12-13): from up there they stand in front of its lower board, so in its view
+ * they step out of the way -- both back into the desk's far edge, the cut the panel has always come
+ * out of, until nothing of them is in front of it (DESK_SHELF_FRONT_AWAY, as made); or the post box
+ * forward a little, the panel stowed as it is (_FORWARD) -- and come back as the eye comes down to
+ * the desk. Wanted, and latched with the wood.
+ * Where they are in the sheet or the film's frame being traced: g_front_pose 0 on the desk, 1 in
+ * the bookcase's view, and g_front_cc, g_front_pb how far that has moved each along the desk,
+ * towards you (front_set). */
+static _Atomic int g_front_want = DESK_SHELF_FRONT_AWAY, g_front_bake = DESK_SHELF_FRONT_AWAY;
+static double g_front_pose, g_front_cc, g_front_pb;
+/* how far forward they come in the bookcase's view, when they do */
+#define FRONT_FORWARD 2.60
+
+static int thing_place(int t)
+{
+	return (int)((atomic_load_explicit(&g_things_bake, memory_order_relaxed) >> (4 * t)) & 15u) - 1;
+}
+
+/* where a place is across, as the room is now */
+static double shelf_place_x(int place)
+{
+	static const int MADE[3] = { DESK_GADGET_NOTEPAD, DESK_GADGET_CALENDAR, DESK_GADGET_DESKCLOCK };
+	if (place <= 0) {
+		/* the left end of the left bay, in from its side as far as the memo pad is from it */
+		return -(g_rm_sh_hx - RM_SH_SIDE) + 2.6;
+	}
+	if (place == 5) {
+		/* and the right end of the right bay, as far in from its side */
+		return g_rm_sh_hx - RM_SH_SIDE - 2.6;
+	}
+	if (place == 4) {
+		/* and the right bay's middle: as far on from the clock as the calendar is from the memo
+		 * pad */
+		return shelf_place_x(3) + (ROOM_GADGETS[DESK_GADGET_CALENDAR].x_made
+			- ROOM_GADGETS[DESK_GADGET_NOTEPAD].x_made);
+	}
+	int g = MADE[place > 3 ? 2 : place - 1];
+	const struct back_at *a = back_at();
+	return ROOM_GADGETS[g].x_made + a->gd_dx[g] + a->gd_b[g] * RM_HX_GROW;
+}
+
+/* Where it stands across: the clock's tray with whatever is at the back
+ * (back_x), the lower board's three each in the place it has been put
+ * (thing_place), as that place is moved -- or, put away, well out of the
+ * room, where nothing sees it. */
+static double gadget_x(const struct room_gadget *g)
+{
+	int i = (int)(g - ROOM_GADGETS);
+	if (i == DESK_GADGET_CLOCK) {
+		const struct back_at *a = back_at();
+		return g->x_made + a->gd_dx[i] + a->gd_b[i] * RM_HX_GROW;
+	}
+	int t = i == DESK_GADGET_NOTEPAD ? DESK_LOWER_MEMO : i == DESK_GADGET_CALENDAR
+		? DESK_LOWER_CALENDAR : DESK_LOWER_CLOCK;
+	int p = thing_place(t);
+	return p < 0 ? 1000.0 : shelf_place_x(p);
+}
+
+bool desk_set_shelf_things(const int place[DESK_LOWER_COUNT])
+{
+	uint32_t t = 0;
+	unsigned taken = 0;
+	bool ok = place != NULL;
+	for (int k = 0; ok && k < DESK_LOWER_COUNT; k++) {
+		int p = place[k];
+		ok = p >= -1 && p < DESK_LOWER_PLACES && (p < 0 || !(taken >> p & 1u));
+		if (ok && p >= 0) {
+			taken |= 1u << p;
+			t |= (uint32_t)(p + 1) << (4 * k);
+		}
+	}
+	if (!ok) {
+		t = THINGS_MADE;
+	}
+	return atomic_exchange(&g_things_want, t) != t;
+}
+
+static const char *const FRONT_NAMES[DESK_SHELF_FRONT_COUNT] = { "away", "forward" };
+
+const char *desk_shelf_front_name(int how)
+{
+	return how >= 0 && how < DESK_SHELF_FRONT_COUNT ? FRONT_NAMES[how] : FRONT_NAMES[0];
+}
+
+bool desk_shelf_front_parse(const char *s, int *how)
+{
+	for (int i = 0; s && i < DESK_SHELF_FRONT_COUNT; i++) {
+		if (!strcasecmp(s, FRONT_NAMES[i])) {
+			*how = i;
+			return true;
+		}
+	}
+	/* (hidden, or pulled forward) */
+	if (s && (!strcasecmp(s, "hide") || !strcasecmp(s, "hidden"))) {
+		*how = DESK_SHELF_FRONT_AWAY;
+		return true;
+	}
+	return false;
+}
+
+bool desk_set_shelf_front(int how)
+{
+	how = how >= 0 && how < DESK_SHELF_FRONT_COUNT ? how : DESK_SHELF_FRONT_AWAY;
+	return atomic_exchange(&g_front_want, how) != how;
+}
+
 /* A flat gadget's z is how far in it sits from the line along which the
  * top of the screen meets its top face -- so that how much of it is in view
  * is the same on every shape of screen: the clock stands as far back as
@@ -1316,12 +1695,12 @@ static vec3 gadget_to_world(const struct room_gadget *g, double u, double v, dou
 	if (g->tilt != 0.0) {
 		l = rot_x(l, -g->tilt);
 	}
-	return vadd(l, v3(g->x, g->foot + g->plinth, gadget_z(g)));
+	return vadd(l, v3(gadget_x(g), g->foot + g->plinth, gadget_z(g)));
 }
 
 static vec3 gadget_to_local(const struct room_gadget *g, vec3 p)
 {
-	vec3 q = vsub(p, v3(g->x, g->foot + g->plinth, gadget_z(g)));
+	vec3 q = vsub(p, v3(gadget_x(g), g->foot + g->plinth, gadget_z(g)));
 	return g->tilt != 0.0 ? rot_x(q, g->tilt) : q;
 }
 
@@ -1355,7 +1734,7 @@ static void gadget_face_quad(const struct room_gadget *g, vec3 out[4])
 	}
 	double fz = g->hz - g->inset;
 	for (int k = 0; k < 4; k++) {
-		out[k] = v3(g->x + ((k & 1) ? fx : -fx), g->h - 0.10,
+		out[k] = v3(gadget_x(g) + ((k & 1) ? fx : -fx), g->h - 0.10,
 			gadget_z(g) + ((k & 2) ? fz : -fz));
 	}
 }
@@ -1448,18 +1827,19 @@ static hit3 room_gadgets(vec3 p)
 		/* The clock on the desk is a picture, rendered once and laid over
 		 * the desk's sheet (room_cases_paint), shadow and all. It is traced
 		 * only where the camera moves: in the moves, and the views they end
-		 * in. */
-		if (i == DESK_GADGET_CLOCK && g_room_layer == 1) {
+		 * in. (Where it was made, that is: put anywhere else, it is traced
+		 * with the desk -- back_pictured.) */
+		if (i == DESK_GADGET_CLOCK && g_room_layer == 1 && back_pictured(DESK_BACK_CLOCK)) {
 			continue;
 		}
-		double base = g->foot + g->plinth;
+		double base = g->foot + g->plinth, gx = gadget_x(g);
 		double gz = gadget_z(g);
-		vec3 c = up ? v3(g->x, base + g->h * 0.5, gz) : v3(g->x, g->h * 0.5, gz);
+		vec3 c = up ? v3(gx, base + g->h * 0.5, gz) : v3(gx, g->h * 0.5, gz);
 		vec3 e = up ? v3(g->hx, g->h * 0.5 + g->plinth, g->hz + g->h * 0.5 * sin(g->tilt))
 			: v3(g->hx, g->h * 0.5, g->hz);
 		if (g->kind == GADGET_TENT) {
 			double dep = cal_depth(g), ht = g->h * cos(g->tilt);
-			c = v3(g->x, g->foot + (g->plinth + ht) * 0.5, gz - dep * 0.5);
+			c = v3(gx, g->foot + (g->plinth + ht) * 0.5, gz - dep * 0.5);
 			e = v3(g->hx + 0.34, (g->plinth + ht) * 0.5 + 0.30, dep * 0.5 + 0.50);
 		}
 		/* skip the whole thing when the ray is nowhere near it */
@@ -1471,9 +1851,9 @@ static hit3 room_gadgets(vec3 p)
 		if (g->kind == GADGET_TENT) {
 			/* its stand, as deep as the tent */
 			double dep = cal_depth(g), pz = gz - dep * 0.5;
-			h = hmin3(h, (hit3){ sd_round_box(vsub(p, v3(g->x, g->foot + g->plinth * 0.30, pz)),
+			h = hmin3(h, (hit3){ sd_round_box(vsub(p, v3(gx, g->foot + g->plinth * 0.30, pz)),
 				v3(g->hx + 0.34, g->plinth * 0.30, dep * 0.5 + 0.46), 0.06), MID_SHELF_CASE });
-			h = hmin3(h, (hit3){ sd_round_box(vsub(p, v3(g->x, g->foot + g->plinth * 0.72, pz)),
+			h = hmin3(h, (hit3){ sd_round_box(vsub(p, v3(gx, g->foot + g->plinth * 0.72, pz)),
 				v3(g->hx + 0.14, g->plinth * 0.30, dep * 0.5 + 0.26), 0.05), MID_SHELF_CASE });
 			h = cal_tent(g, p, h);
 			continue;
@@ -1482,11 +1862,11 @@ static hit3 room_gadgets(vec3 p)
 		if (up) {
 			/* the stand: a stepped plinth, the same timber as the case */
 			h = hmin3(h, (hit3){ sd_round_box(vsub(p,
-				v3(g->x, g->foot + g->plinth * 0.30, gz)),
+				v3(gx, g->foot + g->plinth * 0.30, gz)),
 				v3(g->hx + 0.34, g->plinth * 0.30, g->hz + 0.46), 0.06),
 				MID_SHELF_CASE });
 			h = hmin3(h, (hit3){ sd_round_box(vsub(p,
-				v3(g->x, g->foot + g->plinth * 0.72, gz)),
+				v3(gx, g->foot + g->plinth * 0.72, gz)),
 				v3(g->hx + 0.14, g->plinth * 0.30, g->hz + 0.26), 0.05),
 				MID_SHELF_CASE });
 
@@ -1505,12 +1885,12 @@ static hit3 room_gadgets(vec3 p)
 
 		double body = sd_round_box(vsub(p, c), e, g->round ? fmin(g->hx, g->hz) * 0.45 : 0.14);
 		/* the recessed face, cut into the top */
-		vec3 fc = v3(g->x, g->h, gz);
+		vec3 fc = v3(gx, g->h, gz);
 		vec3 fe = v3(g->hx - g->inset, 0.10, g->hz - g->inset);
 		double well = sd_round_box(vsub(p, fc), fe, 0.05);
 		body = fmax(body, -well);
 		h = hmin3(h, (hit3){ body, g->body });
-		h = hmin3(h, (hit3){ sd_round_box(vsub(p, v3(g->x, g->h - 0.12, gz)),
+		h = hmin3(h, (hit3){ sd_round_box(vsub(p, v3(gx, g->h - 0.12, gz)),
 			v3(fe.x, 0.05, fe.z), 0.04), g->face });
 	}
 	return h;
@@ -1546,13 +1926,13 @@ static hit3 room_items(vec3 p)
  * at the very left end, under that column (RM_CC_PLATE_X0), so the rest
  * of the front is the tray's. */
 /* (each where it is on the desk as designed, _0, less how far the corner
- * has moved out) */
+ * has moved out -- or wherever it has been put instead: back_x) */
 #define RM_CC_X0_0 (-15.20)
 #define RM_CC_X1_0 (-5.10)
 #define RM_CC_PLATE_X0_0 (-15.05)
-#define RM_CC_X0 (RM_CC_X0_0 - RM_HX_GROW)
-#define RM_CC_X1 (RM_CC_X1_0 - RM_HX_GROW)
-#define RM_CC_PLATE_X0 (RM_CC_PLATE_X0_0 - RM_HX_GROW)
+#define RM_CC_X0 back_x(DESK_BACK_CONSOLE, RM_CC_X0_0)
+#define RM_CC_X1 back_x(DESK_BACK_CONSOLE, RM_CC_X1_0)
+#define RM_CC_PLATE_X0 back_x(DESK_BACK_CONSOLE, RM_CC_PLATE_X0_0)
 #define RM_CC_CHEEK 0.72
 #define RM_CC_PLINTH 0.50
 /* the plinth runs out in front of the panel as a ledge, because a plate you
@@ -1566,7 +1946,7 @@ static hit3 room_items(vec3 p)
  * letters, the screws close in -- because every bit of plinth past it is
  * room for another slip */
 #define RM_CC_LEDGE_X1_0 (-11.50)
-#define RM_CC_LEDGE_X1 (RM_CC_LEDGE_X1_0 - RM_HX_GROW)
+#define RM_CC_LEDGE_X1 back_x(DESK_BACK_CONSOLE, RM_CC_LEDGE_X1_0)
 /* where the plinth's front is, past the ledge: a hair behind the lip, so
  * the case throws a line of shadow under itself */
 #define RM_CC_PLINTH_Z0 (RM_CC_PZ0 - 0.05)
@@ -1581,8 +1961,8 @@ static hit3 room_items(vec3 p)
  * right), so it is longer than it was (2.33 up its slope; now 2.90) at the same slope */
 #define RM_CC_TY0 3.30
 #define RM_CC_TZ0 (-8.20)
-#define RM_CC_TY1 5.918
-#define RM_CC_TZ1 (-9.447)
+#define RM_CC_TY1 (CC_CLASSIC ? RM_CC_TY1_V01 : 5.918)
+#define RM_CC_TZ1 (CC_CLASSIC ? RM_CC_TZ1_V01 : -9.447)
 #define RM_CC_ZB (-10.60)   /* the back of the case */
 /* The front of the carcass, the body under both faces: behind the tower's back where the
  * carcass's top meets it (0.72 of the way up), since the tower leans back off the fold and a
@@ -1598,6 +1978,31 @@ static hit3 room_items(vec3 p)
  * here is authored in the position it sits in when it is out, and this is
  * the one shift that puts it back. */
 static double g_cc_out = 1.0;
+
+/* How big the set is made (2026-12-13, console_size: cc_build), for the room being traced: the
+ * whole of it about the middle of its back, on the desk -- the tracer takes a point into the set's
+ * own measure there, and what is drawn over it is drawn through a camera brought in as much
+ * (cc_cam_made). 1 as made. */
+static _Atomic double g_cc_k = 1.0;
+#define CC_K (atomic_load_explicit(&g_cc_k, memory_order_relaxed))
+
+/* a point of the set as made, in the machine's own place (before the slide), where it is at its
+ * size: across, up, back (as made, exactly itself) */
+static double cc_kx(double x)
+{
+	double c = (RM_CC_X0 + RM_CC_X1) * 0.5;
+	return CC_K == 1.0 ? x : c + (x - c) * CC_K;
+}
+
+static double cc_ky(double y)
+{
+	return CC_K == 1.0 ? y : y * CC_K;
+}
+
+static double cc_kz(double z)
+{
+	return CC_K == 1.0 ? z : RM_CC_ZB + (z - RM_CC_ZB) * CC_K;
+}
 
 /* How far back it has to go for only its front to clear the desk's far
  * edge. Derived rather than authored, because that edge moves with the
@@ -1620,6 +2025,12 @@ static double cc_stow_for(double aspect, double hx)
 	double a = fmax(aspect, 0.2);
 	double y = RM_CC_PY0 + (RM_CC_PY1 - RM_CC_PY0) * k;
 	double z = RM_CC_PZ0 + (RM_CC_PZ1 - RM_CC_PZ0) * k;
+	/* (on the set at its size: about the middle of its back) */
+	double sz = CC_K;
+	if (sz != 1.0) {
+		y *= sz;
+		z = RM_CC_ZB + (z - RM_CC_ZB) * sz;
+	}
 	double zf = RM_ZN - 2.0 * hx / a;
 	return z - (zf + (RM_FOV_X_V * 0.5 / a) * y);
 }
@@ -1701,13 +2112,21 @@ enum {
 	 * so that a point on one of the four is that one's rather than the lid's */
 	CC_SLEEP, CC_PW_SUSPEND,
 	CC_AIR, CC_SAVE, CC_NIGHT, CC_DISPLAY,
+	/* (2026-12-13) what else a switch's place can hold (cc_layout): a toggle that keeps the
+	 * machine awake (#35), a lever three ways for how hard it works (#45), the switchboard's
+	 * plate (#71) -- each in one of the two places, or not on the set at all (CC_ON_NONE) */
+	CC_AWAKE, CC_PERF, CC_BOARD,
+	/* (2026-12-13) the user's own: four buttons, two toggles (desk.h) */
+	CC_CUSTOM1, CC_CUSTOM2, CC_CUSTOM3, CC_CUSTOM4,
+	CC_CUSTOM_SW1, CC_CUSTOM_SW2,
 	CC_LID,
 	CC_COUNT,
 };
 
 /* What a control is on: the face; under the lid, which is all you can reach of it when the
- * lid is up; or the lid, and what is on it, which is the whole of it when the lid is down. */
-enum { CC_ON_FACE = 0, CC_ON_UNDER, CC_ON_LID };
+ * lid is up; or the lid, and what is on it, which is the whole of it when the lid is down;
+ * or nothing, for one this set is made without (cc_layout). */
+enum { CC_ON_FACE = 0, CC_ON_UNDER, CC_ON_LID, CC_ON_NONE };
 
 /* Where each control sits on its face: which face, then across and up it. */
 struct cc_control {
@@ -1719,7 +2138,7 @@ struct cc_control {
 	int on;          /* CC_ON_* */
 };
 
-/* The panel in four (owner 2026-11-10: 左上、右上、左下、右下): up on the tower, the
+/* The panel in four (2026-11-10): up on the tower, the
  * meters at the left -- the tube, and the battery's and the line's one over the other -- and
  * at the right what is turned and slid -- the volume, and the lamp's and the screen's faders
  * one over the other; down on the panel, at the left the two switches with LOCK and SLEEP
@@ -1732,8 +2151,11 @@ struct cc_control {
  * in front of that cut on a screen of any shape (it is what the desk sees of the machine, with
  * the pilot lenses), and everything else -- the lid's free edge, and the caps on it, which stand
  * furthest out -- is behind it, from five by four to the widest (the cut comes up the panel as
- * the screen gets squarer). */
-static const struct cc_control CC[CC_COUNT] = {
+ * the screen gets squarer).
+ *
+ * That is the set as it was made. As it is put together (2026-12-13)
+ * the controls are where cc_build puts them, from this: CC below is that. */
+static const struct cc_control CC_MADE[CC_COUNT] = {
 	{ 0, -3.05,  0.74, 0.66, 0.60, 0.74, 1.00, 0, CC_ON_FACE },   /* wifi lever */
 	{ 0, -1.15,  0.74, 0.62, 0.56, 0.70, 0.96, 0, CC_ON_FACE },   /* bluetooth toggle */
 	{ 1,  1.40,  0.00, 0.90, 0.90, 0.95, 1.18, 0, CC_ON_FACE },   /* volume knob */
@@ -1757,6 +2179,20 @@ static const struct cc_control CC[CC_COUNT] = {
 	{ 0,  2.625, 1.07, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_LID },    /* POWER SAVE */
 	{ 0,  1.155, -0.80, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_LID },    /* NIGHT */
 	{ 0,  2.625, -0.80, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_LID },    /* DISPLAY */
+	/* KEEP AWAKE, a toggle the Bluetooth one's size; PERFORMANCE, a lever the wireless one's;
+	 * the switchboard's plate: where a switch's place puts them (cc_build), and off the set
+	 * as it was made */
+	{ 0, -3.05,  0.74, 0.62, 0.56, 0.70, 0.96, 0, CC_ON_NONE },
+	{ 0, -3.05,  0.74, 0.66, 0.60, 0.74, 1.00, 0, CC_ON_NONE },
+	{ 0, -3.05,  0.74, 0.62, 0.56, 0.70, 0.96, 0, CC_ON_NONE },
+	/* the user's own: four buttons the size of the eight in and on the lid, wherever one of the
+	 * eight places has them (cc_build), and two toggles the size of Bluetooth's */
+	{ 0,  1.155, 1.07, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_NONE },
+	{ 0,  1.155, 1.07, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_NONE },
+	{ 0,  1.155, 1.07, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_NONE },
+	{ 0,  1.155, 1.07, 0.50, 0.50, 0.52, 0.52, 0, CC_ON_NONE },
+	{ 0, -3.05,  0.74, 0.62, 0.56, 0.70, 0.96, 0, CC_ON_NONE },
+	{ 0, -3.05,  0.74, 0.62, 0.56, 0.70, 0.96, 0, CC_ON_NONE },
 	{ 0,  1.89,  0.135, 1.47, 1.435, 1.47, 1.435, 0, CC_ON_LID }, /* the lid */
 };
 
@@ -1769,9 +2205,9 @@ static const struct cc_control CC[CC_COUNT] = {
  *
  * LOCK and SLEEP are the size the three under the glass were. The lid runs the height of the
  * quarter, from just behind the pilot lenses to the hinge, so the eight in and on it are bigger
- * than those two, two by two (2026-11-10, the owner: the buttons on the lid were small). The key
+ * than those two, two by two (2026-11-10: the buttons on the lid were small). The key
  * lies upright under its lock, so the lock's column is only as wide as the lock, and the lid
- * has the rest (2026-11-11, the owner: the key upright, and the room it gave to the buttons). From
+ * has the rest (2026-11-11: the key upright, and the room it gave to the buttons). From
  * the desk, with the machine stowed, the lid's front and the two at the front of it show, as
  * LOCK and SLEEP do, and nothing under it. */
 #define CC_PW_R      0.285   /* the cap */
@@ -1780,15 +2216,15 @@ static const struct cc_control CC[CC_COUNT] = {
 #define CC_LB_R      0.325   /* the eight in and on the lid: their caps */
 #define CC_LB_RING   0.45    /* and rings */
 #define CC_LB_DOME   0.637   /* (a dome as high as the small one's, on a wider cap) */
-#define CC_PW_LOCK_U 3.86    /* the barrel, in the column between the lid and the cheek */
+#define CC_PW_LOCK_U_MADE 3.86   /* the barrel, in the column between the lid and the cheek */
 #define CC_PW_KEY_S  1.16    /* and up the panel: the top row's */
 #define CC_PW_KEY_REST 0.80  /* where the key's tip lies when it is not in the lock: under the
                               * barrel, upright, its bow towards the lip */
 #define CC_PW_LAMP_S (-0.16) /* the set's own lamp, under the key: lit with the key home */
 /* the lid: across, up (its free edge, and its back edge before the hinge), and how far its
  * underside and its top stand off the panel, shut; where its hinge is; how far it swings */
-#define CC_LID_U0    0.42
-#define CC_LID_U1    3.36
+#define CC_LID_U0_MADE 0.42
+#define CC_LID_U1_MADE 3.36
 #define CC_LID_S0  (-1.30)   /* (short of the pilot lenses, which from the desk it hid) */
 #define CC_LID_S1    1.57
 #define CC_LID_N0    0.40
@@ -1796,11 +2232,957 @@ static const struct cc_control CC[CC_COUNT] = {
 #define CC_LID_HINGE_S 1.64
 #define CC_LID_SWING 1.92    /* 110 degrees: past upright, leaning back towards the tower */
 /* the brass strip that parts the left half of the panel from the right, on both faces */
-#define CC_PART_U    0.30
+#define CC_PART_U_MADE 0.30
+/* the wireless aerial's foot, at the top right of the tower over the lamp's fader (cc_antenna) */
+#define CC_ANT_U_MADE 4.10
 
-/* What each button's cap is cast in, by control (0: it is not a button). */
+/* ---- the set as it is put together (2026-12-13) ----
+ *
+ * What is where on it: which side the guarded set is on, what is in the two switches' places,
+ * the order of the four on the lid and of the four under it, and how big it is all made
+ * (desk_set_console, from shell.conf). Kept as a number (cc_code) so that it can be latched
+ * with the wood as a room begins (wood_bake_begin) and folded into the room's look; and CC,
+ * the table everything here reads, is built from it then (cc_build), into whichever of two
+ * copies is not the one in use, so that nobody in another thread reads one half made.
+ *
+ * With the guarded set at the left, what was made at the right -- the dials up on the tower,
+ * the guarded set under them -- is put the other way round, as in a glass, its lock against
+ * the cheek still; and what was at the left -- the meters, the switches, LOCK and SLEEP -- is
+ * moved across whole, in its own order. The halves are not of a width (the brass strip between
+ * them is right of the middle), and that way each goes into the other's room exactly, the
+ * strip as far left of the middle as it was right. The meters stay over the switches: theirs
+ * is the wider half, and the tube would not go in the other. The four on the lid, and the
+ * four under it, are read left to right, the top row first, wherever the lid is. */
+struct cc_built {
+	struct cc_control cc[CC_COUNT];
+	double lid_u0, lid_u1;     /* the lid, across the panel */
+	double lock_u;             /* the lock's column */
+	double part_u;             /* the brass strip between the halves, on both faces */
+	double ant_u;              /* the aerial's foot */
+	int slot[2];               /* in the left switch's place and the right's: CC_*, or -1 */
+	double k;                  /* how big it is made: CC_SIZES */
+	vec3 fin_lo, fin_hi;       /* the case's enamel, its crinkle's darkest and lightest */
+	int wood_desk;             /* the cheeks and the lid of the desk's timber, under its stain */
+	int tower_strip;           /* the brass strip between the tower's halves (console-parts.h) */
+	int panel_strip;           /* and between the panel's */
+	/* (2026-12-13) how big each control is, in the set's own measure: what it is made,
+	 * over the set's size where that is bigger than made (cc_build); 1 as made. zsized: any on the
+	 * set not 1; zbmax, the biggest of the buttons */
+	double zf[CC_COUNT];
+	int zsized;
+	double zbmax;
+	int cap[DESK_CC_CUSTOMS];  /* what the user's own buttons' caps are cast in (MID_CC_LENS_*) */
+	int lens[DESK_CC_CUSTOM_SWS];   /* and their toggles' pilot lenses */
+	uint32_t at_key;           /* the tower's parts where they were put (0: where the set puts them) */
+	uint64_t key;              /* all of it, for what is kept of a face (cc_paste_map) */
+	uint64_t code;             /* what it was built from */
+	/* (2026-12-16) the set as v0.1 had it (cc_build_classic): the shorter tower, the glass
+	 * over the three that end the session -- and where the aerial stands up the tower */
+	int classic;
+	double ant_s;
+};
+
+/* The number (2026-12-13: of 64 bits, any button in any of the eight places): bit 0 the
+ * guarded set at the left; 1-3 and 4-6 what is in the left and right switches' places
+ * (DESK_CCM_*); 7-38 the guarded set's eight places, four bits a place -- the four on the lid read
+ * left to right with the top row first, then the four under it -- each which button is there,
+ * counted from 1 in CC_BUTTONS (0 none); 39-40 how big (DESK_CCS_*); 41-43 the case's enamel
+ * (DESK_CCF_*); 44 its wood the desk's (DESK_CCW_*); 45-56 the user's own buttons' caps, three
+ * bits each, 57-62 their toggles' lenses (DESK_CCL_*), each 0 unless it is on the set. */
+#define CCC_PLACE(c, k) ((int)(((c) >> (1 + 3 * (k))) & 7u))
+#define CCC_SLOT(c, k) ((int)(((c) >> (7 + 4 * (k))) & 15u))
+#define CCC_SIZE(c) ((int)(((c) >> 39) & 3u))
+#define CCC_FIN(c) ((int)(((c) >> 41) & 7u))
+#define CCC_WOOD(c) ((int)(((c) >> 44) & 1u))
+#define CCC_CAP(c, k) ((int)(((c) >> (45 + 3 * (k))) & 7u))
+#define CCC_LAMP(c, k) ((int)(((c) >> (57 + 3 * (k))) & 7u))
+/* and 63 (2026-12-16): the set as v0.1 had it, nothing else of the number counting */
+#define CCC_CLASSIC(c) ((int)(((c) >> 63) & 1u))
+/* the buttons that can be put in the guarded set's places, as the number counts them from 1: the
+ * four made on the lid, the four made under it, the user's own four */
+#define CC_NBUTTONS 12
+static const int CC_BUTTONS[CC_NBUTTONS] = { CC_AIR, CC_SAVE, CC_NIGHT, CC_DISPLAY, CC_PW_OFF,
+	CC_PW_BOOT, CC_PW_OUT, CC_PW_SUSPEND, CC_CUSTOM1, CC_CUSTOM2, CC_CUSTOM3, CC_CUSTOM4 };
+/* (those three end the session: under the lid, which with its key is what guards them, only) */
+#define CC_GUARDED(i) ((i) == CC_PW_OFF || (i) == CC_PW_BOOT || (i) == CC_PW_OUT)
+#define CC_SLOTS_MADE (0x4321ull | 0x8765ull << 16)   /* 1 2 3 4 on it, 5 6 7 8 under it */
+#define CC_CODE_MADE ((uint64_t)DESK_CCM_WIRELESS << 1 | (uint64_t)DESK_CCM_BLUETOOTH << 4 \
+	| CC_SLOTS_MADE << 7 | (uint64_t)DESK_CCS_STANDARD << 39)
+static const int CC_LID_FOUR[4] = { CC_AIR, CC_SAVE, CC_NIGHT, CC_DISPLAY };
+static const int CC_MODULE[DESK_CCM_COUNT] = { -1, CC_WIFI, CC_BT, CC_AWAKE, CC_PERF, CC_BOARD,
+	CC_CUSTOM_SW1, CC_CUSTOM_SW2 };
+/* the glass the user's own are cast in (DESK_CCL_*) */
+static int cc_lens_mid(int l)
+{
+	switch (l) {
+	case DESK_CCL_AMBER:
+		return MID_CC_LENS_AMBER;
+	case DESK_CCL_GREEN:
+		return MID_CC_LENS_GREEN;
+	case DESK_CCL_BLUE:
+		return MID_CC_LENS_BLUE;
+	case DESK_CCL_RED:
+		return MID_CC_LENS_RED;
+	default:
+		return MID_CC_LENS_WHITE;
+	}
+}
+
+static struct cc_built g_ccb[2];
+static _Atomic int g_ccb_cur;
+#define CCB (g_ccb[atomic_load_explicit(&g_ccb_cur, memory_order_acquire)])
+#define CC (CCB.cc)
+#define CC_PW_LOCK_U (CCB.lock_u)
+#define CC_LID_U0 (CCB.lid_u0)
+#define CC_LID_U1 (CCB.lid_u1)
+#define CC_PART_U (CCB.part_u)
+#define CC_ANT_U (CCB.ant_u)
+#define CC_ANT_S (CCB.ant_s)
+#define CC_CLASSIC (CCB.classic)   /* (room.glsl: the set as v0.1 had it) */
+#define CC_SLOT0 (CCB.slot[0])
+#define CC_SLOT1 (CCB.slot[1])
+#define CC_SIZED (CC_K != 1.0)   /* (room.glsl: the set made another size) */
+#define CC_FIN_LO (CCB.fin_lo)
+#define CC_FIN_HI (CCB.fin_hi)
+#define CC_WOOD_DESK (CCB.wood_desk)
+#define CC_TSTRIP (CCB.tower_strip)
+#define CC_PSTRIP (CCB.panel_strip)
+#define CC_ZF(i) (CCB.zf[i])
+#define CC_ZSIZED (CCB.zsized)
+#define CC_ZBMAX (CCB.zbmax)
+
+/* The tower's parts put where you like (console_at.*, console-parts.h): which, and where, in
+ * hundredths of a unit across and up the tower. What is wanted (desk_set_console), and what the room
+ * being traced is of (wood_bake_begin); a lock, not an atomic, for it is more than a word. */
+struct cc_at {
+	int set;                   /* 1 << DESK_CCT_*: the ones put somewhere */
+	int u[DESK_CCT_COUNT], s[DESK_CCT_COUNT];
+	/* (2026-12-13) and the panel's (DESK_CCN_*; the lid's up is its own, 0 here) */
+	int pset;
+	int pu[DESK_CCN_COUNT], ps[DESK_CCN_COUNT];
+	/* (2026-12-13) and how big each part is made, in hundredths (DESK_CCZ_*; 0 as made) */
+	int z[DESK_CCZ_COUNT];
+	/* (2026-12-13) which of the tower's are put on the panel instead (1 << DESK_CCT_*) */
+	int tp;
+};
+static struct cc_at g_cca_want, g_cca_bake;
+static pthread_mutex_t g_cca_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct cc_at g_ccb_at[2];   /* what each of the two tables was built from */
+/* the tower's parts by DESK_CCT_* */
+static const int CC_TOWER_PART[DESK_CCT_COUNT] = { CC_CRT, CC_BATT, CC_NET, CC_VOL, CC_BRIGHT,
+	CC_SCREEN };
+
+/* as a number (0 for none put anywhere) */
+static uint32_t cc_at_key(const struct cc_at *at)
+{
+	bool any = at && (at->set || at->pset || at->tp);
+	for (int k = 0; at && k < DESK_CCZ_COUNT; k++) {
+		any |= at->z[k] != 0;
+	}
+	if (!any) {
+		return 0u;
+	}
+	uint32_t h = 2166136261u;
+	const int *w = &at->set;
+	for (size_t i = 0; i < sizeof *at / sizeof *w; i++) {
+		h = (h ^ (uint32_t)w[i]) * 16777619u;
+	}
+	return h | 1u;
+}
+
+static void cc_at_get(const struct cc_at *from, struct cc_at *to)
+{
+	pthread_mutex_lock(&g_cca_lock);
+	*to = *from;
+	pthread_mutex_unlock(&g_cca_lock);
+}
+
+/* the enamels (DESK_CCF_*): crinkle black as made, the green and the navy of old instruments, a
+ * grey, an oxblood -- each its darkest and its lightest */
+static const double CC_FINISHES[DESK_CCF_COUNT][2][3] = {
+	{ { 0.026, 0.027, 0.030 }, { 0.062, 0.063, 0.069 } },
+	{ { 0.022, 0.046, 0.032 }, { 0.050, 0.094, 0.066 } },
+	{ { 0.018, 0.026, 0.058 }, { 0.040, 0.056, 0.116 } },
+	{ { 0.052, 0.054, 0.058 }, { 0.104, 0.108, 0.116 } },
+	{ { 0.070, 0.018, 0.016 }, { 0.136, 0.040, 0.032 } },
+};
+
+/* what is wanted (desk_set_console), and what the room being traced is of (wood_bake_begin) */
+static _Atomic uint64_t g_ccl_want = CC_CODE_MADE, g_ccl_bake = CC_CODE_MADE;
+
+/* how big the set is made: compact, standard, large (DESK_CCS_*) -- as it stands in the room, all
+ * of it (compact smaller, on the desk too); and how much room it has for its parts against how it
+ * was made, its parts as big as they were (2026-12-13: large 1.15 times, the room it took
+ * on the desk with it; that night -- twice the room across and up, and on the desk the size the standard one is: the
+ * Control Panel's own view is all of it, as big as the screen, whatever it is made) */
+static const double CC_SIZES[DESK_CCS_COUNT] = { 0.85, 1.0, 1.0 };
+static const double CC_ROOMS[DESK_CCS_COUNT] = { 1.0, 1.0, 2.0 };
+
+/* The orders at the back with the set that size (g_back_tab). In a corner its end is in the corner
+ * as it was. The one between the other two stays where it is unless it would now be nearer than
+ * this to either, at the narrowest desk; then it is half way between them, as the orders other
+ * than the one made already have it (the clock's own place on the lower board, its gadget, with
+ * it). */
+#define BK_NEAREST 0.40
+static void back_over_table(struct back_at out[BACK_CODES]);
+static void back_table(int size, struct back_at out[BACK_CODES])
+{
+	memcpy(out, BACK_AT_MADE, sizeof BACK_AT_MADE);
+	double k = size >= 0 && size < DESK_CCS_COUNT ? CC_SIZES[size] : 1.0;
+	if (k == 1.0) {
+		back_over_table(out);
+		return;
+	}
+	const double W[3] = { BK_W_CC * k, BK_W_CK, BK_W_PB }, AT[3] = { BK_AT_CC, BK_AT_CK, BK_AT_PB };
+	for (int c = 0; c < BACK_ORDERS; c++) {
+		struct back_at *o = &out[c];
+		const int *ord = BACK_ORDER[c];
+		if (ord[0] == DESK_BACK_CONSOLE) {
+			o->dx[DESK_BACK_CONSOLE] = BK_LEFT(W[DESK_BACK_CONSOLE]) - BK_AT_CC;
+		} else if (ord[2] == DESK_BACK_CONSOLE) {
+			o->dx[DESK_BACK_CONSOLE] = BK_RIGHT(W[DESK_BACK_CONSOLE]) - BK_AT_CC;
+		}
+		int m = ord[1];
+		double mc = AT[m] + o->dx[m];
+		double l_end = -15.20 + W[ord[0]], r_end = 11.50 - W[ord[2]];
+		if (mc - W[m] * 0.5 - l_end < BK_NEAREST || r_end - (mc + W[m] * 0.5) < BK_NEAREST) {
+			o->dx[m] = BK_MID(W[ord[0]], W[ord[2]]) - AT[m];
+		}
+		o->gd_dx[DESK_GADGET_CLOCK] = o->dx[DESK_BACK_CLOCK];
+		o->gd_b[DESK_GADGET_CLOCK] = o->b[DESK_BACK_CLOCK];
+	}
+	back_over_table(out);
+}
+
+/* The six orders again with the plate before the last one, the last two and all three: those moved over
+ * (BK_OVER_X), the clock's own place on the lower board, its gadget, with it. */
+static void back_over_table(struct back_at out[BACK_CODES])
+{
+	for (int over = 1; over <= 3; over++) {
+		for (int c = 0; c < BACK_ORDERS; c++) {
+			struct back_at *o = &out[c + BACK_ORDERS * over];
+			*o = out[c];
+			for (int i = 3 - over; i < 3; i++) {
+				int t = BACK_ORDER[c][i];
+				o->dx[t] += BK_OVER_X;
+				o->place[t] |= BK_OVER;
+			}
+			o->gd_dx[DESK_GADGET_CLOCK] = o->dx[DESK_BACK_CLOCK];
+			o->gd_b[DESK_GADGET_CLOCK] = o->b[DESK_BACK_CLOCK];
+		}
+	}
+}
+
+/* where a thing stands in a room of code, as its pictures are named (case_here): its place in the order,
+ * moved over or not -- as the order was made, whatever size the Control Panel is */
+static int back_place(int code, int thing)
+{
+	int c = BACK_CODE_ORDER(code), p = BACK_AT_MADE[c].place[thing];
+	for (int i = BACK_CODE_PLATE(code); i < 3; i++) {
+		if (BACK_ORDER[c][i] == thing) {
+			p |= BK_OVER;
+		}
+	}
+	return p;
+}
+
+static void room_log(const char *fmt, ...);
+
+/* ---- the set as v0.1 had it ----
+ *
+ * (2026-12-16, shell.conf
+ * console_style = classic.) As it was before it was cut into four (2026-11-10): up the tower, the
+ * tube, the battery's meter and the line's side by side; down the panel the wireless lever, the
+ * Bluetooth toggle, the volume and the lamp's and the screen's faders, and along the bottom LOCK, out
+ * on its own, and the three that end the session under a sheet of glass hung from two lugs, with the
+ * lock and the key that let you at them. Nothing else on it; its size, enamel and cheeks as made; the
+ * tower as short as it was (RM_CC_TY1). */
+#define RM_CC_TY1_V01 5.40
+#define RM_CC_TZ1_V01 (-9.20)
+#define CC_PW_LOCK_U_V01 2.85    /* the barrel */
+#define CC_PW_KEY_U_V01 3.28     /* where the key lies when it is not in the lock */
+#define CC_ANT_S_V01 0.78        /* the aerial's foot, up the tower */
+static const struct cc_control CC_V01[] = {
+	[CC_WIFI] = { 0, -3.25, 0.52, 0.66, 0.60, 0.74, 1.00, 0, CC_ON_FACE },
+	[CC_BT] = { 0, -1.70, 0.52, 0.62, 0.56, 0.70, 0.96, 0, CC_ON_FACE },
+	[CC_VOL] = { 0, 0.25, 0.52, 0.90, 0.90, 0.95, 1.18, 0, CC_ON_FACE },
+	[CC_BRIGHT] = { 0, 2.80, 1.06, 0.99, 0.36, 1.01, 0.56, 0, CC_ON_FACE },
+	[CC_CRT] = { 1, -2.75, 0.00, 1.25, 1.25, 1.06, 1.06, 1, CC_ON_FACE },
+	[CC_BATT] = { 1, 0.15, 0.25, 1.00, 0.70, 0.75, 0.49, 0, CC_ON_FACE },
+	[CC_NET] = { 1, 2.85, 0.05, 1.05, 0.90, 0.79, 0.66, 0, CC_ON_FACE },
+	[CC_PW_OFF] = { 0, -1.55, -1.00, 0.46, 0.40, 0.50, 0.42, 0, CC_ON_FACE },
+	[CC_PW_BOOT] = { 0, 0.00, -1.00, 0.46, 0.40, 0.50, 0.42, 0, CC_ON_FACE },
+	[CC_PW_OUT] = { 0, 1.55, -1.00, 0.46, 0.40, 0.50, 0.42, 0, CC_ON_FACE },
+	[CC_PW_KEY] = { 0, 3.10, -1.00, 0.56, 0.40, 0.58, 0.42, 0, CC_ON_FACE },
+	[CC_SCREEN] = { 0, 2.80, 0.12, 0.99, 0.36, 1.01, 0.56, 0, CC_ON_FACE },
+	[CC_LOCK] = { 0, -3.35, -1.00, 0.46, 0.40, 0.50, 0.42, 0, CC_ON_FACE },
+};
+/* the glass over the three: across (half), its hinge and its free edge up the panel, how far it
+ * stands off the panel shut, and how far it swings, in radians */
+#define CC_PW_G_U 2.30
+#define CC_PW_G_S0 (-0.58)
+#define CC_PW_G_S1 (-1.44)
+#define CC_PW_G_N 0.42
+#define CC_PW_G_SWING 1.34
+
+static void cc_build_classic(uint64_t code, struct cc_built *b)
+{
+	memcpy(b->cc, CC_MADE, sizeof b->cc);
+	for (int i = 0; i < CC_COUNT; i++) {
+		b->cc[i].on = CC_ON_NONE;
+	}
+	for (size_t i = 0; i < sizeof CC_V01 / sizeof *CC_V01; i++) {
+		b->cc[i] = CC_V01[i];
+	}
+	b->code = code;
+	b->classic = 1;
+	b->k = 1.0;
+	b->fin_lo = v3(CC_FINISHES[DESK_CCF_BLACK][0][0], CC_FINISHES[DESK_CCF_BLACK][0][1],
+		CC_FINISHES[DESK_CCF_BLACK][0][2]);
+	b->fin_hi = v3(CC_FINISHES[DESK_CCF_BLACK][1][0], CC_FINISHES[DESK_CCF_BLACK][1][1],
+		CC_FINISHES[DESK_CCF_BLACK][1][2]);
+	b->wood_desk = 0;
+	for (int k = 0; k < DESK_CC_CUSTOMS; k++) {
+		b->cap[k] = MID_CC_LENS_WHITE;
+	}
+	for (int k = 0; k < DESK_CC_CUSTOM_SWS; k++) {
+		b->lens[k] = MID_CC_LENS_WHITE;
+	}
+	b->slot[0] = CC_WIFI;
+	b->slot[1] = CC_BT;
+	b->lid_u0 = b->lid_u1 = 0.0;
+	b->lock_u = CC_PW_LOCK_U_V01;
+	b->part_u = 0.0;
+	b->ant_u = CC_ANT_U_MADE;
+	b->ant_s = CC_ANT_S_V01;
+	b->tower_strip = b->panel_strip = 0;
+	for (int i = 0; i < CC_COUNT; i++) {
+		b->zf[i] = 1.0;
+	}
+	b->zsized = 0;
+	b->zbmax = 1.0;
+	b->at_key = 0u;
+	b->key = code;
+}
+
+static void cc_build(uint64_t code, const struct cc_at *at, struct cc_built *b)
+{
+	memset(b, 0, sizeof *b);
+	if (CCC_CLASSIC(code)) {
+		cc_build_classic(code, b);
+		return;
+	}
+	memcpy(b->cc, CC_MADE, sizeof b->cc);
+	b->code = code;
+	b->ant_s = 1.22;
+	bool left = (code & 1u) != 0;
+	int size = CCC_SIZE(code);
+	b->k = size < DESK_CCS_COUNT ? CC_SIZES[size] : 1.0;
+	int fin = CCC_FIN(code);
+	fin = fin < DESK_CCF_COUNT ? fin : DESK_CCF_BLACK;
+	b->fin_lo = v3(CC_FINISHES[fin][0][0], CC_FINISHES[fin][0][1], CC_FINISHES[fin][0][2]);
+	b->fin_hi = v3(CC_FINISHES[fin][1][0], CC_FINISHES[fin][1][1], CC_FINISHES[fin][1][2]);
+	b->wood_desk = CCC_WOOD(code);
+	for (int k = 0; k < DESK_CC_CUSTOMS; k++) {
+		b->cap[k] = cc_lens_mid(CCC_CAP(code, k));
+	}
+	for (int k = 0; k < DESK_CC_CUSTOM_SWS; k++) {
+		b->lens[k] = cc_lens_mid(CCC_LAMP(code, k));
+	}
+	/* what is in the switches' places: where the wireless lever and the Bluetooth toggle were
+	 * made. A part is in one place at most; the rest are not on the set. */
+	static const int PLACE_MADE[2] = { CC_WIFI, CC_BT };
+	for (int m = 1; m < DESK_CCM_COUNT; m++) {
+		b->cc[CC_MODULE[m]].on = CC_ON_NONE;
+	}
+	for (int k = 0; k < 2; k++) {
+		int m = CCC_PLACE(code, k);
+		int c = m < DESK_CCM_COUNT ? CC_MODULE[m] : -1;
+		if (c >= 0 && k == 1 && c == b->slot[0]) {
+			c = -1;
+		}
+		b->slot[k] = c;
+		if (c >= 0) {
+			b->cc[c].u = CC_MADE[PLACE_MADE[k]].u;
+			b->cc[c].s = CC_MADE[PLACE_MADE[k]].s;
+			b->cc[c].on = CC_ON_FACE;
+		}
+	}
+	/* the halves, the other way round */
+	const double shift = (RM_CC_X1_0 - RM_CC_X0_0) * 0.5 - RM_CC_CHEEK - CC_PART_U_MADE;
+	if (left) {
+		for (int i = 0; i < CC_COUNT; i++) {
+			double u = b->cc[i].u;
+			b->cc[i].u = u > CC_PART_U_MADE ? -u : u + shift;
+		}
+	}
+	b->lid_u0 = left ? -CC_LID_U1_MADE : CC_LID_U0_MADE;
+	b->lid_u1 = left ? -CC_LID_U0_MADE : CC_LID_U1_MADE;
+	b->lock_u = left ? -CC_PW_LOCK_U_MADE : CC_PW_LOCK_U_MADE;
+	b->part_u = left ? -CC_PART_U_MADE : CC_PART_U_MADE;
+	b->ant_u = left ? -CC_ANT_U_MADE : CC_ANT_U_MADE;
+	/* the four places on the lid, which are the four under it: read left to right, the top
+	 * row first (as made, AIRPLANE's, POWER SAVE's, NIGHT's and DISPLAY's) */
+	double pu[4], ps[4];
+	for (int k = 0; k < 4; k++) {
+		int at = left ? (k ^ 1) : k;   /* (in a glass the columns change sides) */
+		pu[k] = left ? -CC_MADE[CC_LID_FOUR[at]].u : CC_MADE[CC_LID_FOUR[at]].u;
+		ps[k] = CC_MADE[CC_LID_FOUR[at]].s;
+	}
+	/* and the buttons in them (2026-12-13): each where the number puts it, once at most,
+	 * the three that end the session under the lid only; any the eight places do not have, off
+	 * the set */
+	for (int j = 0; j < CC_NBUTTONS; j++) {
+		b->cc[CC_BUTTONS[j]].on = CC_ON_NONE;
+	}
+	int place_of[CC_COUNT];   /* (which of the eight each is in: its row, how big it may be) */
+	for (int i = 0; i < CC_COUNT; i++) {
+		place_of[i] = -1;
+	}
+	for (int k = 0; k < 8; k++) {
+		int n = CCC_SLOT(code, k);
+		if (n < 1 || n > CC_NBUTTONS) {
+			continue;
+		}
+		int i = CC_BUTTONS[n - 1];
+		bool under = k >= 4;
+		if (b->cc[i].on != CC_ON_NONE || (CC_GUARDED(i) && !under)) {
+			continue;
+		}
+		b->cc[i].u = pu[k & 3];
+		b->cc[i].s = ps[k & 3];
+		b->cc[i].on = under ? CC_ON_UNDER : CC_ON_LID;
+		place_of[i] = k;
+	}
+	/* (2026-12-13) how big each part is made, in the set's own measure: what shell.conf
+	 * makes it (console_scale.*), over the set's size where that is bigger than it was made -- a
+	 * bigger set is more room for them, as big as they were; a smaller one is smaller all through,
+	 * for they would not go in it else */
+	double zdiv = size < DESK_CCS_COUNT ? CC_ROOMS[size] : 1.0;
+	double zt[DESK_CCT_COUNT], zt0[DESK_CCT_COUNT], zn[DESK_CCN_COUNT], zn0[DESK_CCN_COUNT];
+	double zb[CC_NBUTTONS], zb0[CC_NBUTTONS];
+	for (int k = 0; k < DESK_CCT_COUNT; k++) {
+		zt0[k] = 1.0 / zdiv;
+		zt[k] = (at && at->z[DESK_CCZ_TOWER + k] ? at->z[DESK_CCZ_TOWER + k] / 100.0 : 1.0) / zdiv;
+	}
+	zn0[DESK_CCN_LID] = zn[DESK_CCN_LID] = 1.0;   /* (the guarded set is the set's own) */
+	for (int k = DESK_CCN_LEFT; k < DESK_CCN_COUNT; k++) {
+		int x = DESK_CCZ_PANEL + k - DESK_CCN_LEFT;
+		zn0[k] = 1.0 / zdiv;
+		zn[k] = (at && at->z[x] ? at->z[x] / 100.0 : 1.0) / zdiv;
+	}
+	for (int j = 0; j < CC_NBUTTONS; j++) {
+		int x = DESK_CCZ_BUTTONS + j;
+		zb0[j] = 1.0 / zdiv;
+		zb[j] = (at && at->z[x] ? at->z[x] / 100.0 : 1.0) / zdiv;
+	}
+	bool asked = at && cc_at_key(at) != 0u, applied = false;
+	/* the panel's five where they have been put, as the tower's below (2026-12-13): the
+	 * guarded set across, and everything that is its with it -- the lid, the eight in and on it, the
+	 * lock and the key and the set's lamp under them; the switches' places with what is in them,
+	 * LOCK, SLEEP, across and up -- all of them, as big as they are made, if they fit there together,
+	 * and if not, where and as big as the set puts them */
+	double nu[DESK_CCN_COUNT], ns[DESK_CCN_COUNT];
+	for (int k = 0; k < DESK_CCN_COUNT; k++) {
+		desk_ccn_home(k, left, &nu[k], &ns[k]);
+	}
+	{
+		double mu[DESK_CCN_COUNT], ms[DESK_CCN_COUNT];
+		for (int k = 0; k < DESK_CCN_COUNT; k++) {
+			bool put = at && (at->pset >> k) & 1;
+			mu[k] = put ? at->pu[k] / 100.0 : nu[k];
+			ms[k] = put && k != DESK_CCN_LID ? at->ps[k] / 100.0 : ns[k];
+		}
+		bool fits = desk_ccn_fits(mu, ms, zn, left);
+		for (int j = 0; j < CC_NBUTTONS && fits; j++) {
+			int k = place_of[CC_BUTTONS[j]];
+			fits = k < 0 || desk_ccz_lid_fits(CC_LB_RING * zb[j], (k & 3) < 2);
+		}
+		if (!fits) {
+			if (asked) {
+				room_log("the Control Panel: the lid, the switches, LOCK, SLEEP and the buttons will not "
+					"go where and as big as shell.conf puts them together (console_at, console_scale): "
+					"where and as big as the set puts them instead");
+			}
+			memcpy(mu, nu, sizeof mu);
+			memcpy(ms, ns, sizeof ms);
+			memcpy(zn, zn0, sizeof zn);
+			memcpy(zb, zb0, sizeof zb);
+		} else if (at && at->pset) {
+			applied = true;
+		}
+		double du = mu[DESK_CCN_LID] - nu[DESK_CCN_LID];
+		if (du != 0.0) {
+			b->lid_u0 += du;
+			b->lid_u1 += du;
+			b->lock_u += du;
+			b->cc[CC_LID].u += du;
+			b->cc[CC_PW_KEY].u += du;
+			for (int j = 0; j < CC_NBUTTONS; j++) {
+				if (b->cc[CC_BUTTONS[j]].on != CC_ON_NONE) {
+					b->cc[CC_BUTTONS[j]].u += du;
+				}
+			}
+		}
+		static const int MOVED[DESK_CCN_COUNT] = { -1, -1, -1, CC_LOCK, CC_SLEEP };
+		for (int k = DESK_CCN_LEFT; k < DESK_CCN_COUNT; k++) {
+			int c = k == DESK_CCN_LEFT ? b->slot[0] : k == DESK_CCN_RIGHT ? b->slot[1] : MOVED[k];
+			if (c >= 0) {
+				b->cc[c].u = mu[k];
+				b->cc[c].s = ms[k];
+			}
+		}
+		memcpy(nu, mu, sizeof nu);
+		memcpy(ns, ms, sizeof ns);
+		/* the back row of the lid's places as far down it as its widest ring needs */
+		double rb = 0.0;
+		for (int j = 0; j < CC_NBUTTONS; j++) {
+			int k = place_of[CC_BUTTONS[j]];
+			if (k >= 0 && (k & 3) < 2) {
+				rb = fmax(rb, CC_LB_RING * zb[j]);
+			}
+		}
+		double sb = desk_ccz_back_row(rb);
+		for (int j = 0; sb != DESK_CCZ_LID_BACK && j < CC_NBUTTONS; j++) {
+			int k = place_of[CC_BUTTONS[j]];
+			if (k >= 0 && (k & 3) < 2) {
+				b->cc[CC_BUTTONS[j]].s = sb;
+			}
+		}
+	}
+	b->panel_strip = desk_ccn_strip_clear(nu, ns, zn, left);
+	/* the tower's parts where they have been put, all of them as big as they are made if they all
+	 * fit there together, and none if they do not (console-parts.h, as the blueprint has it) --
+	 * and since that night any of them on the panel instead,
+	 * clear of what is there */
+	double tu[DESK_CCT_COUNT], ts[DESK_CCT_COUNT];
+	unsigned on = 0;
+	for (int k = 0; k < DESK_CCT_COUNT; k++) {
+		tu[k] = b->cc[CC_TOWER_PART[k]].u;
+		ts[k] = b->cc[CC_TOWER_PART[k]].s;
+	}
+	{
+		double mu[DESK_CCT_COUNT], ms[DESK_CCT_COUNT];
+		unsigned want = at ? (unsigned)(at->tp & at->set) & ((1u << DESK_CCT_COUNT) - 1u) : 0u;
+		for (int k = 0; k < DESK_CCT_COUNT; k++) {
+			bool put = at && (at->set >> k) & 1;
+			mu[k] = put ? at->u[k] / 100.0 : tu[k];
+			ms[k] = put ? at->s[k] / 100.0 : ts[k];
+		}
+		if (desk_cct_fits_on(mu, ms, zt, left, want)
+			&& (!want || desk_cct_fits_panel(mu, ms, zt, want, nu, ns, zn, left))) {
+			for (int k = 0; k < DESK_CCT_COUNT; k++) {
+				tu[k] = b->cc[CC_TOWER_PART[k]].u = mu[k];
+				ts[k] = b->cc[CC_TOWER_PART[k]].s = ms[k];
+				if ((want >> k) & 1u) {
+					b->cc[CC_TOWER_PART[k]].tower = false;
+				}
+			}
+			on = want;
+			applied |= at && (at->set || at->tp);
+		} else {
+			if (asked) {
+				room_log("the Control Panel's tower: its parts will not go where and as big as "
+					"shell.conf puts them together (console_at, console_scale): where and as big as "
+					"the set puts them instead");
+			}
+			memcpy(zt, zt0, sizeof zt);
+		}
+	}
+	b->tower_strip = desk_cct_strip_clear_on(tu, ts, zt, left, on, false);
+	b->panel_strip = b->panel_strip && desk_cct_strip_clear_on(tu, ts, zt, left, on, true);
+	/* and how big each control is, for everything that draws it */
+	for (int i = 0; i < CC_COUNT; i++) {
+		b->zf[i] = 1.0;
+	}
+	for (int k = 0; k < DESK_CCT_COUNT; k++) {
+		b->zf[CC_TOWER_PART[k]] = zt[k];
+	}
+	if (b->slot[0] >= 0) {
+		b->zf[b->slot[0]] = zn[DESK_CCN_LEFT];
+	}
+	if (b->slot[1] >= 0) {
+		b->zf[b->slot[1]] = zn[DESK_CCN_RIGHT];
+	}
+	b->zf[CC_LOCK] = zn[DESK_CCN_LOCK];
+	b->zf[CC_SLEEP] = zn[DESK_CCN_SLEEP];
+	for (int j = 0; j < CC_NBUTTONS; j++) {
+		if (b->cc[CC_BUTTONS[j]].on != CC_ON_NONE) {
+			b->zf[CC_BUTTONS[j]] = zb[j];
+		}
+	}
+	b->zsized = 0;
+	b->zbmax = 1.0;
+	for (int i = 0; i < CC_COUNT; i++) {
+		if (b->cc[i].on != CC_ON_NONE && b->zf[i] != 1.0) {
+			b->zsized = 1;
+		}
+	}
+	if (b->zsized) {
+		/* (the slab the buttons stand in: as high as the biggest of them stands) */
+		b->zbmax = fmax(b->zf[CC_LOCK], b->zf[CC_SLEEP]);
+		for (int j = 0; j < CC_NBUTTONS; j++) {
+			if (b->cc[CC_BUTTONS[j]].on != CC_ON_NONE) {
+				b->zbmax = fmax(b->zbmax, b->zf[CC_BUTTONS[j]]);
+			}
+		}
+		b->zbmax = fmax(b->zbmax, 1.0);
+	}
+	bool zasked = false;
+	for (int k = 0; at && k < DESK_CCZ_COUNT; k++) {
+		zasked |= at->z[k] != 0;
+	}
+	b->at_key = applied || (zasked && b->zsized) ? cc_at_key(at) : 0u;
+	b->key = code ^ (uint64_t)b->at_key * 0x9e3779b97f4a7c15ull;
+}
+
+/* (the set as it was made, before anything else is run: the GPU's trial in a child is a
+ * constructor too) */
+__attribute__((constructor(101))) static void cc_built_init(void)
+{
+	cc_build(CC_CODE_MADE, NULL, &g_ccb[0]);
+	atomic_store(&g_ccb_cur, 0);
+	back_table(DESK_CCS_STANDARD, g_back_tab[0]);
+	atomic_store(&g_back_tab_cur, 0);
+}
+
+/* the table for a room beginning to be traced as code has it, and the orders at the back with the
+ * set that size */
+static void cc_latch(uint64_t code, const struct cc_at *at)
+{
+	int cur = atomic_load(&g_ccb_cur);
+	struct cc_at none = { 0 };
+	if (g_ccb[cur].code == code && !memcmp(&g_ccb_at[cur], at ? at : &none, sizeof none)) {
+		return;
+	}
+	cc_build(code, at, &g_ccb[!cur]);
+	g_ccb_at[!cur] = at ? *at : (struct cc_at){ 0 };
+	atomic_store(&g_cc_k, g_ccb[!cur].k);
+	int bt = atomic_load(&g_back_tab_cur);
+	back_table(CCC_SIZE(code), g_back_tab[!bt]);
+	atomic_store_explicit(&g_back_tab_cur, !bt, memory_order_release);
+	atomic_store_explicit(&g_ccb_cur, !cur, memory_order_release);
+}
+
+/* as a number folded into the room's look: 0 as made, with the tower's parts where they were made
+ * (atk, cc_at_key) */
+static unsigned console_look(uint64_t code, uint32_t atk)
+{
+	return code == CC_CODE_MADE && atk == 0u ? 0u
+		: 1u + (unsigned)((code ^ (uint64_t)atk * 2654435761u) % 2147483629u);
+}
+
+/* the tower's parts as the room being traced has them, and as they are wanted: as numbers */
+static uint32_t bake_at_key(void)
+{
+	struct cc_at at;
+	cc_at_get(&g_cca_bake, &at);
+	return cc_at_key(&at);
+}
+
+static uint32_t want_at_key(void)
+{
+	struct cc_at at;
+	cc_at_get(&g_cca_want, &at);
+	return cc_at_key(&at);
+}
+
+/* the set as the room being traced has it: as made, every part where it was made */
+static bool cc_bake_made(void)
+{
+	struct cc_at at;
+	cc_at_get(&g_cca_bake, &at);
+	return atomic_load(&g_ccl_bake) == CC_CODE_MADE && cc_at_key(&at) == 0u;
+}
+
+void desk_console_layout_made(struct desk_console_layout *l)
+{
+	*l = (struct desk_console_layout){ 0, { DESK_CCM_WIRELESS, DESK_CCM_BLUETOOTH },
+		{ DESK_CC_AIR, DESK_CC_SAVE, DESK_CC_NIGHT, DESK_CC_DISPLAY },
+		{ DESK_CC_PW_OFF, DESK_CC_PW_BOOT, DESK_CC_PW_OUT, DESK_CC_PW_SUSPEND },
+		DESK_CCS_STANDARD, DESK_CCF_BLACK, DESK_CCW_WALNUT, 0, { 0 }, { 0 }, { 0 }, { 0 }, 0, { 0 },
+		{ 0 }, { 0 }, 0, 0 };
+}
+
+/* a button as the number counts it (CC_BUTTONS, from 1), or 0 */
+static unsigned cc_button_n(int cc)
+{
+	for (int j = 0; j < CC_NBUTTONS; j++) {
+		if (CC_BUTTONS[j] == cc) {
+			return (unsigned)j + 1u;
+		}
+	}
+	return 0u;
+}
+
+static uint64_t cc_code_of(const struct desk_console_layout *l)
+{
+	if (l->classic) {
+		/* the set as v0.1 had it: one number, whatever else is said */
+		return CC_CODE_MADE | 1ull << 63;
+	}
+	int a = l->place[0] >= 0 && l->place[0] < DESK_CCM_COUNT ? l->place[0] : DESK_CCM_NONE;
+	int b = l->place[1] >= 0 && l->place[1] < DESK_CCM_COUNT ? l->place[1] : DESK_CCM_NONE;
+	if (b == a) {
+		b = DESK_CCM_NONE;
+	}
+	int size = l->size >= 0 && l->size < DESK_CCS_COUNT ? l->size : DESK_CCS_STANDARD;
+	int fin = l->finish >= 0 && l->finish < DESK_CCF_COUNT ? l->finish : DESK_CCF_BLACK;
+	int wood = l->wood == DESK_CCW_DESK ? 1 : 0;
+	uint64_t code = (l->lid_left ? 1u : 0u) | (uint64_t)a << 1 | (uint64_t)b << 4
+		| (uint64_t)size << 39 | (uint64_t)fin << 41 | (uint64_t)wood << 44;
+	/* the eight places: a button once at most, the three that end the session under the lid
+	 * only, as cc_build will have them -- so that a number is one set */
+	unsigned seen = 0;
+	for (int k = 0; k < 8; k++) {
+		int cc = k < 4 ? l->lid[k] : l->under[k - 4];
+		unsigned n = cc_button_n(cc);
+		if (!n || (seen >> n) & 1u || (CC_GUARDED(cc) && k < 4)) {
+			continue;
+		}
+		seen |= 1u << n;
+		code |= (uint64_t)n << (7 + 4 * k);
+	}
+	/* the user's own colours, of those on the set only (one in the drawer is no part of it) */
+	for (int k = 0; k < DESK_CC_CUSTOMS; k++) {
+		int c = l->cap[k] >= 0 && l->cap[k] < DESK_CCL_COUNT ? l->cap[k] : DESK_CCL_WHITE;
+		if ((seen >> cc_button_n(CC_CUSTOM1 + k)) & 1u) {
+			code |= (uint64_t)c << (45 + 3 * k);
+		}
+	}
+	for (int k = 0; k < DESK_CC_CUSTOM_SWS; k++) {
+		int c = l->lamp[k] >= 0 && l->lamp[k] < DESK_CCL_COUNT ? l->lamp[k] : DESK_CCL_WHITE;
+		if (a == DESK_CCM_CUSTOM1 + k || b == DESK_CCM_CUSTOM1 + k) {
+			code |= (uint64_t)c << (57 + 3 * k);
+		}
+	}
+	return code;
+}
+
+bool desk_set_console(const struct desk_console_layout *l)
+{
+	uint64_t code = l ? cc_code_of(l) : CC_CODE_MADE;
+	struct cc_at at = { 0 };
+	if (l && l->at_set) {
+		at.set = l->at_set & ((1 << DESK_CCT_COUNT) - 1);
+		for (int k = 0; k < DESK_CCT_COUNT; k++) {
+			at.u[k] = (at.set >> k) & 1 ? l->at_u[k] : 0;
+			at.s[k] = (at.set >> k) & 1 ? l->at_s[k] : 0;
+		}
+		/* (on the panel only when put somewhere there) */
+		at.tp = l->at_panel & at.set;
+	}
+	for (int k = 0; l && k < DESK_CCZ_COUNT; k++) {
+		/* (as made written as nothing, so that a set with all as made is the set as made) */
+		int v = l->scale[k];
+		at.z[k] = v >= (int)lround(DESK_CCZ_MIN * 100.0) && v <= (int)lround(DESK_CCZ_MAX * 100.0)
+			&& v != 100 ? v : 0;
+	}
+	if (l && l->pat_set) {
+		/* (the lid across only: its up is the panel's height, and no part of the number) */
+		at.pset = l->pat_set & ((1 << DESK_CCN_COUNT) - 1);
+		for (int k = 0; k < DESK_CCN_COUNT; k++) {
+			at.pu[k] = (at.pset >> k) & 1 ? l->pat_u[k] : 0;
+			at.ps[k] = (at.pset >> k) & 1 && k != DESK_CCN_LID ? l->pat_s[k] : 0;
+		}
+	}
+	pthread_mutex_lock(&g_cca_lock);
+	bool moved = memcmp(&g_cca_want, &at, sizeof at) != 0;
+	g_cca_want = at;
+	pthread_mutex_unlock(&g_cca_lock);
+	return (atomic_exchange(&g_ccl_want, code) != code) | moved;
+}
+
+static const char *const CC_PART_NAMES[DESK_CCM_COUNT] = { "none", "wireless", "bluetooth",
+	"keep_awake", "performance", "switchboard", "custom1", "custom2" };
+static const char *const CC_SIZE_NAMES[DESK_CCS_COUNT] = { "compact", "standard", "large" };
+
+const char *desk_console_part_name(int m)
+{
+	return m >= 0 && m < DESK_CCM_COUNT ? CC_PART_NAMES[m] : NULL;
+}
+
+bool desk_console_part_parse(const char *s, int *m)
+{
+	for (int i = 0; s && i < DESK_CCM_COUNT; i++) {
+		if (!strcasecmp(s, CC_PART_NAMES[i])) {
+			*m = i;
+			return true;
+		}
+	}
+	return false;
+}
+
+static const char *const CC_FINISH_NAMES[DESK_CCF_COUNT] = { "black", "green", "navy", "grey",
+	"oxblood" };
+static const char *const CC_WOOD_NAMES[DESK_CCW_COUNT] = { "walnut", "desk" };
+
+const char *desk_console_finish_name(int f)
+{
+	return f >= 0 && f < DESK_CCF_COUNT ? CC_FINISH_NAMES[f] : NULL;
+}
+
+bool desk_console_finish_parse(const char *s, int *f)
+{
+	for (int i = 0; s && i < DESK_CCF_COUNT; i++) {
+		if (!strcasecmp(s, CC_FINISH_NAMES[i])) {
+			*f = i;
+			return true;
+		}
+	}
+	if (s && !strcasecmp(s, "gray")) {
+		*f = DESK_CCF_GREY;
+		return true;
+	}
+	return false;
+}
+
+const char *desk_console_wood_name(int w)
+{
+	return w >= 0 && w < DESK_CCW_COUNT ? CC_WOOD_NAMES[w] : NULL;
+}
+
+bool desk_console_wood_parse(const char *s, int *w)
+{
+	for (int i = 0; s && i < DESK_CCW_COUNT; i++) {
+		if (!strcasecmp(s, CC_WOOD_NAMES[i])) {
+			*w = i;
+			return true;
+		}
+	}
+	return false;
+}
+
+const char *desk_console_size_name(int size)
+{
+	return size >= 0 && size < DESK_CCS_COUNT ? CC_SIZE_NAMES[size] : NULL;
+}
+
+bool desk_console_size_parse(const char *s, int *size)
+{
+	for (int i = 0; s && i < DESK_CCS_COUNT; i++) {
+		if (!strcasecmp(s, CC_SIZE_NAMES[i])) {
+			*size = i;
+			return true;
+		}
+	}
+	return false;
+}
+
+static const struct {
+	int cc;
+	const char *name;
+} CC_BUTTON_NAMES[CC_NBUTTONS] = {
+	{ CC_AIR, "airplane" }, { CC_SAVE, "power_save" }, { CC_NIGHT, "night" },
+	{ CC_DISPLAY, "display" }, { CC_PW_OFF, "shut_down" }, { CC_PW_BOOT, "restart" },
+	{ CC_PW_OUT, "log_out" }, { CC_PW_SUSPEND, "suspend" }, { CC_CUSTOM1, "custom1" },
+	{ CC_CUSTOM2, "custom2" }, { CC_CUSTOM3, "custom3" }, { CC_CUSTOM4, "custom4" },
+};
+
+const char *desk_console_button_name(int cc)
+{
+	for (int i = 0; i < CC_NBUTTONS; i++) {
+		if (CC_BUTTON_NAMES[i].cc == cc) {
+			return CC_BUTTON_NAMES[i].name;
+		}
+	}
+	return NULL;
+}
+
+int desk_console_button_parse(const char *s)
+{
+	for (int i = 0; s && i < CC_NBUTTONS; i++) {
+		if (!strcasecmp(s, CC_BUTTON_NAMES[i].name)) {
+			return CC_BUTTON_NAMES[i].cc;
+		}
+	}
+	return -1;
+}
+
+/* the colours the user's own are cast in, and the signs etched into their caps (DESK_CCI_*) */
+static const char *const CC_LENS_NAMES[DESK_CCL_COUNT] = { "white", "amber", "green", "blue",
+	"red" };
+
+const char *desk_console_lens_name(int lens)
+{
+	return lens >= 0 && lens < DESK_CCL_COUNT ? CC_LENS_NAMES[lens] : NULL;
+}
+
+bool desk_console_lens_parse(const char *s, int *lens)
+{
+	for (int i = 0; s && i < DESK_CCL_COUNT; i++) {
+		if (!strcasecmp(s, CC_LENS_NAMES[i])) {
+			*lens = i;
+			return true;
+		}
+	}
+	if (s && (!strcasecmp(s, "opal") || !strcasecmp(s, "clear"))) {
+		*lens = DESK_CCL_WHITE;
+		return true;
+	}
+	return false;
+}
+
+static const char *const CC_SIGN_NAMES[DESK_CCI_COUNT] = { "none", "power", "restart", "log_out",
+	"suspend", "lock", "sleep", "airplane", "leaf", "night", "display", "play", "note", "star",
+	"heart", "home", "mail", "globe", "terminal", "camera", "microphone", "bell", "gear", "folder",
+	"game", "1", "2", "3", "4" };
+
+const char *desk_console_sign_name(int sign)
+{
+	return sign >= 0 && sign < DESK_CCI_COUNT ? CC_SIGN_NAMES[sign] : NULL;
+}
+
+bool desk_console_sign_parse(const char *s, int *sign)
+{
+	for (int i = 0; s && i < DESK_CCI_COUNT; i++) {
+		if (!strcasecmp(s, CC_SIGN_NAMES[i])) {
+			*sign = i;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* What is written on the user's own (desk_console_set_words): kept for the thread that paints the
+ * set, under a lock, for it is more than a word. */
+static struct desk_console_words g_cc_words;
+static pthread_mutex_t g_cc_words_lock = PTHREAD_MUTEX_INITIALIZER;
+
+bool desk_console_set_words(const struct desk_console_words *w)
+{
+	struct desk_console_words n;
+	memset(&n, 0, sizeof n);
+	if (w) {
+		for (int k = 0; k < DESK_CC_CUSTOMS; k++) {
+			snprintf(n.button[k], sizeof n.button[k], "%s", w->button[k]);
+			n.sign[k] = w->sign[k] >= 0 && w->sign[k] < DESK_CCI_COUNT ? w->sign[k] : 0;
+		}
+		for (int k = 0; k < DESK_CC_CUSTOM_SWS; k++) {
+			snprintf(n.toggle[k], sizeof n.toggle[k], "%s", w->toggle[k]);
+		}
+	}
+	pthread_mutex_lock(&g_cc_words_lock);
+	bool changed = memcmp(&g_cc_words, &n, sizeof n) != 0;
+	g_cc_words = n;
+	pthread_mutex_unlock(&g_cc_words_lock);
+	return changed;
+}
+
+static void cc_words_get(struct desk_console_words *w)
+{
+	pthread_mutex_lock(&g_cc_words_lock);
+	*w = g_cc_words;
+	pthread_mutex_unlock(&g_cc_words_lock);
+}
+
+/* What each button's cap is cast in, by control (0: it is not a button, or not on the set as it is
+ * put together). */
 static int cc_btn_mid(int i)
 {
+	if (CC[i].on == CC_ON_NONE) {
+		return 0;
+	}
 	switch (i) {
 	case CC_LOCK: case CC_PW_SUSPEND: case CC_NIGHT:
 		return MID_CC_LENS_BLUE;
@@ -1812,19 +3194,48 @@ static int cc_btn_mid(int i)
 		return MID_CC_LENS_AMBER;
 	case CC_PW_OUT: case CC_SAVE:
 		return MID_CC_LENS_GREEN;
+	case CC_CUSTOM1: case CC_CUSTOM2: case CC_CUSTOM3: case CC_CUSTOM4:
+		return CCB.cap[i - CC_CUSTOM1];   /* (the user's own: as their tags say) */
 	default:
 		return 0;
 	}
 }
 
-/* The one on the lid where one under it is, for one under it; any other, itself. */
+/* The lens of a switch's pilot lamp, by what the switch is: the wireless one amber, the
+ * Bluetooth one blue (as made); KEEP AWAKE white; PERFORMANCE and the switchboard green. */
+static int cc_switch_lens(int i)
+{
+	switch (i) {
+	case CC_WIFI:
+		return MID_CC_LENS_AMBER;
+	case CC_BT:
+		return MID_CC_LENS_BLUE;
+	case CC_AWAKE:
+		return MID_CC_LENS_WHITE;
+	case CC_PERF:
+	case CC_BOARD:
+		return MID_CC_LENS_GREEN;
+	case CC_CUSTOM_SW1:
+	case CC_CUSTOM_SW2:
+		return CCB.lens[i - CC_CUSTOM_SW1];
+	default:
+		return 0;
+	}
+}
+
+/* The one on the lid where one under it is, for one under it; the one under it, for one on the lid
+ * (2026-12-13: there may be none, the eight places each having a button or not); any other,
+ * or one with nobody over or under it, itself. In the trace the ones under the lid stand for the
+ * ones on it, and one on it with nothing under it for itself (map_console). */
 static int cc_twin(int i)
 {
-	if (CC[i].on != CC_ON_UNDER) {
+	if (i == CC_LID || (CC[i].on != CC_ON_UNDER && CC[i].on != CC_ON_LID)) {
 		return i;
 	}
+	int other = CC[i].on == CC_ON_UNDER ? CC_ON_LID : CC_ON_UNDER;
 	for (int k = 0; k < CC_COUNT; k++) {
-		if (CC[k].on == CC_ON_LID && cc_btn_mid(k) && CC[k].u == CC[i].u && CC[k].s == CC[i].s) {
+		if (k != CC_LID && CC[k].on == other && cc_btn_mid(k) && CC[k].u == CC[i].u
+			&& CC[k].s == CC[i].s) {
 			return k;
 		}
 	}
@@ -1879,7 +3290,7 @@ static void cc_lid_corners(double open, double n, double slide, double aspect, v
 /* The four corners of a control's face, for cairo to print into. The four on the lid are
  * printed as high over the panel as the lid lifts them: laid at the panel's own height, their
  * words and icons were half a unit under the caps, and the view's perspective slid them off
- * the caps, towards the middle of the view (2026-11-11, the owner: 描画ズレ). */
+ * the caps, towards the middle of the view (2026-11-11). */
 static void cc_quad(int i, double slide, double aspect, vec3 out[4])
 {
 	struct cc_face panel, tower;
@@ -1889,9 +3300,11 @@ static void cc_quad(int i, double slide, double aspect, vec3 out[4])
 	if (CC[i].on == CC_ON_LID && i != CC_LID) {
 		n += CC_LID_N1 - RM_CC_SKIN;
 	}
+	/* (as big as it is made: cc_build) */
+	double fu = CC[i].fu * CC_ZF(i), fs = CC[i].fs * CC_ZF(i);
 	for (int k = 0; k < 4; k++) {
-		double du = (k & 1) ? CC[i].fu : -CC[i].fu;
-		double ds = (k & 2) ? -CC[i].fs : CC[i].fs;
+		double du = (k & 1) ? fu : -fu;
+		double ds = (k & 2) ? -fs : fs;
 		out[k] = cc_world(f, CC[i].u + du, n, CC[i].s + ds, slide, aspect);
 	}
 }
@@ -1934,8 +3347,10 @@ static double cc_face_px(void)
 
 static void cc_face_size(int i, double *fw, double *fh)
 {
-	*fw = ceil(2.0 * CC[i].fu * cc_face_px());
-	*fh = ceil(2.0 * CC[i].fs * cc_face_px());
+	/* (as big as it is made, at as many pixels to the room's unit: what is printed on it is
+	 * printed in its own measure, fw / (2 fu) pixels to the unit of that) */
+	*fw = ceil(2.0 * CC[i].fu * CC_ZF(i) * cc_face_px());
+	*fh = ceil(2.0 * CC[i].fs * CC_ZF(i) * cc_face_px());
 }
 
 /* A button, about q (in its face's coordinates, from its middle): a brass ring standing off the
@@ -1954,12 +3369,22 @@ static hit3 cc_button(vec3 q, double ring, double cap, double dome, double base,
 	return hmin3(h, (hit3){ d, mat });
 }
 
-static hit3 map_console(vec3 p)
+/* (2026-12-13) A point about a control's middle, in the control's own measure as it is made
+ * another size (cc_build): about its foot, base off the face (what it stands on stays where it is);
+ * and its distances found there that many times as far. As made, the point itself. */
+static vec3 cc_zq(vec3 q, double base, double z)
+{
+	return z == 1.0 ? q : v3(q.x / z, (q.y - base) / z + base, q.z / z);
+}
+
+/* The set as v0.1 had it (cc_build_classic): its shape as v0.1 traced it, the step out of the bookcase's
+ * way as it is looked at (g_front_cc) with it. */
+static hit3 map_console_v01(vec3 p)
 {
 	hit3 h = { 1e9, 0 };
 	/* Everything below is in the machine's own coordinates -- where it sits
 	 * when it is all the way out. This one line is the whole slide. */
-	p = vsub(p, v3(0.0, 0.0, cc_dz(g_cc_out, g_rm_aspect)));
+	p = vsub(p, v3(0.0, 0.0, cc_dz(g_cc_out, g_rm_aspect) + g_front_cc));
 	const double cx = (RM_CC_X0 + RM_CC_X1) * 0.5;
 	const double chx = (RM_CC_X1 - RM_CC_X0) * 0.5;
 	const double inner = chx - RM_CC_CHEEK;
@@ -1968,6 +3393,262 @@ static hit3 map_console(vec3 p)
 		v3(chx + 0.35, RM_CC_TY1 * 0.5 + 0.55, (RM_CC_PZ0 - RM_CC_ZB) * 0.5 + 0.35));
 	if (gross > DRAWER_NEAR) {
 		return (hit3){ gross, 0 };
+	}
+
+	struct cc_face panel, tower;
+	cc_faces(&panel, &tower);
+	vec3 pf = cc_to_face(&panel, p);
+	vec3 tf = cc_to_face(&tower, p);
+
+	/* The plinth, set back at the sides and at the front so the case
+	 * throws a shadow line under itself, and run out at the front as the
+	 * nameplate ledge as far across as the plate goes. */
+	double plz0 = RM_CC_PLINTH_Z0, plz1 = RM_CC_ZB + 0.30;
+	h = hmin3(h, (hit3){ sd_round_box(vsub(p,
+		v3(cx, RM_CC_PLINTH * 0.5, (plz0 + plz1) * 0.5)),
+		v3(chx - 0.10, RM_CC_PLINTH * 0.5, (plz0 - plz1) * 0.5), 0.06),
+		MID_CC_STEEL });
+	{
+		double lx0 = RM_CC_PLATE_X0 + 0.10, lx1 = RM_CC_LEDGE_X1;
+		double lz0 = RM_CC_PZ0 + RM_CC_LEDGE, lz1 = RM_CC_PLINTH_Z0 - 0.20;
+		h = hmin3(h, (hit3){ sd_round_box(vsub(p,
+			v3((lx0 + lx1) * 0.5, RM_CC_PLINTH * 0.5, (lz0 + lz1) * 0.5)),
+			v3((lx1 - lx0) * 0.5, RM_CC_PLINTH * 0.5, (lz0 - lz1) * 0.5), 0.06),
+			MID_CC_STEEL });
+	}
+
+	/* the carcass: a box under both faces, so the thing has a body */
+	h = hmin3(h, (hit3){ sd_round_box(vsub(p,
+		v3(cx, (RM_CC_PLINTH + RM_CC_TY1 * 0.72) * 0.5, (RM_CC_PZ1 + RM_CC_ZB) * 0.5)),
+		v3(inner, (RM_CC_TY1 * 0.72 - RM_CC_PLINTH) * 0.5, (RM_CC_PZ1 - RM_CC_ZB) * 0.5),
+		0.10), MID_CC_STEEL });
+
+	/* the two faces */
+	h = hmin3(h, (hit3){ sd_round_box(pf, v3(inner, 0.17, panel.half), 0.06),
+		MID_CC_PANEL });
+	h = hmin3(h, (hit3){ sd_round_box(tf, v3(inner, 0.17, tower.half), 0.06),
+		MID_CC_PANEL });
+
+	/* walnut cheeks at each end, carried up the whole height */
+	for (int sgn = 0; sgn < 2; sgn++) {
+		double sx = sgn ? RM_CC_X1 - RM_CC_CHEEK * 0.5 : RM_CC_X0 + RM_CC_CHEEK * 0.5;
+		vec3 q = vsub(p, v3(sx, 0, 0));
+		/* the cheek follows the profile: tall at the back, low at the front */
+		double prof = fmax(sd_round_box(vsub(q, v3(0,
+			(RM_CC_PLINTH + RM_CC_TY1) * 0.5, (RM_CC_PZ1 + RM_CC_ZB) * 0.5)),
+			v3(RM_CC_CHEEK * 0.5, (RM_CC_TY1 - RM_CC_PLINTH) * 0.5,
+				(RM_CC_PZ1 - RM_CC_ZB) * 0.5), 0.10),
+			-1e9);
+		double front = sd_round_box(vsub(q, v3(0,
+			(RM_CC_PLINTH + RM_CC_PY1) * 0.5, (RM_CC_PZ0 + RM_CC_PZ1) * 0.5)),
+			v3(RM_CC_CHEEK * 0.5, (RM_CC_PY1 - RM_CC_PLINTH) * 0.5,
+				(RM_CC_PZ1 - RM_CC_PZ0) * 0.5 * -1.0 + 0.0), 0.10);
+		h = hmin3(h, (hit3){ fmin(prof, front), MID_CC_CHEEK });
+	}
+
+	/* ---- the instruments on the tower ---- */
+
+	/* the tube, in a turned brass bezel. In face coordinates y is the face
+	 * normal, which is already the axis sd_torus and sd_cyl_y turn about. */
+	{
+		vec3 q = vsub(tf, v3(CC[CC_CRT].u, 0, CC[CC_CRT].s));
+		h = hmin3(h, (hit3){ sd_torus(v3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+			1.18, 0.17), MID_CC_BRASS });
+		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+			1.14, 0.09), MID_CC_GLASS });
+	}
+	/* two meters under glass in brass frames */
+	for (int m = 0; m < 2; m++) {
+		int idx = m ? CC_NET : CC_BATT;
+		vec3 q = vsub(tf, v3(CC[idx].u, 0, CC[idx].s));
+		h = hmin3(h, (hit3){ sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
+			v3(CC[idx].hu * 0.92, 0.10, CC[idx].hs * 0.88), 0.05), MID_CC_BRASS });
+		h = hmin3(h, (hit3){ sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
+			v3(CC[idx].hu * 0.78, 0.07, CC[idx].hs * 0.74), 0.03), MID_CC_GLASS });
+	}
+
+	/* ---- what you reach for on the panel ---- */
+
+	/* two switches, each on its brass plate with its pilot lamp above */
+	for (int sw = 0; sw < 2; sw++) {
+		vec3 q = vsub(pf, v3(CC[sw].u, 0, CC[sw].s));
+		/* a sub-panel, not a brass plate: a hand-sized sheet of brass up
+		 * against the desk lamp turned into a mirror and blew out */
+		h = hmin3(h, (hit3){ sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
+			v3(CC[sw].hu * 0.82, 0.03, CC[sw].hs * 0.82), 0.03), MID_CC_PANEL });
+		/* The handle itself is not baked: it has to fall when you throw
+		 * it, and a baked one cannot. The hinge boss is here; the lever is
+		 * drawn over it. */
+		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
+			0.14, 0.06), MID_CC_STEEL });
+		vec3 lamp = v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z - CC[sw].hs * 0.86);
+		h = hmin3(h, (hit3){ sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS });
+		h = hmin3(h, (hit3){ sd_sphere(v3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
+			sw ? MID_CC_LENS_BLUE : MID_CC_LENS_AMBER });
+	}
+
+	/* the knob: fluted bakelite on a brass skirt, with a pointer */
+	{
+		vec3 q = vsub(pf, v3(CC[CC_VOL].u, 0, CC[CC_VOL].s));
+		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
+			0.88, 0.035), MID_CC_BRASS });
+		/* A fine knurl, not a deep one: a radial ripple this size breaks
+		 * the distance bound the marcher relies on, and the knob came back
+		 * looking chewed round the rim.
+		 *
+		 * And the bakelite stops well inside the brass, because the brass
+		 * is a scale and a scale needs somewhere to be. */
+		double ang = atan2(q.z, q.x);
+		double flute = 0.500 + 0.010 * pow(fmax(0.0, cos(ang * 18.0)), 2.0);
+		/* A radius that varies with the angle is not a distance field: the
+		 * true distance to a rippled rim is shorter than a plain cylinder
+		 * reports, by about sqrt(1 + (A k / R)^2), so the marcher steps
+		 * past it and the rim comes back chewed. Hand it a lower bound and
+		 * it stops doing that. Shrinking the knob made this worse, because
+		 * the same ripple on a smaller radius is a steeper one. */
+		h = hmin3(h, (hit3){ 0.85 * sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.29), q.z),
+			flute, 0.25), MID_CC_BAKELITE });
+		/* the pointer is drawn on, because it turns */
+	}
+
+	/* the two faders, the lamp's and the screen's: a milled handle in a
+	 * long slot */
+	for (int fd = 0; fd < 2; fd++) {
+		int idx = fd ? CC_SCREEN : CC_BRIGHT;
+		vec3 q = vsub(pf, v3(CC[idx].u, 0, CC[idx].s));
+		double plate = sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.04), q.z),
+			v3(CC[idx].hu * 0.95, 0.04, 0.30), 0.04);
+		plate = fmax(plate, -sd_box(v3(q.x, q.y - (RM_CC_SKIN + 0.14), q.z),
+			v3(CC[idx].hu * 0.82, 0.14, 0.11)));
+		h = hmin3(h, (hit3){ plate, MID_CC_BRASS });
+		/* the handle slides, so it is drawn rather than baked */
+	}
+
+	/* ---- the guarded set along the bottom of the panel ----
+	 *
+	 * The row of pilot lenses that used to run along here has gone to the
+	 * nameplate, where five of the same kind now read the line. This is
+	 * what a machine that can end the session ought to look like: a plate
+	 * of its own, three buttons under glass, and a lock.
+	 *
+	 * Not the glass, and not the key. Both move, and a baked one cannot. */
+	{
+		/* the sub-plate the whole section is mounted on */
+		double ps = (CC_PW_G_S0 + CC_PW_G_S1) * 0.5;
+		h = hmin3(h, (hit3){ sd_round_box(
+			v3(pf.x - 0.50, pf.y - (RM_CC_SKIN + 0.035), pf.z - ps),
+			v3(2.90, 0.035, (CC_PW_G_S0 - CC_PW_G_S1) * 0.5 + 0.09), 0.05),
+			MID_CC_PANEL });
+
+		double bs = CC[CC_PW_OFF].s;
+		for (int i = 0; i < 3; i++) {
+			vec3 q = vsub(pf, v3(CC[CC_PW_OFF + i].u, 0, bs));
+			/* The ring it is set into. Wide, because the word for what it
+			 * does is engraved around the bottom of it -- there is no room
+			 * under a button for a legend down here, and a bezel is where
+			 * gear of this kind puts one anyway. */
+			h = hmin3(h, (hit3){ sd_cyl_y(
+				v3(q.x, q.y - (RM_CC_SKIN + 0.045), q.z),
+				CC_PW_RING, 0.045), MID_CC_BRASS });
+			h = hmin3(h, (hit3){ sd_cyl_y(
+				v3(q.x, q.y - (RM_CC_SKIN + 0.075), q.z),
+				CC_PW_R + 0.045, 0.075), MID_CC_BRASS });
+			/* and the cap: a shallow dome, which is a big sphere with all
+			 * but its crown cut away rather than a small one sitting on
+			 * the panel like an egg */
+			double cap = fmax(
+				sd_sphere(v3(q.x, q.y - (RM_CC_SKIN - 0.30), q.z), 0.50),
+				sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
+					CC_PW_R, 0.16));
+			h = hmin3(h, (hit3){ cap,
+				i == 0 ? MID_CC_LENS_RED
+				: i == 1 ? MID_CC_LENS_AMBER : MID_CC_LENS_GREEN });
+		}
+
+		/* LOCK, the same button out on its own: no glass over it, since
+		 * locking the screen loses nobody anything */
+		{
+			vec3 q = vsub(pf, v3(CC[CC_LOCK].u, 0, CC[CC_LOCK].s));
+			h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.045), q.z),
+				CC_PW_RING, 0.045), MID_CC_BRASS });
+			h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.075), q.z),
+				CC_PW_R + 0.045, 0.075), MID_CC_BRASS });
+			double cap = fmax(
+				sd_sphere(v3(q.x, q.y - (RM_CC_SKIN - 0.30), q.z), 0.50),
+				sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z), CC_PW_R, 0.16));
+			h = hmin3(h, (hit3){ cap, MID_CC_LENS_BLUE });
+		}
+
+		/* the lock: a brass barrel with a slot across it */
+		{
+			vec3 q = vsub(pf, v3(CC_PW_LOCK_U, 0, bs));
+			double barrel = sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.055), q.z),
+				0.235, 0.055);
+			barrel = fmax(barrel, -sd_box(
+				v3(q.x, q.y - (RM_CC_SKIN + 0.105), q.z),
+				v3(0.032, 0.055, 0.145)));
+			h = hmin3(h, (hit3){ barrel, MID_CC_BRASS });
+		}
+
+		/* the two lugs the glass is hung on */
+		for (int sgn = 0; sgn < 2; sgn++) {
+			double u = sgn ? CC_PW_G_U : -CC_PW_G_U;
+			h = hmin3(h, (hit3){ sd_round_box(
+				v3(pf.x - u, pf.y - (RM_CC_SKIN + CC_PW_G_N * 0.5),
+					pf.z - CC_PW_G_S0),
+				v3(0.070, CC_PW_G_N * 0.5, 0.070), 0.040), MID_CC_BRASS });
+		}
+	}
+
+	/* a row of small pilot lenses along the front edge of the panel. Pushed
+	 * right down to the lip, because the guarded set went in above them and
+	 * these are what the desk sees of the machine. */
+	for (int i = 0; i < 6; i++) {
+		double u = -inner + 0.70 + i * (2.0 * (inner - 0.70) / 5.0);
+		vec3 q = vsub(pf, v3(u, 0, -panel.half + 0.136));
+		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
+			0.13, 0.035), MID_CC_BRASS });
+		h = hmin3(h, (hit3){ sd_sphere(v3(q.x, q.y - (RM_CC_SKIN + 0.095), q.z),
+			0.095), (i & 1) ? MID_CC_LENS_GREEN : MID_CC_LENS_AMBER });
+	}
+
+	/* Nothing of it exists behind the desk's own far edge. Without this the
+	 * stowed machine hangs over the void behind the desk and runs through
+	 * the wall -- both invisible from straight above, but the moment the
+	 * camera starts to tilt they are not. Cut there instead, and what the
+	 * machine does is come out of the back edge of the desk. */
+	double edge = (RM_ZF + 0.02) - (p.z + cc_dz(g_cc_out, g_rm_aspect) + g_front_cc);
+	h.d = fmax(h.d, edge);
+	return h;
+}
+
+static hit3 map_console(vec3 p)
+{
+	if (CC_CLASSIC) {
+		return map_console_v01(p);
+	}
+	hit3 h = { 1e9, 0 };
+	/* Everything below is in the machine's own coordinates -- where it sits
+	 * when it is all the way out. This one line is the whole slide (and the step it takes out of
+	 * the bookcase's way as that is looked at: front_set). */
+	p = vsub(p, v3(0.0, 0.0, cc_dz(g_cc_out, g_rm_aspect) + g_front_cc));
+	/* (where the desk's far edge cuts it, in the room's measure) */
+	double edge = (RM_ZF + 0.02) - (p.z + cc_dz(g_cc_out, g_rm_aspect) + g_front_cc);
+	/* and in the set's own measure, made another size: about the middle of its back on the desk,
+	 * the distances found there that many times as long (cc_build) */
+	const double sz = CC_K;
+	if (sz != 1.0) {
+		vec3 a = v3((RM_CC_X0 + RM_CC_X1) * 0.5, 0.0, RM_CC_ZB);
+		p = vadd(a, vmul(vsub(p, a), 1.0 / sz));
+	}
+	const double cx = (RM_CC_X0 + RM_CC_X1) * 0.5;
+	const double chx = (RM_CC_X1 - RM_CC_X0) * 0.5;
+	const double inner = chx - RM_CC_CHEEK;
+
+	double gross = sd_box(vsub(p, v3(cx, RM_CC_TY1 * 0.5, (RM_CC_PZ0 + RM_CC_ZB) * 0.5)),
+		v3(chx + 0.35, RM_CC_TY1 * 0.5 + 0.55, (RM_CC_PZ0 - RM_CC_ZB) * 0.5 + 0.35));
+	if (gross > DRAWER_NEAR) {
+		return (hit3){ gross * sz, 0 };
 	}
 
 	struct cc_face panel, tower;
@@ -2024,39 +3705,50 @@ static hit3 map_console(vec3 p)
 	/* ---- the instruments on the tower ---- */
 
 	/* the tube, in a turned brass bezel. In face coordinates y is the face
-	 * normal, which is already the axis sd_torus and sd_cyl_y turn about. */
+	 * normal, which is already the axis sd_torus and sd_cyl_y turn about. (Each of the tower's
+	 * parts on the face it is on: the tower's as made, or the panel's -- 2026-12-13.) */
 	{
-		vec3 q = vsub(tf, v3(CC[CC_CRT].u, 0, CC[CC_CRT].s));
-		h = hmin3(h, (hit3){ sd_torus(v3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+		double z = CC_ZF(CC_CRT);
+		vec3 q = cc_zq(vsub(CC[CC_CRT].tower ? tf : pf, v3(CC[CC_CRT].u, 0, CC[CC_CRT].s)),
+			RM_CC_SKIN, z);
+		h = hmin3(h, (hit3){ z * sd_torus(v3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
 			1.18, 0.17), MID_CC_BRASS });
-		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+		h = hmin3(h, (hit3){ z * sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
 			1.14, 0.09), MID_CC_GLASS });
 	}
 	/* two meters under glass in brass frames */
 	for (int m = 0; m < 2; m++) {
 		int idx = m ? CC_NET : CC_BATT;
-		vec3 q = vsub(tf, v3(CC[idx].u, 0, CC[idx].s));
-		h = hmin3(h, (hit3){ sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
+		double z = CC_ZF(idx);
+		vec3 q = cc_zq(vsub(CC[idx].tower ? tf : pf, v3(CC[idx].u, 0, CC[idx].s)), RM_CC_SKIN, z);
+		h = hmin3(h, (hit3){ z * sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
 			v3(CC[idx].hu * 0.92, 0.10, CC[idx].hs * 0.88), 0.05), MID_CC_BRASS });
-		h = hmin3(h, (hit3){ sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
+		h = hmin3(h, (hit3){ z * sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
 			v3(CC[idx].hu * 0.78, 0.07, CC[idx].hs * 0.74), 0.03), MID_CC_GLASS });
 	}
 
 	/* the brass that parts the panel in four: a strip up each face between its left half and
 	 * its right, and a rod along the fold between the panel and the tower. The panel's strip
 	 * stops short of the row along the lip, behind the cut the desk's far edge makes. */
-	h = hmin3(h, (hit3){ sd_round_box(v3(tf.x - CC_PART_U, tf.y - (RM_CC_SKIN + 0.015), tf.z),
-		v3(0.035, 0.015, tower.half - 0.10), 0.015), MID_CC_BRASS });
-	h = hmin3(h, (hit3){ sd_round_box(v3(pf.x - CC_PART_U, pf.y - (RM_CC_SKIN + 0.015),
-		pf.z - (panel.half - 0.06 - 0.45) * 0.5),
-		v3(0.035, 0.015, (panel.half - 0.06 + 0.45) * 0.5), 0.015), MID_CC_BRASS });
+	if (CC_TSTRIP) {
+		/* (none where something has been put across its line: console-parts.h) */
+		h = hmin3(h, (hit3){ sd_round_box(v3(tf.x - CC_PART_U, tf.y - (RM_CC_SKIN + 0.015),
+			tf.z), v3(0.035, 0.015, tower.half - 0.10), 0.015), MID_CC_BRASS });
+	}
+	if (CC_PSTRIP) {
+		h = hmin3(h, (hit3){ sd_round_box(v3(pf.x - CC_PART_U, pf.y - (RM_CC_SKIN + 0.015),
+			pf.z - (panel.half - 0.06 - 0.45) * 0.5),
+			v3(0.035, 0.015, (panel.half - 0.06 + 0.45) * 0.5), 0.015), MID_CC_BRASS });
+	}
 	h = hmin3(h, (hit3){ sd_round_box(v3(pf.x, pf.y - (RM_CC_SKIN + 0.03),
 		pf.z - (panel.half - 0.04)), v3(inner - 0.06, 0.03, 0.03), 0.03), MID_CC_BRASS });
 
 	/* the knob, up on the tower: fluted bakelite on a brass skirt, with a pointer */
 	{
-		vec3 q = vsub(tf, v3(CC[CC_VOL].u, 0, CC[CC_VOL].s));
-		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
+		double z = CC_ZF(CC_VOL);
+		vec3 q = cc_zq(vsub(CC[CC_VOL].tower ? tf : pf, v3(CC[CC_VOL].u, 0, CC[CC_VOL].s)),
+			RM_CC_SKIN, z);
+		h = hmin3(h, (hit3){ z * sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
 			0.88, 0.035), MID_CC_BRASS });
 		/* A fine knurl, not a deep one: a radial ripple this size breaks
 		 * the distance bound the marcher relies on, and the knob came back
@@ -2073,9 +3765,9 @@ static hit3 map_console(vec3 p)
 		 * it stops doing that. Shrinking the knob made this worse, because
 		 * the same ripple on a smaller radius is a steeper one. */
 		/* (and low: standing 0.47 off its skirt, the view's slant moved its top half a
-		 * knob off its foot -- 2026-11-11, the owner: 回す物の高さを下げましょう) */
-		h = hmin3(h, (hit3){ 0.85 * sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.19), q.z),
-			flute, 0.12), MID_CC_BAKELITE });
+		 * knob off its foot -- 2026-11-11) */
+		h = hmin3(h, (hit3){ z * (0.85 * sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.19), q.z),
+			flute, 0.12)), MID_CC_BAKELITE });
 		/* the pointer is drawn on, because it turns */
 	}
 
@@ -2083,33 +3775,46 @@ static hit3 map_console(vec3 p)
 	 * in a long slot */
 	for (int fd = 0; fd < 2; fd++) {
 		int idx = fd ? CC_SCREEN : CC_BRIGHT;
-		vec3 q = vsub(tf, v3(CC[idx].u, 0, CC[idx].s));
+		double z = CC_ZF(idx);
+		vec3 q = cc_zq(vsub(CC[idx].tower ? tf : pf, v3(CC[idx].u, 0, CC[idx].s)), RM_CC_SKIN, z);
 		double plate = sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.04), q.z),
 			v3(CC[idx].hu * 0.95, 0.04, 0.30), 0.04);
-		plate = fmax(plate, -sd_box(v3(q.x, q.y - (RM_CC_SKIN + 0.14), q.z),
-			v3(CC[idx].hu * 0.82, 0.14, 0.11)));
-		h = hmin3(h, (hit3){ plate, MID_CC_BRASS });
+		/* (made another size, the slot cut a hair below the plate: its floor, the plate's
+		 * underside and the tower's face all at the one height, the GPU's rounding left
+		 * specks of brass on the floor) */
+		double sb = CC_ZSIZED ? 0.01 : 0.0;   /* (as room.glsl has it: #if CC_ZSIZED) */
+		plate = fmax(plate, -sd_box(v3(q.x, q.y - (RM_CC_SKIN + 0.14 - sb), q.z),
+			v3(CC[idx].hu * 0.82, 0.14 + sb, 0.11)));
+		h = hmin3(h, (hit3){ z * plate, MID_CC_BRASS });
 		/* the handle slides, so it is drawn rather than baked */
 	}
 
 	/* ---- what you reach for on the panel ---- */
 
-	/* two switches, each on its brass plate with its pilot lamp above */
-	for (int sw = 0; sw < 2; sw++) {
-		vec3 q = vsub(pf, v3(CC[sw].u, 0, CC[sw].s));
+	/* two switches, each on its brass plate with its pilot lamp above: in the two places, what
+	 * the set is put together with there (cc_build), or nothing */
+	for (int sl = 0; sl < 2; sl++) {
+		int sw = sl ? CC_SLOT1 : CC_SLOT0;
+		if (sw < 0) {
+			continue;
+		}
+		double z = CC_ZF(sw);
+		vec3 q = cc_zq(vsub(pf, v3(CC[sw].u, 0, CC[sw].s)), RM_CC_SKIN, z);
 		/* a sub-panel, not a brass plate: a hand-sized sheet of brass up
 		 * against the desk lamp turned into a mirror and blew out */
-		h = hmin3(h, (hit3){ sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
+		h = hmin3(h, (hit3){ z * sd_round_box(v3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
 			v3(CC[sw].hu * 0.82, 0.03, CC[sw].hs * 0.82), 0.03), MID_CC_PANEL });
 		/* The handle itself is not baked: it has to fall when you throw
 		 * it, and a baked one cannot. The hinge boss is here; the lever is
-		 * drawn over it. */
-		h = hmin3(h, (hit3){ sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
-			0.14, 0.06), MID_CC_STEEL });
+		 * drawn over it. (The switchboard's plate has jacks, and no lever.) */
+		if (sw != CC_BOARD) {
+			h = hmin3(h, (hit3){ z * sd_cyl_y(v3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
+				0.14, 0.06), MID_CC_STEEL });
+		}
 		vec3 lamp = v3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z - CC[sw].hs * 0.86);
-		h = hmin3(h, (hit3){ sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS });
-		h = hmin3(h, (hit3){ sd_sphere(v3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
-			sw ? MID_CC_LENS_BLUE : MID_CC_LENS_AMBER });
+		h = hmin3(h, (hit3){ z * sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS });
+		h = hmin3(h, (hit3){ z * sd_sphere(v3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
+			cc_switch_lens(sw) });
 	}
 
 	/* The buttons -- LOCK and SLEEP at the lip, the four under the lid, the four on it where it
@@ -2121,12 +3826,35 @@ static hit3 map_console(vec3 p)
 	{
 		int best = -1;
 		double d1 = 1e9, d2 = 1e9, r2 = CC_PW_RING;
-		for (int i = 0; i < CC_COUNT; i++) {
+		bool shut = fabs(g_cc_lid - 1.0) < 0.5;
+		const bool zsized = CC_ZSIZED;
+		for (int i = 0; zsized && i < CC_COUNT; i++) {
+			/* (2026-12-13) made other sizes, the one nearest by its middle is not
+			 * always the one a point is over: the nearest by how near its ring is -- the ring of
+			 * the one traced there, its twin on the shut lid -- and for the rest no nearer than
+			 * the next one's ring */
+			if (!cc_btn_mid(i) || (CC[i].on == CC_ON_LID && (cc_twin(i) != i || !shut))) {
+				continue;
+			}
+			int t = CC[i].on == CC_ON_UNDER && shut ? cc_twin(i) : i;
+			double e = hypot(pf.x - CC[i].u, pf.z - CC[i].s)
+				- (CC[t].on == CC_ON_FACE ? CC_PW_RING : CC_LB_RING) * CC_ZF(t);
+			if (e < d1) {
+				d2 = d1;
+				d1 = e;
+				best = i;
+			} else if (e < d2) {
+				d2 = e;
+			}
+			r2 = 0.0;
+		}
+		for (int i = 0; !zsized && i < CC_COUNT; i++) {
 			/* The four on the lid are where the four under it are: those four stand for both,
 			 * and the nearest of them is its twin on the lid while the lid is traced. Asking
 			 * which of the eight the lid leaves to be seen, button by button, made the
-			 * shader one SVGA3D runs a dummy for. */
-			if (!cc_btn_mid(i) || CC[i].on == CC_ON_LID) {
+			 * shader one SVGA3D runs a dummy for. (One on the lid with nothing under it stands
+			 * for itself, while the lid is shut: cc_twin.) */
+			if (!cc_btn_mid(i) || (CC[i].on == CC_ON_LID && (cc_twin(i) != i || !shut))) {
 				continue;
 			}
 			double d = hypot(pf.x - CC[i].u, pf.z - CC[i].s);
@@ -2144,14 +3872,24 @@ static hit3 map_console(vec3 p)
 		if (best >= 0) {
 			/* (shut: the four on it; lifted, the lid is up off them, and the four under it
 			 * are what is there) */
-			int b = CC[best].on == CC_ON_UNDER && fabs(g_cc_lid - 1.0) < 0.5 ? cc_twin(best)
-				: best;
+			int b = CC[best].on == CC_ON_UNDER && shut ? cc_twin(best) : best;
 			bool big = CC[b].on == CC_ON_FACE;
-			h = hmin3(h, cc_button(vsub(pf, v3(CC[b].u, 0, CC[b].s)),
+			double z = CC_ZF(b), base = CC[b].on == CC_ON_LID ? CC_LID_N1 : RM_CC_SKIN;
+			hit3 bh = cc_button(cc_zq(vsub(pf, v3(CC[b].u, 0, CC[b].s)), base, z),
 				big ? CC_PW_RING : CC_LB_RING, big ? CC_PW_R : CC_LB_R,
-				big ? CC_PW_DOME : CC_LB_DOME,
-				CC[b].on == CC_ON_LID ? CC_LID_N1 : RM_CC_SKIN, cc_btn_mid(b)));
-			h = hmin3(h, (hit3){ d2 - r2, 0 });
+				big ? CC_PW_DOME : CC_LB_DOME, base, cc_btn_mid(b));
+			bh.d *= z;
+			h = hmin3(h, bh);
+			/* The rest are no nearer than the next one's ring -- and no nearer than
+			 * the slab they all stand in, a button's height (cc_button: 0.11 under
+			 * its base to 0.21 over it) off the face or off the shut lid. Without
+			 * the slab the bound was a post standing straight out of the face for
+			 * ever: the lamp's light crossing it far out in front, over the
+			 * console's top and past its cheeks, took it for something just
+			 * missed, and the wall behind went dark in smears (2026-12-12). */
+			double slab = fmax(pf.y - (CC_LID_N1 + 0.21 * CC_ZBMAX), (RM_CC_SKIN - 0.11 * CC_ZBMAX)
+				- pf.y);
+			h = hmin3(h, (hit3){ fmax(d2 - r2, slab), 0 });
 		}
 	}
 
@@ -2241,9 +3979,9 @@ static hit3 map_console(vec3 p)
 	 * stowed machine hangs over the void behind the desk and runs through
 	 * the wall -- both invisible from straight above, but the moment the
 	 * camera starts to tilt they are not. Cut there instead, and what the
-	 * machine does is come out of the back edge of the desk. */
-	double edge = (RM_ZF + 0.02) - (p.z + cc_dz(g_cc_out, g_rm_aspect));
-	h.d = fmax(h.d, edge);
+	 * machine does is come out of the back edge of the desk. (edge, at the top: in the room's
+	 * measure, whatever the set's size) */
+	h.d = fmax(h.d * sz, edge);
 	return h;
 }
 
@@ -2251,9 +3989,17 @@ static hit3 map_console(vec3 p)
 static int console_owner(vec3 p)
 {
 	struct cc_face panel, tower;
-	p = vsub(p, v3(0.0, 0.0, cc_dz(g_cc_out, g_rm_aspect)));
+	p = vsub(p, v3(0.0, 0.0, cc_dz(g_cc_out, g_rm_aspect) + g_front_cc));
+	if (CC_K != 1.0) {
+		/* (in the set's own measure: map_console) */
+		vec3 a = v3((RM_CC_X0 + RM_CC_X1) * 0.5, 0.0, RM_CC_ZB);
+		p = vadd(a, vmul(vsub(p, a), 1.0 / CC_K));
+	}
 	cc_faces(&panel, &tower);
 	for (int i = 0; i < CC_COUNT; i++) {
+		if (CC[i].on == CC_ON_NONE) {
+			continue;
+		}
 		vec3 q = cc_to_face(CC[i].tower ? &tower : &panel, p);
 		if (CC[i].on == CC_ON_LID && g_cc_lid > 1.5) {
 			/* the lid up on its hinge: the four on it turned away, and a point of the lid the
@@ -2268,7 +4014,7 @@ static int console_owner(vec3 p)
 		}
 		double n0 = cc_owner_n0(i), n1 = cc_owner_n1(i);
 		vec3 d = v3(q.x - CC[i].u, q.y - (n0 + n1) * 0.5, q.z - CC[i].s);
-		if (sd_box(d, v3(CC[i].hu, (n1 - n0) * 0.5, CC[i].hs)) < 0.0) {
+		if (sd_box(d, v3(CC[i].hu * CC_ZF(i), (n1 - n0) * 0.5, CC[i].hs * CC_ZF(i))) < 0.0) {
 			return i + 1;
 		}
 	}
@@ -2286,7 +4032,7 @@ static int console_owner(vec3 p)
  *
  * Cast iron under a coat of enamel, brass where hands and letters go. */
 #define RM_PB_X0 9.60          /* where it stands on the desk as designed */
-#define RM_PB_CX (RM_PB_X0 + RM_HX_GROW)
+#define RM_PB_CX back_x(DESK_BACK_POST, RM_PB_X0)   /* and where it stands */
 #define RM_PB_HX 1.90
 #define RM_PB_HZ 0.80
 #define RM_PB_PLINTH 0.34     /* the foot it stands on */
@@ -2336,6 +4082,30 @@ static int console_owner(vec3 p)
 #define RM_PB_CZ (RM_ZF + RM_PB_TOP_DZ + RM_PB_TOP_GAP \
 	+ (RM_FOV_X_V * 0.5 / g_rm_aspect) * RM_PB_TOP_Y)
 
+/* The post box and the Control Panel where pose has them on the way to the bookcase's view (0 on
+ * the desk, 1 there), for what is traced next: back into the desk's far edge, each as far as its
+ * front is out past the edge and a little more -- the panel's nameplate ledge, stowed; the post
+ * box's door, hood and cap -- or forward a little (g_front_bake). Done in the room being traced:
+ * the edge, the box's place and the panel's stowing all go with the shape of the screen. */
+static void front_set(double pose)
+{
+	g_front_pose = pose;
+	g_front_cc = g_front_pb = 0.0;
+	if (pose <= 0.0) {
+		return;
+	}
+	if (atomic_load(&g_front_bake) == DESK_SHELF_FRONT_FORWARD) {
+		/* the post box a little towards you; the panel stays as it is, stowed -- brought out it
+		 * would raise its tower in front of the board, and stowed it is lower than the board */
+		g_front_pb = FRONT_FORWARD * pose;
+		return;
+	}
+	double cc_front = cc_kz(RM_CC_PZ0 + RM_CC_LEDGE) + cc_dz(0.0, g_rm_aspect);
+	double pb_front = RM_PB_CZ + RM_PB_HZ + 0.40;
+	g_front_cc = -fmax(0.0, cc_front - RM_ZF + 0.10) * pose;
+	g_front_pb = -fmax(0.0, pb_front - RM_ZF + 0.10) * pose;
+}
+
 /* The cap's own frame: its middle, and the tilt it is set at. Everything
  * on the lid -- the slot, its brass mouth, the nameplate -- is placed in
  * here rather than guessed at in room coordinates. */
@@ -2362,6 +4132,10 @@ static double g_pb_open;
 static hit3 map_post(vec3 p)
 {
 	hit3 h = { 1e9, 0 };
+	/* (where it has stepped to, out of the bookcase's way as that is looked at: front_set; the
+	 * desk's far edge, below, stays where it is) */
+	const double fz = g_front_pb;
+	p.z -= fz;
 	double gross = sd_box(vsub(p, v3(RM_PB_CX, (RM_PB_SHOULDER + RM_PB_CAP_T) * 0.5,
 		RM_PB_CZ)), v3(RM_PB_HX + 0.30, (RM_PB_SHOULDER + RM_PB_CAP_T) * 0.5 + 0.35,
 		RM_PB_HZ + 0.55));
@@ -2444,8 +4218,8 @@ static hit3 map_post(vec3 p)
 	/* Standing this far back it overhangs the desk by a finger's width.
 	 * Nothing past the top board's own edge exists, so it does not hang
 	 * over the void behind the desk -- the same cut the control panel
-	 * comes out of. */
-	h.d = fmax(h.d, (RM_ZF + 0.02) - p.z);
+	 * comes out of (and goes back into, out of the bookcase's way). */
+	h.d = fmax(h.d, (RM_ZF + 0.02) - (p.z + fz));
 	return h;
 }
 
@@ -2455,8 +4229,7 @@ static hit3 map_post(vec3 p)
  * the centre stile. One row of eight reads as a set of eight things you can
  * take down; two stacked groups of four read as a filing system. At the
  * left end of the row a ninth, slimmer -- as thick as the book at the
- * other end -- in mustard buckram: the favourites (DESK_SHELF_FAV, owner
- * 2026-11-10). It leans as the first of the eight does, against it. The
+ * other end -- in mustard buckram: the favourites (DESK_SHELF_FAV, 2026-11-10). It leans as the first of the eight does, against it. The
  * table is by place in the row; shelf_row_thing says which thing that is. */
 struct shelf_binder {
 	double x;        /* centre of the spine */
@@ -2469,29 +4242,220 @@ struct shelf_binder {
 
 #define SHELF_ROW (DESK_SHELF_COUNT + 1)
 
-static const struct shelf_binder SHELF_BINDERS[SHELF_ROW] = {
-	{ -13.20, 1.65, 9.40, -0.055, 6.10, MID_BINDER_A },
-	{  -9.60, 1.65, 9.05,  0.000, 5.90, MID_BINDER_B },
-	{  -6.00, 1.65, 9.55,  0.000, 6.20, MID_BINDER_A },
-	{  -2.40, 1.65, 9.20,  0.000, 6.00, MID_BINDER_B },
-	{   2.40, 1.65, 9.45,  0.000, 6.15, MID_BINDER_A },
-	{   6.00, 1.65, 9.10,  0.000, 5.95, MID_BINDER_B },
-	{   9.60, 1.65, 9.50,  0.000, 6.20, MID_BINDER_A },
-	{  13.20, 1.65, 9.25,  0.000, 6.00, MID_BINDER_B },
-	/* its side against the first's, as the book's is against the last's */
-	{ -16.07, 1.10, 9.30, -0.055, 6.05, MID_BINDER_FAV },
+#define SHELF_BINDERS_MADE { \
+	{ -13.20, 1.65, 9.40, -0.055, 6.10, MID_BINDER_A }, \
+	{  -9.60, 1.65, 9.05,  0.000, 5.90, MID_BINDER_B }, \
+	{  -6.00, 1.65, 9.55,  0.000, 6.20, MID_BINDER_A }, \
+	{  -2.40, 1.65, 9.20,  0.000, 6.00, MID_BINDER_B }, \
+	{   2.40, 1.65, 9.45,  0.000, 6.15, MID_BINDER_A }, \
+	{   6.00, 1.65, 9.10,  0.000, 5.95, MID_BINDER_B }, \
+	{   9.60, 1.65, 9.50,  0.000, 6.20, MID_BINDER_A }, \
+	{  13.20, 1.65, 9.25,  0.000, 6.00, MID_BINDER_B }, \
+	/* its side against the first's, as the book's is against the last's */ \
+	{ -16.07, 1.10, 9.30, -0.055, 6.05, MID_BINDER_FAV }, \
+}
+static const struct shelf_binder SHELF_BINDERS[SHELF_ROW] = SHELF_BINDERS_MADE;
+
+/* Where the favourites and the book of every program stand in the row (2026-12-13): their places among the ten (shelf-row.h), a
+ * nibble each, the favourites' first (0x90 as made: at the two ends). Wanted, and latched with the
+ * wood as the binders' order is. */
+#define ENDS_MADE 0x90u
+static _Atomic uint32_t g_ends_want = ENDS_MADE, g_ends_bake = ENDS_MADE;
+
+/* The row as the room being traced lays it: by place, each binder's place (0..7) and the
+ * favourites' (8) as SHELF_BINDERS has them, moved along and leant as where the two slim ones stand
+ * has them (shelf-row.h); where the book's left side is, where the room past the row's right end
+ * starts (the ones fallen over), and the row's outer sides. As made, SHELF_BINDERS itself, to the
+ * bit. Two copies: the one in use and the one made for the next room (shelf_row_latch). */
+struct shelf_row {
+	struct shelf_binder b[SHELF_ROW];
+	double bk_x0;   /* the book's left side */
+	double run_x0;  /* where the ones fallen over start */
+	double lo, hi;  /* the row's outer sides */
+};
+#define RM_BK_X0_MADE 14.97   /* the book's side against the last binder, as made */
+#define SHELF_ROW_MADE { SHELF_BINDERS_MADE, RM_BK_X0_MADE, RM_BK_X0_MADE + 2.0 * 1.05 + 0.15, \
+	-16.07 - 1.10, RM_BK_X0_MADE + 2.0 * 1.05 }
+static struct shelf_row g_row[2] = { SHELF_ROW_MADE, SHELF_ROW_MADE };
+static _Atomic int g_row_cur;
+#define ROW (g_row[atomic_load_explicit(&g_row_cur, memory_order_acquire)])
+
+static void shelf_row_build(uint32_t ends, struct shelf_row *o)
+{
+	static const struct shelf_row made = SHELF_ROW_MADE;
+	*o = made;
+	int fav = (int)(ends & 15u), book = (int)(ends >> 4 & 15u);
+	if (ends == ENDS_MADE || fav >= DESK_ROW_N || book >= DESK_ROW_N || fav == book) {
+		return;
+	}
+	double x[DESK_ROW_N], lean[DESK_ROW_N], end[2];
+	int what[DESK_ROW_N];
+	desk_row_lay(fav, book, x, lean, end);
+	desk_row_what(fav, book, what);
+	for (int p = 0; p < DESK_ROW_N; p++) {
+		if (what[p] == DESK_ROW_BOOK) {
+			o->bk_x0 = x[p] - DESK_ROW_BOOK_HW;
+			continue;
+		}
+		struct shelf_binder *b = &o->b[what[p] == DESK_ROW_FAV ? DESK_SHELF_COUNT : what[p]];
+		b->x = x[p];
+		b->lean = lean[p];
+	}
+	/* (the first leaning out at its head) */
+	o->lo = end[0] - (what[0] != DESK_ROW_BOOK ? fabs(sin(lean[0]))
+		* o->b[what[0] == DESK_ROW_FAV ? DESK_SHELF_COUNT : what[0]].h : 0.0);
+	o->hi = end[1];
+	o->run_x0 = what[DESK_ROW_N - 1] == DESK_ROW_BOOK ? o->bk_x0 + 2.0 * DESK_ROW_BOOK_HW + 0.15
+		: end[1] + 0.15;
+}
+
+/* the row for the room about to be traced, from where the two slim ones are wanted now (with the
+ * wood: wood_bake_begin) */
+static void shelf_row_latch(void)
+{
+	uint32_t ends = atomic_load(&g_ends_want);
+	atomic_store(&g_ends_bake, ends);
+	int next = 1 - atomic_load(&g_row_cur);
+	shelf_row_build(ends, &g_row[next]);
+	atomic_store_explicit(&g_row_cur, next, memory_order_release);
+}
+
+/* The binders in another order, and bound in another colour (2026-12-13): which of the eight stands at each place in the
+ * row, a nibble a place (0x76543210 as made: each where it was made), and what each is bound in
+ * (the eight and the favourites last, a nibble each: COVERS). Wanted (desk_set_books), and
+ * latched for the room being traced with the wood (wood_bake_begin), so that every sheet of
+ * one room is of one order -- its labels, its picking and its colours. */
+#define BOOKS_MADE 0x76543210u
+#define COVERS_MADE 0x210101010ull
+static _Atomic uint32_t g_books_want = BOOKS_MADE, g_books_bake = BOOKS_MADE;
+static _Atomic uint64_t g_covers_want = COVERS_MADE, g_covers_bake = COVERS_MADE;
+
+/* what a binder can be bound in: calf or buckram, a colour, its head faded towards fade */
+struct binder_cover {
+	const char *name;
+	bool cloth;
+	vec3 lo, hi, fade;
+};
+static const struct binder_cover COVERS[DESK_COVERS] = {
+	{ "oxblood", false, { 0.176, 0.048, 0.042 }, { 0.286, 0.098, 0.074 }, { 0.208, 0.132, 0.112 } },
+	{ "green", true, { 0.044, 0.082, 0.056 }, { 0.086, 0.140, 0.092 }, { 0.108, 0.118, 0.098 } },
+	{ "mustard", true, { 0.300, 0.156, 0.022 }, { 0.420, 0.220, 0.036 }, { 0.300, 0.240, 0.160 } },
+	{ "navy", true, { 0.026, 0.036, 0.084 }, { 0.050, 0.068, 0.146 }, { 0.090, 0.098, 0.130 } },
+	{ "black", false, { 0.018, 0.017, 0.016 }, { 0.046, 0.043, 0.041 }, { 0.090, 0.086, 0.082 } },
+	{ "tan", false, { 0.290, 0.162, 0.074 }, { 0.430, 0.262, 0.126 }, { 0.400, 0.300, 0.200 } },
+	{ "grey", true, { 0.118, 0.116, 0.110 }, { 0.196, 0.192, 0.182 }, { 0.200, 0.196, 0.180 } },
+	{ "plum", false, { 0.132, 0.036, 0.084 }, { 0.222, 0.074, 0.142 }, { 0.200, 0.140, 0.170 } },
+	{ "blue", true, { 0.036, 0.084, 0.190 }, { 0.066, 0.142, 0.290 }, { 0.120, 0.150, 0.200 } },
+	{ "red", true, { 0.290, 0.036, 0.028 }, { 0.430, 0.076, 0.048 }, { 0.320, 0.160, 0.130 } },
 };
 
-/* the thing on the shelf at place r in the row, and back */
+const char *desk_cover_name(int cover)
+{
+	return cover >= 0 && cover < DESK_COVERS ? COVERS[cover].name : NULL;
+}
+
+int desk_cover_parse(const char *s)
+{
+	for (int i = 0; s && i < DESK_COVERS; i++) {
+		if (!strcasecmp(s, COVERS[i].name)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/* the thing on the shelf at place r in the row (in the room as it was traced), and back */
 static int shelf_row_thing(int r)
 {
-	return r < DESK_SHELF_COUNT ? r : DESK_SHELF_FAV;
+	return r < DESK_SHELF_COUNT ? (int)((atomic_load_explicit(&g_books_bake, memory_order_relaxed) >> (4 * r)) & 15u)
+		: DESK_SHELF_FAV;
 }
 
 static const struct shelf_binder *shelf_binder_of(int thing)
 {
-	return thing >= 0 && thing < DESK_SHELF_COUNT ? &SHELF_BINDERS[thing]
-		: thing == DESK_SHELF_FAV ? &SHELF_BINDERS[DESK_SHELF_COUNT] : NULL;
+	if (thing == DESK_SHELF_FAV) {
+		return &ROW.b[DESK_SHELF_COUNT];
+	}
+	for (int r = 0; thing >= 0 && thing < DESK_SHELF_COUNT && r < DESK_SHELF_COUNT; r++) {
+		if (shelf_row_thing(r) == thing) {
+			return &ROW.b[r];
+		}
+	}
+	return NULL;
+}
+
+/* what the binder at place r (DESK_SHELF_COUNT: the favourites) is bound in */
+static int place_cover(int r)
+{
+	int thing = r < DESK_SHELF_COUNT ? shelf_row_thing(r) : DESK_SHELF_COUNT;
+	return (int)((atomic_load_explicit(&g_covers_bake, memory_order_relaxed) >> (4 * thing)) & 15u);
+}
+
+/* the place in the row a point on a binder's spine is at, or -1 (one past the row: the book
+ * and the ones that fell over keep what they were made in) */
+static int place_at_x(double x)
+{
+	int best = -1;
+	double bd = 1e9;
+	for (int i = 0; i < SHELF_ROW; i++) {
+		double d = fabs(x - ROW.b[i].x);
+		if (d < bd) {
+			bd = d;
+			best = i;
+		}
+	}
+	return best >= 0 && bd < ROW.b[best].hw + 0.9 ? best : -1;
+}
+
+bool desk_set_books(const int order[DESK_SHELF_COUNT], const int cover[DESK_SHELF_COUNT + 1])
+{
+	uint32_t o = 0;
+	bool seen[DESK_SHELF_COUNT] = { false };
+	bool ok = order != NULL;
+	for (int r = 0; ok && r < DESK_SHELF_COUNT; r++) {
+		ok = order[r] >= 0 && order[r] < DESK_SHELF_COUNT && !seen[order[r]];
+		if (ok) {
+			seen[order[r]] = true;
+			o |= (uint32_t)order[r] << (4 * r);
+		}
+	}
+	if (!ok) {
+		o = BOOKS_MADE;
+	}
+	uint64_t c = 0;
+	for (int i = 0; i <= DESK_SHELF_COUNT; i++) {
+		int v = cover && cover[i] >= 0 && cover[i] < DESK_COVERS ? cover[i]
+			: (int)((COVERS_MADE >> (4 * i)) & 15u);
+		c |= (uint64_t)v << (4 * i);
+	}
+	bool a = atomic_exchange(&g_books_want, o) != o;
+	bool b = atomic_exchange(&g_covers_want, c) != c;
+	return a || b;
+}
+
+bool desk_set_book_ends(int fav_at, int book_at)
+{
+	uint32_t e = fav_at >= 0 && fav_at < DESK_ROW_N && book_at >= 0 && book_at < DESK_ROW_N
+		&& fav_at != book_at ? desk_row_ends(fav_at, book_at) : ENDS_MADE;
+	return atomic_exchange(&g_ends_want, e) != e;
+}
+
+/* the order and covers (and the lower board's order, t) as a number folded into the room's
+ * look: 0 as made */
+static unsigned books_look3(uint32_t o, uint64_t c, uint32_t t, uint32_t e)
+{
+	if (o == BOOKS_MADE && c == COVERS_MADE && t == THINGS_MADE && e == ENDS_MADE) {
+		return 0u;
+	}
+	uint64_t h = 1469598103934665603ull ^ o;
+	h = (h ^ c) * 1099511628211ull;
+	h = (h ^ ((uint64_t)t << 7)) * 1099511628211ull;
+	if (e != ENDS_MADE) {
+		/* (the two slim ones elsewhere in the row) */
+		h = (h ^ ((uint64_t)e << 29)) * 1099511628211ull;
+	}
+	h ^= h >> 29;
+	return (unsigned)(h % 1048573u) + 1u;
 }
 
 #define RM_BN_DEPTH 6.40
@@ -2509,7 +4473,7 @@ static const struct shelf_binder *shelf_binder_of(int thing)
  * tested against before any of it is evaluated. */
 static void binder_bound(int i, vec3 *c, vec3 *e)
 {
-	const struct shelf_binder *b = &SHELF_BINDERS[i];
+	const struct shelf_binder *b = &ROW.b[i];
 	double sway = fabs(sin(b->lean)) * b->h;
 	*c = v3(b->x, RM_BN_FOOT + b->h * 0.5, RM_BN_ZC);
 	*e = v3(b->hw + sway * 0.5 + 0.20, b->h * 0.5 + 0.20, RM_BN_DEPTH * 0.5 + 0.20);
@@ -2517,7 +4481,7 @@ static void binder_bound(int i, vec3 *c, vec3 *e)
 
 static hit3 shelf_binder_map(vec3 p, int i)
 {
-	const struct shelf_binder *b = &SHELF_BINDERS[i];
+	const struct shelf_binder *b = &ROW.b[i];
 	hit3 h = { 1e9, 0 };
 	/* stand it on its foot and let it lean from there */
 	vec3 q = vsub(p, v3(b->x, RM_BN_FOOT, RM_BN_ZC));
@@ -2555,7 +4519,7 @@ static hit3 shelf_binder_map(vec3 p, int i)
 #define RM_BK_HW 1.05          /* half its thickness */
 #define RM_BK_H 9.10           /* how tall it stands */
 #define RM_BK_D (RM_BN_DEPTH * 0.94)
-#define RM_BK_X0 14.97         /* its side against the last binder */
+#define RM_BK_X0 (ROW.bk_x0)   /* its side against the last binder, as made (RM_BK_X0_MADE) */
 #define RM_BK_GAP 0.30         /* and the room left past it, at least */
 #define RM_BK_X (RM_BK_X0 + RM_BK_HW)
 #define RM_BK_ZC (RM_BN_ZF - RM_BK_D * 0.5)
@@ -2623,8 +4587,8 @@ static hit3 shelf_books(vec3 p)
 		double db = sd_box(vsub(p, c), e);
 		h = hmin3(h, db > DRAWER_NEAR ? (hit3){ db, 0 } : shelf_book_map(p));
 	}
-	/* and past it, the ones that fell over, where there is room */
-	double x0 = RM_BK_X0 + 2.0 * RM_BK_HW + 0.15;
+	/* and past it -- past the row's right end -- the ones that fell over, where there is room */
+	double x0 = ROW.run_x0;
 	double run = g_rm_sh_hx - RM_SH_SIDE - x0;
 	if (run > 2.0) {
 		for (int i = 0; i < 3; i++) {
@@ -2771,9 +4735,12 @@ static hit3 map_room(vec3 p)
 		}
 		/* The console and the post box are part of the desk, so they are
 		 * in every view of it -- in the desk's own sheet as pictures laid
-		 * over it (room_cases_paint), shadows and all. */
-		if (g_room_layer != 1) {
+		 * over it (room_cases_paint), shadows and all; or, put where they
+		 * were not rendered, traced with it (back_pictured). */
+		if (g_room_layer != 1 || !back_pictured(DESK_BACK_CONSOLE)) {
 			h = hmin3(h, map_console(p));
+		}
+		if (g_room_layer != 1 || !back_pictured(DESK_BACK_POST)) {
 			h = hmin3(h, map_post(p));
 		}
 	}
@@ -2922,18 +4889,30 @@ static double scene_shadow(vec3 ro, vec3 rd, int kind, double ang)
 		tmax = 40.0;
 	}
 	double k = 1.0 / fmax(ang, 0.01);
-	double t = fmax(tmin, big ? 0.05 : 0.015), res = 1.0, ph = 1e9;
+	double t = fmax(tmin, big ? 0.05 : 0.015), res = 1.0, ph = 1e9, step = 0.0;
 	int steps = big ? 40 : 28;
 	for (int i = 0; i < steps && t < tmax; i++) {
 		double d = scene_map(vadd(ro, vmul(rd, t)), kind).d;
 		if (d < (big ? 0.004 : 0.0008)) {
 			return 0.0;
 		}
-		double y = d * d / (2.0 * ph);
-		double dd = sqrt(fmax(d * d - y * y, 0.0));
-		res = fmin(res, k * dd / fmax(0.0001, t - y));
+		if (d - ph > step + 1e-4) {
+			/* Farther from everything than the step could have carried it: a
+			 * bound has taken over from what it stands round (map_console's
+			 * `gross`, a gadget's box) and the two are not one distance. The
+			 * closest pass between them (y) came out longer than d itself and
+			 * made the light nothing -- black licks over the console's face in
+			 * any corner but the one it was made in, and down the wall behind
+			 * the post box (2026-12-12). The distance alone, then. */
+			res = fmin(res, k * d / t);
+		} else {
+			double y = d * d / (2.0 * ph);
+			double dd = sqrt(fmax(d * d - y * y, 0.0));
+			res = fmin(res, k * dd / fmax(0.0001, t - y));
+		}
 		ph = d;
-		t += clampf(d, big ? 0.05 : 0.010, big ? 1.40 : 0.22);
+		step = clampf(d, big ? 0.05 : 0.010, big ? 1.40 : 0.22);
+		t += step;
 	}
 	res = clampf(res, 0.0, 1.0);
 	return res * res * (3.0 - 2.0 * res);
@@ -3185,7 +5164,140 @@ static const struct wood DESK_WOODS[DESK_WOOD_COUNT] = {
 	[DESK_WOOD_EBONY] = { { 0.120, 0.074, 0.042 }, { 0.011, 0.008, 0.006 },
 		{ 0.85, 0.30, 0.85, 0.30 }, { 0.016, 0.012, 0.009 }, 46.0, 7.0, { 0.090, 0.062, 0.040 }, 0.25,
 		2.6, 1.15, { 0.110, 0.080, 0.056 }, 0.30 },
+	/* (not timbers: what room.glsl's walnut_at is given before the sheet is laid over it) */
+	[DESK_WOOD_METAL] = WOOD_WALNUT_INIT,
+	[DESK_WOOD_PLASTIC] = WOOD_WALNUT_INIT,
+	[DESK_WOOD_STONE] = WOOD_WALNUT_INIT,
 };
+
+/* ---- a desk not of timber (2026-12-17) ----
+ *
+ * Metal, plastic and stone, each a sheet
+ * all of a piece across the top -- no boards, no seams -- in the five finishes a timber has its five
+ * stains in. As the clock's case is made (CK_MAT): two colours and how they are mixed -- by clouds
+ * (stone, a little in plastic), by veins (marble), by lines brushed along it (metal), by the flecks
+ * of what concrete was made with -- how rough it is and how much more where the mix is high, its
+ * coat and how rough that is, whether it is a metal, and how deep its skin goes. The same numbers
+ * go to room.glsl (u_sh_*, sheet_at there). */
+struct sheet_mat {
+	double lo[3], hi[3];
+	double cloud, vein, brush, fleck;
+	double rough, rough_t, coat, coat_rough, metal, bump;
+};
+
+static const struct sheet_mat SHEET_MAT[DESK_WOOD_COUNT - DESK_WOOD_TIMBERS][DESK_STAIN_COUNT] = {
+	{   /* metal: steel brushed along its length, brass, copper, blackened steel, zinc */
+		{ { 0.460, 0.465, 0.475 }, { 0.620, 0.625, 0.635 }, 0.15, 0.0, 1.0, 0.0,
+			0.28, 0.10, 0.0, 0.20, 1.0, 0.004 },
+		{ { 0.560, 0.400, 0.160 }, { 0.760, 0.580, 0.270 }, 0.20, 0.0, 0.8, 0.0,
+			0.20, 0.10, 0.0, 0.20, 1.0, 0.004 },
+		{ { 0.560, 0.270, 0.160 }, { 0.780, 0.420, 0.270 }, 0.25, 0.0, 0.8, 0.0,
+			0.22, 0.12, 0.0, 0.20, 1.0, 0.004 },
+		{ { 0.040, 0.040, 0.044 }, { 0.100, 0.100, 0.108 }, 0.30, 0.0, 0.6, 0.0,
+			0.34, 0.12, 0.0, 0.20, 1.0, 0.006 },
+		{ { 0.420, 0.440, 0.460 }, { 0.620, 0.640, 0.660 }, 0.20, 0.0, 0.0, 0.9,
+			0.30, 0.16, 0.0, 0.20, 1.0, 0.006 },
+	},
+	{   /* plastic, a laminate in a satin coat: white, mustard, terracotta, black, grey */
+		{ { 0.640, 0.640, 0.625 }, { 0.700, 0.700, 0.685 }, 0.35, 0.0, 0.0, 0.10,
+			0.46, 0.06, 0.30, 0.16, 0.0, 0.003 },
+		{ { 0.560, 0.400, 0.090 }, { 0.620, 0.450, 0.110 }, 0.35, 0.0, 0.0, 0.10,
+			0.46, 0.06, 0.30, 0.16, 0.0, 0.003 },
+		{ { 0.420, 0.150, 0.075 }, { 0.470, 0.180, 0.095 }, 0.35, 0.0, 0.0, 0.10,
+			0.46, 0.06, 0.30, 0.16, 0.0, 0.003 },
+		{ { 0.030, 0.030, 0.032 }, { 0.050, 0.050, 0.054 }, 0.35, 0.0, 0.0, 0.10,
+			0.44, 0.06, 0.34, 0.14, 0.0, 0.003 },
+		{ { 0.250, 0.255, 0.260 }, { 0.300, 0.305, 0.310 }, 0.35, 0.0, 0.0, 0.10,
+			0.46, 0.06, 0.30, 0.16, 0.0, 0.003 },
+	},
+	{   /* stone: white marble, travertine, brown marble, black marble, concrete */
+		{ { 0.780, 0.770, 0.750 }, { 0.420, 0.420, 0.440 }, 0.25, 0.85, 0.0, 0.0,
+			0.22, 0.10, 0.45, 0.08, 0.0, 0.004 },
+		{ { 0.640, 0.540, 0.400 }, { 0.420, 0.330, 0.220 }, 0.55, 0.20, 0.0, 0.50,
+			0.40, 0.18, 0.20, 0.16, 0.0, 0.020 },
+		{ { 0.300, 0.190, 0.120 }, { 0.620, 0.500, 0.380 }, 0.45, 0.80, 0.0, 0.0,
+			0.22, 0.10, 0.45, 0.08, 0.0, 0.004 },
+		{ { 0.022, 0.022, 0.024 }, { 0.700, 0.690, 0.680 }, 0.10, 0.90, 0.0, 0.0,
+			0.20, 0.10, 0.50, 0.07, 0.0, 0.004 },
+		{ { 0.470, 0.462, 0.450 }, { 0.250, 0.245, 0.238 }, 0.70, 0.0, 0.0, 0.90,
+			0.80, 0.12, 0.08, 0.30, 0.0, 0.030 },
+	},
+};
+
+/* each finish's name, and the word shell.conf has for it (desk_stain: it is that finish's stain) */
+static const char *const FINISH_NAMES[DESK_WOOD_COUNT - DESK_WOOD_TIMBERS][DESK_STAIN_COUNT] = {
+	{ "Steel", "Brass", "Copper", "Black steel", "Zinc" },
+	{ "White", "Mustard", "Terracotta", "Black", "Grey" },
+	{ "White marble", "Travertine", "Brown marble", "Black marble", "Concrete" },
+};
+static const char *const FINISH_VALS[DESK_WOOD_COUNT - DESK_WOOD_TIMBERS][DESK_STAIN_COUNT] = {
+	{ "steel", "brass", "copper", "black_steel", "zinc" },
+	{ "white", "mustard", "terracotta", "black", "grey" },
+	{ "white_marble", "travertine", "brown_marble", "black_marble", "concrete" },
+};
+
+const char *desk_finish_name(int wood, int stain)
+{
+	if (wood < DESK_WOOD_TIMBERS || wood >= DESK_WOOD_COUNT || stain < 0 || stain >= DESK_STAIN_COUNT) {
+		return NULL;
+	}
+	return FINISH_NAMES[wood - DESK_WOOD_TIMBERS][stain];
+}
+
+const char *desk_finish_val(int wood, int stain)
+{
+	if (wood < DESK_WOOD_TIMBERS || wood >= DESK_WOOD_COUNT || stain < 0 || stain >= DESK_STAIN_COUNT) {
+		return NULL;
+	}
+	return FINISH_VALS[wood - DESK_WOOD_TIMBERS][stain];
+}
+
+static const struct sheet_mat *sheet_of(int wood, int stain)
+{
+	if (wood < DESK_WOOD_TIMBERS || wood >= DESK_WOOD_COUNT) {
+		return NULL;
+	}
+	return &SHEET_MAT[wood - DESK_WOOD_TIMBERS][stain >= 0 && stain < DESK_STAIN_COUNT ? stain : 0];
+}
+
+/* The sheet k at q, u along its length and v across (as a timber's boards are cut there), used
+ * as much as use: every field of m set. room.glsl's sheet_at is this, line for line. */
+static void sheet_at(const struct sheet_mat *k, vec3 q, double u, double v, struct mtl *m, double use)
+{
+	double t = room_fbm(u * 0.55, v * 0.55);
+	double mt = t * k->cloud;
+	if (k->vein > 0.0) {
+		/* veins: running across it on the slant and wandering, thicker where it is cloudier,
+		 * and there only where it is cloudy enough -- they come and go, as marble's do */
+		double n = room_fbm2(u * 0.09 + 5.0, v * 0.09) * 3.6 + t * 0.6;
+		double s = fabs(sin((u * 0.16 + v * 0.07 + n) * M_PI));
+		mt += (1.0 - smoothstepf(0.0, 0.025 + 0.05 * t, s)) * smoothstepf(0.25, 0.65, t) * k->vein;
+	}
+	if (k->brush > 0.0) {
+		/* brushed along it: fine lines, each its own brightness */
+		mt += room_noise(u * 1.2, v * 180.0) * k->brush * 0.5;
+	}
+	if (k->fleck > 0.0) {
+		mt += smoothstepf(0.78, 0.93, room_noise(u * 38.0, v * 38.0)) * k->fleck;
+	}
+	mt = clampf(mt, 0.0, 1.0);
+	m->albedo = vmix(v3(k->lo[0], k->lo[1], k->lo[2]), v3(k->hi[0], k->hi[1], k->hi[2]), mt);
+	m->rough = k->rough + t * k->rough_t;
+	m->metal = k->metal;
+	m->coat = k->coat;
+	m->coat_rough = k->coat_rough;
+	m->bump_freq = 60.0;
+	m->bump_amp = k->bump;
+	m->dust = 1.0;
+	/* Used: its coat thinner and the rest of it duller, as much as it has been. (Not the timber's
+	 * scratches and knocks: two more of them, and room.glsl's program of the materials was more
+	 * than the VM's GPU would run -- it ran an empty one instead, and the whole room went to the
+	 * processor.) */
+	m->rough = clampf(m->rough + use * 0.05, 0.05, 1.0);
+	m->coat *= 1.0 - 0.25 * use;
+	m->edge = 1.0 + use;
+	(void)q;
+}
 
 static _Atomic int g_desk_wood = DESK_WOOD_WALNUT, g_desk_stain = DESK_STAIN_NATURAL;
 /* While the faces' pictures are put right for this room (rf_fix), the desk
@@ -3203,16 +5315,83 @@ static void wood_bake_begin(void)
 {
 	atomic_store(&g_wood_bake, atomic_load(&g_desk_wood));
 	atomic_store(&g_stain_bake, atomic_load(&g_desk_stain));
+	/* and where the things at the back stand in it (back_at), and which
+	 * of them are pictures there */
+	int code = atomic_load(&g_back_want);
+	atomic_store(&g_back_bake, code);
+	/* and how the Control Panel is put together (cc_build): put together otherwise than it was
+	 * made, there are no pictures of it anywhere -- it is traced where it stands */
+	uint64_t cc = atomic_load(&g_ccl_want);
+	atomic_store(&g_ccl_bake, cc);
+	struct cc_at at;
+	cc_at_get(&g_cca_want, &at);
+	pthread_mutex_lock(&g_cca_lock);
+	g_cca_bake = at;
+	pthread_mutex_unlock(&g_cca_lock);
+	cc_latch(cc, &at);
+	/* and what the clock's case is made of: pictures of it of that make, or traced */
+	int ck = atomic_load(&g_ck_case_want);
+	atomic_store(&g_ck_case_bake, ck);
+	/* and where the lamp stands: pictures of the things at the back in its light, or traced */
+	int lamp = atomic_load(&g_lamp_want);
+	atomic_store(&g_lamp_bake, lamp);
+	unsigned missing = back_missing_with(code, cc, at.pset != 0, ck, lamp);
+	atomic_store(&g_back_missing, missing);
+	/* (said once a room, for whoever reads the log: which are pictures, which traced) */
+	{
+		static const char *const THING[3] = { "the Control Panel", "the clock", "the post box" };
+		static const char *const LAMP[DESK_LAMP_COUNT] = { "near right", "near left", "middle" };
+		char pic[96] = "", traced[96] = "";
+		for (int k = 0; k < 3; k++) {
+			char *to = (missing >> k) & 1u ? traced : pic;
+			size_t n = strlen(to);
+			snprintf(to + n, 96 - n, "%s%s", n ? ", " : "", THING[k]);
+		}
+		room_log("at the back, in the lamp at the %s: pictures of %s; traced: %s",
+			LAMP[lamp >= 0 && lamp < DESK_LAMP_COUNT ? lamp : 0], pic[0] ? pic : "none",
+			traced[0] ? traced : "none");
+		if (BACK_CODE_PLATE(code) < 3) {
+			int o = BACK_CODE_ORDER(code), at = BACK_CODE_PLATE(code);
+			room_log("the ALL APPS plate before %s, which moves over by %.2f with %s right of it",
+				THING[BACK_ORDER[o][at]], BK_OVER_X, at == 2 ? "nothing" : at == 1 ? "the one" : "the two");
+		}
+	}
+	/* and the binders' order and covers */
+	atomic_store(&g_books_bake, atomic_load(&g_books_want));
+	atomic_store(&g_covers_bake, atomic_load(&g_covers_want));
+	atomic_store(&g_things_bake, atomic_load(&g_things_want));
+	atomic_store(&g_dr_hx_bake, atomic_load(&g_dr_hx_want));
+	atomic_store(&g_dr_deep_bake, atomic_load(&g_dr_deep_want));
+	/* and what the post box and the Control Panel do as the bookcase is looked at */
+	atomic_store(&g_front_bake, atomic_load(&g_front_want));
+	/* and where the favourites and the book stand in the row */
+	shelf_row_latch();
 }
+
+/* A look's wood and stain alone, without where the things at the back
+ * stand (desk_look): 0 for walnut as it was made, whatever stands where. */
+#define LOOK_WOOD(look) ((look) % 64u)
 
 /* desk_look's number for the room being traced */
 static unsigned bake_look(void)
 {
-	return (unsigned)atomic_load(&g_wood_bake) * 8u + (unsigned)atomic_load(&g_stain_bake);
+	/* (the plate before some of the three -- BACK_CODE: 0 as made -- in with the rest, past the order) */
+	int back = atomic_load(&g_back_bake);
+	return (unsigned)atomic_load(&g_wood_bake) * 8u + (unsigned)atomic_load(&g_stain_bake)
+		+ (unsigned)BACK_CODE_ORDER(back) * 64u + atomic_load(&g_back_missing) * 384u
+		+ ((books_look3(atomic_load(&g_books_bake), atomic_load(&g_covers_bake), atomic_load(&g_things_bake),
+			atomic_load(&g_ends_bake))
+			+ (unsigned)(back / BACK_ORDERS) * 8191u
+			+ drawer_look(atomic_load(&g_dr_hx_bake), atomic_load(&g_dr_deep_bake)) * 7919u
+			+ console_look(atomic_load(&g_ccl_bake), bake_at_key()) % 1048573u * 104729u
+			+ (unsigned)atomic_load(&g_front_bake) * 524287u
+			+ (unsigned)atomic_load(&g_ck_case_bake) * 131071u
+			+ (unsigned)atomic_load(&g_lamp_bake) * 65521u)
+			% 1048573u) * 4096u;
 }
 
 static const char *const WOOD_NAMES[DESK_WOOD_COUNT] = { "walnut", "oak", "cherry", "maple",
-	"ebony" };
+	"ebony", "metal", "plastic", "stone" };
 static const char *const STAIN_NAMES[DESK_STAIN_COUNT] = { "natural", "honey", "brown", "dark",
 	"grey" };
 
@@ -3240,6 +5419,15 @@ bool desk_stain_parse(const char *s, int *stain)
 		*stain = DESK_STAIN_GREY;
 		return true;
 	}
+	/* and a finish of a desk not of timber, which is the stain in its place */
+	for (int w = 0; s && w < DESK_WOOD_COUNT - DESK_WOOD_TIMBERS; w++) {
+		for (int i = 0; i < DESK_STAIN_COUNT; i++) {
+			if (!strcasecmp(s, FINISH_VALS[w][i])) {
+				*stain = i;
+				return true;
+			}
+		}
+	}
 	return false;
 }
 
@@ -3248,6 +5436,7 @@ bool desk_stain_offered(int wood, int stain)
 	if (stain < 0 || stain >= DESK_STAIN_COUNT) {
 		return false;
 	}
+	/* (a desk not of timber has a finish in each: desk_finish_name) */
 	return wood != DESK_WOOD_EBONY || (stain != DESK_STAIN_BROWN && stain != DESK_STAIN_DARK);
 }
 
@@ -3260,12 +5449,63 @@ bool desk_set_wood(int wood, int stain)
 	return was_wood != wood || was_stain != stain;
 }
 
-/* What the desk is made of, as a number for the room traced of it: 0 for
- * walnut as it was made, so that a room traced before there was a choice is
- * still that room. */
+/* What the desk is made of, and where the things at its back stand (and
+ * which of them it has no pictures of there), as a number for the room
+ * traced of it: 0 for walnut as it was made with each where it was made,
+ * so that a room traced before there was a choice is still that room. */
 static unsigned desk_look(void)
 {
-	return (unsigned)atomic_load(&g_desk_wood) * 8u + (unsigned)atomic_load(&g_desk_stain);
+	int back = atomic_load(&g_back_want);
+	uint64_t cc = atomic_load(&g_ccl_want);
+	struct cc_at at;
+	cc_at_get(&g_cca_want, &at);
+	return (unsigned)atomic_load(&g_desk_wood) * 8u + (unsigned)atomic_load(&g_desk_stain)
+		+ (unsigned)BACK_CODE_ORDER(back) * 64u + back_missing_with(back, cc, at.pset != 0,
+			atomic_load(&g_ck_case_want), atomic_load(&g_lamp_want)) * 384u
+		+ ((books_look3(atomic_load(&g_books_want), atomic_load(&g_covers_want), atomic_load(&g_things_want),
+			atomic_load(&g_ends_want))
+			+ (unsigned)(back / BACK_ORDERS) * 8191u
+			+ drawer_look(atomic_load(&g_dr_hx_want), atomic_load(&g_dr_deep_want)) * 7919u
+			+ console_look(cc, want_at_key()) % 1048573u * 104729u
+			+ (unsigned)atomic_load(&g_front_want) * 524287u
+			+ (unsigned)atomic_load(&g_ck_case_want) * 131071u
+			+ (unsigned)atomic_load(&g_lamp_want) * 65521u) % 1048573u) * 4096u;
+}
+
+bool desk_set_back(const int back[3], int plate)
+{
+	int order = 0;
+	for (int i = 0; back && i < BACK_ORDERS; i++) {
+		if (!memcmp(back, BACK_ORDER[i], sizeof BACK_ORDER[i])) {
+			order = i;
+			break;
+		}
+	}
+	int code = BACK_CODE(order, plate >= 0 && plate <= 3 ? plate : 3);
+	return atomic_exchange(&g_back_want, code) != code;
+}
+
+int desk_back_plate_for(const int back[3], double at)
+{
+	static const double AT[3] = { BK_AT_CC, BK_AT_CK, BK_AT_PB };
+	int order = 0;
+	for (int i = 0; back && i < BACK_ORDERS; i++) {
+		if (!memcmp(back, BACK_ORDER[i], sizeof BACK_ORDER[i])) {
+			order = i;
+			break;
+		}
+	}
+	int n = 0;
+	for (int i = 0; i < 3; i++) {
+		int t = BACK_ORDER[order][i];
+		n += AT[t] + BACK_AT_MADE[order].dx[t] < at;
+	}
+	return n;
+}
+
+bool desk_back_home(void)
+{
+	return atomic_load(&g_back_want) == 0;
 }
 
 /* A stain over the wood: through it, the grain as it was. */
@@ -3296,8 +5536,15 @@ static void desk_wood_at(vec3 q, double u, double v, struct mtl *m, double plank
 		return;
 	}
 	int wood = atomic_load_explicit(&g_wood_bake, memory_order_relaxed);
+	int stain = atomic_load_explicit(&g_stain_bake, memory_order_relaxed);
+	const struct sheet_mat *sh = sheet_of(wood, stain);
+	if (sh) {
+		/* (no timber: a sheet of it) */
+		sheet_at(sh, q, u, v, m, use);
+		return;
+	}
 	timber_at(&DESK_WOODS[wood], q, u, v, m, plank, use);
-	m->albedo = stained(m->albedo, atomic_load_explicit(&g_stain_bake, memory_order_relaxed));
+	m->albedo = stained(m->albedo, stain);
 }
 
 /* Somebody has been putting a cup down on this desk for years and not
@@ -3638,19 +5885,34 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		m->coat_rough = 0.20;
 		break;
 	case MID_GADGET_BODY: {
-		/* Bakelite: nearly black, faintly marbled, with a hard shell. */
+		/* The clock's case, of what it is made (CK_MAT; room.glsl's is this, with its numbers in
+		 * u_ck_*). As made, Bakelite: nearly black, faintly marbled, with a hard shell. */
+		const struct ck_mat *k = &CK_MAT[ck_case_now()];
 		double t = room_fbm(w.x * 9.0, w.z * 9.0 + w.y * 4.0);
-		m->albedo = vmix(v3(0.036, 0.030, 0.028), v3(0.082, 0.062, 0.050), t * 0.8);
+		double mt = t * k->marble;
+		if (k->grain > 0.0) {
+			/* the grain along its length: rings across it, wandering */
+			double gr = 0.5 + 0.5 * sin((w.z * 13.0 + w.y * 8.0 + t * 2.6) * 2.0 * M_PI);
+			mt += gr * gr * k->grain;
+		}
+		if (k->brush > 0.0) {
+			/* brushed along it: fine lines, each its own brightness */
+			mt += room_noise(w.x * 3.0, (w.z + w.y) * 160.0) * k->brush;
+		}
+		m->albedo = vmix(v3(k->lo[0], k->lo[1], k->lo[2]), v3(k->hi[0], k->hi[1], k->hi[2]), mt);
 		/* Bakelite comes out of the mould with a shine on it and loses it
 		 * to forty years of sleeves and dusters. What is left is a dull
-		 * shell with the arrises rubbed back to brown. */
+		 * shell with the arrises rubbed back to brown -- and the others
+		 * rubbed bright, or pale, where hands go. */
 		double sc = scratch_at(w.x, w.z, 0.26, 6.0, 0.006, 31.0);
 		m->albedo = vmix(m->albedo, vmul(m->albedo, 2.10), clampf(sc, 0.0, 1.0) * 0.30);
-		m->rough = 0.26 + t * 0.10 + sc * 0.25;
-		m->coat = 0.34;
-		m->coat_rough = 0.185;
+		m->albedo = v3(fmin(m->albedo.x, 0.96), fmin(m->albedo.y, 0.96), fmin(m->albedo.z, 0.96));
+		m->rough = k->rough + t * k->rough_t + sc * 0.25;
+		m->coat = k->coat;
+		m->coat_rough = k->coat_rough;
+		m->metal = k->metal;
 		m->bump_freq = 140.0;
-		m->bump_amp = 0.020;
+		m->bump_amp = k->bump;
 		m->dust = 0.9;
 		m->edge = 2.3;
 		break;
@@ -3713,72 +5975,79 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		m->dust = 0.6;
 		break;
 	}
-	case MID_BINDER_A: {
-		/* oxblood calf, rubbed along the head and the fore edge */
-		double t = room_fbm(w.x * 22.0, w.y * 22.0);
-		double cell = pow(room_noise(w.x * 48.0, w.y * 48.0), 2.4);
-		m->albedo = vmix(v3(0.176, 0.048, 0.042), v3(0.286, 0.098, 0.074), t);
-		m->albedo = vmul(m->albedo, 0.90 + cell * 0.20);
-		/* The spine has been facing the room for years and the head takes
-		 * the worst of it. Dye goes out of calf unevenly, so it goes
-		 * patchy rather than paler all over. */
-		double head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
-		double fade = clampf(head * (0.24 + room_fbm2(w.x * 1.9 + 3.0, w.y * 0.8) * 1.05),
-			0.0, 1.0);
-		m->albedo = vmix(m->albedo, v3(0.208, 0.132, 0.112), fade * 0.30);
-		/* and the marks of being pulled out by the head, every time */
-		double sc = scratch_at(w.y, w.x, 0.50, 5.0, 0.011, 4.0) * 0.85
-			+ scratch_at(w.x, w.y, 0.28, 4.0, 0.008, 9.0) * 0.60;
-		m->albedo = vmix(m->albedo, vmul(m->albedo, 1.80), clampf(sc, 0.0, 1.0) * 0.32);
-		m->rough = 0.50 + t * 0.22 + fade * 0.16;
-		m->coat = 0.26 * (1.0 - fade * 0.65);
-		m->coat_rough = 0.30 + fade * 0.22;
-		m->bump_freq = 56.0;
-		m->bump_amp = 0.085;
-		m->dust = 1.0;
-		/* the corners of a box file are the most rubbed thing in the room */
-		m->edge = 2.6;
-		break;
-	}
-	case MID_BINDER_B: {
-		/* dark green buckram: a woven cloth, so a coarser tooth and no shine */
-		double t = room_fbm(w.x * 26.0, w.y * 26.0);
-		double weave = 0.5 + 0.5 * sin(w.x * 120.0) * sin(w.y * 120.0);
-		m->albedo = vmix(v3(0.044, 0.082, 0.056), v3(0.086, 0.140, 0.092), t);
-		m->albedo = vmul(m->albedo, 0.92 + weave * 0.14);
-		/* Cloth fades further than leather does, and it goes grey doing
-		 * it, and it collects the dust of the room in its weave. */
-		double head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
-		double fade = clampf(head * (0.28 + room_fbm2(w.x * 1.7 + 8.0, w.y * 0.8) * 1.0),
-			0.0, 1.0);
-		m->albedo = vmix(m->albedo, v3(0.108, 0.118, 0.098), fade * 0.34);
-		double sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 14.0) * 0.8;
-		m->albedo = vmix(m->albedo, vmul(m->albedo, 1.55), clampf(sc, 0.0, 1.0) * 0.30);
-		m->rough = 0.82 + fade * 0.10;
-		m->bump_freq = 78.0;
-		m->bump_amp = 0.070;
-		m->dust = 1.0;
-		m->edge = 2.4;
-		break;
-	}
+	case MID_BINDER_A:
+	case MID_BINDER_B:
 	case MID_BINDER_FAV: {
-		/* the favourites: mustard buckram, the same cloth as the green but
-		 * newer to the shelf, so the head has gone less far towards grey */
-		double t = room_fbm(w.x * 26.0, w.y * 26.0);
-		double weave = 0.5 + 0.5 * sin(w.x * 120.0) * sin(w.y * 120.0);
-		m->albedo = vmix(v3(0.300, 0.156, 0.022), v3(0.420, 0.220, 0.036), t);
-		m->albedo = vmul(m->albedo, 0.92 + weave * 0.14);
-		double head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
-		double fade = clampf(head * (0.20 + room_fbm2(w.x * 1.7 + 4.0, w.y * 0.8) * 0.9),
-			0.0, 1.0);
-		m->albedo = vmix(m->albedo, v3(0.300, 0.240, 0.160), fade * 0.30);
-		double sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 27.0) * 0.8;
-		m->albedo = vmix(m->albedo, vmul(m->albedo, 1.30), clampf(sc, 0.0, 1.0) * 0.30);
-		m->rough = 0.82 + fade * 0.10;
-		m->bump_freq = 78.0;
-		m->bump_amp = 0.070;
-		m->dust = 1.0;
-		m->edge = 2.4;
+		/* What it is bound in (desk_set_books): as made, the A places in oxblood calf, the B
+		 * places in green buckram, the favourites in mustard; a binder put elsewhere takes its
+		 * calf or its cloth with it, and one bound again is in that colour. */
+		int place = id == MID_BINDER_FAV ? DESK_SHELF_COUNT : place_at_x(w.x);
+		int made = id == MID_BINDER_A ? 0 : id == MID_BINDER_B ? 1 : 2;
+		int cv = place >= 0 ? place_cover(place) : made;
+		const struct binder_cover *bc = &COVERS[cv];
+		if (!bc->cloth) {
+			/* calf, rubbed along the head and the fore edge */
+			double t = room_fbm(w.x * 22.0, w.y * 22.0);
+			double cell = pow(room_noise(w.x * 48.0, w.y * 48.0), 2.4);
+			m->albedo = vmix(bc->lo, bc->hi, t);
+			m->albedo = vmul(m->albedo, 0.90 + cell * 0.20);
+			/* The spine has been facing the room for years and the head takes
+			 * the worst of it. Dye goes out of calf unevenly, so it goes
+			 * patchy rather than paler all over. */
+			double head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
+			double fade = clampf(head * (0.24 + room_fbm2(w.x * 1.9 + 3.0, w.y * 0.8) * 1.05),
+				0.0, 1.0);
+			m->albedo = vmix(m->albedo, bc->fade, fade * 0.30);
+			/* and the marks of being pulled out by the head, every time */
+			double sc = scratch_at(w.y, w.x, 0.50, 5.0, 0.011, 4.0) * 0.85
+				+ scratch_at(w.x, w.y, 0.28, 4.0, 0.008, 9.0) * 0.60;
+			m->albedo = vmix(m->albedo, vmul(m->albedo, 1.80), clampf(sc, 0.0, 1.0) * 0.32);
+			m->rough = 0.50 + t * 0.22 + fade * 0.16;
+			m->coat = 0.26 * (1.0 - fade * 0.65);
+			m->coat_rough = 0.30 + fade * 0.22;
+			m->bump_freq = 56.0;
+			m->bump_amp = 0.085;
+			m->dust = 1.0;
+			/* the corners of a box file are the most rubbed thing in the room */
+			m->edge = 2.6;
+		} else if (id == MID_BINDER_FAV && cv == 2) {
+			/* the favourites: mustard buckram, the same cloth as the green but
+			 * newer to the shelf, so the head has gone less far towards grey */
+			double t = room_fbm(w.x * 26.0, w.y * 26.0);
+			double weave = 0.5 + 0.5 * sin(w.x * 120.0) * sin(w.y * 120.0);
+			m->albedo = vmix(bc->lo, bc->hi, t);
+			m->albedo = vmul(m->albedo, 0.92 + weave * 0.14);
+			double head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
+			double fade = clampf(head * (0.20 + room_fbm2(w.x * 1.7 + 4.0, w.y * 0.8) * 0.9),
+				0.0, 1.0);
+			m->albedo = vmix(m->albedo, bc->fade, fade * 0.30);
+			double sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 27.0) * 0.8;
+			m->albedo = vmix(m->albedo, vmul(m->albedo, 1.30), clampf(sc, 0.0, 1.0) * 0.30);
+			m->rough = 0.82 + fade * 0.10;
+			m->bump_freq = 78.0;
+			m->bump_amp = 0.070;
+			m->dust = 1.0;
+			m->edge = 2.4;
+		} else {
+			/* buckram: a woven cloth, so a coarser tooth and no shine */
+			double t = room_fbm(w.x * 26.0, w.y * 26.0);
+			double weave = 0.5 + 0.5 * sin(w.x * 120.0) * sin(w.y * 120.0);
+			m->albedo = vmix(bc->lo, bc->hi, t);
+			m->albedo = vmul(m->albedo, 0.92 + weave * 0.14);
+			/* Cloth fades further than leather does, and it goes grey doing
+			 * it, and it collects the dust of the room in its weave. */
+			double head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
+			double fade = clampf(head * (0.28 + room_fbm2(w.x * 1.7 + 8.0, w.y * 0.8) * 1.0),
+				0.0, 1.0);
+			m->albedo = vmix(m->albedo, bc->fade, fade * 0.34);
+			double sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 14.0) * 0.8;
+			m->albedo = vmix(m->albedo, vmul(m->albedo, 1.55), clampf(sc, 0.0, 1.0) * 0.30);
+			m->rough = 0.82 + fade * 0.10;
+			m->bump_freq = 78.0;
+			m->bump_amp = 0.070;
+			m->dust = 1.0;
+			m->edge = 2.4;
+		}
 		break;
 	}
 	case MID_BOOK_LEATHER: {
@@ -3838,7 +6107,8 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		 * surface that is not quite flat. */
 		double t = room_fbm(w.x * 30.0, (w.y + w.z) * 30.0);
 		double crin = pow(room_noise(w.x * 90.0, (w.y - w.z) * 90.0), 1.6);
-		m->albedo = vmix(v3(0.026, 0.027, 0.030), v3(0.062, 0.063, 0.069), t);
+		/* (or the enamel the set is put together in: cc_build) */
+		m->albedo = vmix(CC_FIN_LO, CC_FIN_HI, t);
 		m->albedo = vmul(m->albedo, 0.88 + crin * 0.26);
 		/* Crinkle is a texture you put on a panel so it will NOT shine:
 		 * a gloss coat over it turned the whole face into a grey mirror of
@@ -3898,8 +6168,13 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		m->dust = 0.30;
 		break;
 	case MID_CC_CHEEK:
-		/* you take hold of the set by its cheeks to move it */
-		walnut_at(w, w.z, w.y, m, 0.0, 0.75);
+		/* you take hold of the set by its cheeks to move it (walnut; or, put together so, the
+		 * desk's own timber, under its stain: cc_build) */
+		if (CC_WOOD_DESK) {
+			desk_wood_at(w, w.z, w.y, m, 0.0, 0.75);
+		} else {
+			walnut_at(w, w.z, w.y, m, 0.0, 0.75);
+		}
 		m->albedo = vmul(m->albedo, 0.92);
 		m->coat *= 0.84;
 		break;
@@ -4058,8 +6333,12 @@ static vec3 shade_surface(vec3 p, vec3 n_geo, vec3 rd, int kind, int id,
 		double curv = scene_curvature(p, kind);
 		double wear = clampf(curv * 1.4 * m.edge, 0.0, 1.0);
 		if (m.metal > 0.5) {
+			/* polished toward a brighter one of its own colour (it was toward brass's,
+			 * which turned the edges of a steel desk, and the aluminium clock's, gold) */
 			m.rough = fmax(0.045, m.rough - wear * 0.11);
-			m.albedo = vmix(m.albedo, v3(0.95, 0.80, 0.42), wear * 0.45);
+			vec3 bright = vadd(vmul(m.albedo, 1.35), v3(0.05, 0.05, 0.05));
+			bright = v3(fmin(bright.x, 0.96), fmin(bright.y, 0.96), fmin(bright.z, 0.96));
+			m.albedo = vmix(m.albedo, bright, wear * 0.45);
 		} else {
 			m.albedo = vmix(m.albedo, vmul(m.albedo, 1.30), wear * 0.55);
 			m.rough = clampf(m.rough - wear * 0.14, 0.05, 1.0);
@@ -4221,8 +6500,12 @@ static struct room_q g_bq = { 0, 2, 4, true, 'h', 0 };
 /* How many distinct owners a baked sheet can label. The resolve votes on the
  * supersamples covering a pixel, and it indexed a five-entry array with
  * whatever the id buffer held -- which was fine only for as long as nothing
- * but the five drawer objects ever claimed one. */
-#define ROOM_ID_MAX 24
+ * but the five drawer objects ever claimed one. (32 since 2026-12-13:
+ * the Control Panel's controls, each its own owner, came to more than 24 with
+ * the user's own on it, and those past it -- the lid with them -- could not
+ * be pressed.) */
+#define ROOM_ID_MAX 32
+_Static_assert(CC_COUNT + 1 < ROOM_ID_MAX, "a Control Panel's control would own nothing in a baked sheet");
 
 /* Rotated grid: four samples that never share an x or a y, which resolves
  * near horizontal and near vertical silhouettes far better than a 2x2 box. */
@@ -4298,7 +6581,7 @@ static void blur_pass_rect(float *buf, float *tmp, int w, int h, int stride)
  * the screen while working on it, and made every update anybody installed
  * trace the whole room again at their next login: on a machine with no GPU
  * to trace it, minutes of a dark room, after every update. */
-#define ROOM_LOOK 7u   /* 7: the volume knob lower (2026-11-11); 6: the key upright under its lock and the lid wider (2026-11-11); 5: the
+#define ROOM_LOOK 10u   /* 10: the post box and the Control Panel out of the bookcase's way as it is looked at, the lower board's six places (2026-12-13); 9: and six more, the user's own (2026-12-13); 8: the Control Panel's controls numbered anew, three parts more before the lid (2026-12-13); 7: the volume knob lower (2026-11-11); 6: the key upright under its lock and the lid wider (2026-11-11); 5: the
                         * console in four, its lid the quarter's height, and its sheet with the lid
                         * up (2026-11-10) */
 
@@ -4363,9 +6646,10 @@ static int icon_cache_dir(char *buf, size_t n)
  * verdict -- off the disk */
 static void icon_cache_sweep(const char *dir, unsigned keep)
 {
-	char tag[32], gtag[32];
+	char tag[32], gtag[32], gctag[32];
 	snprintf(tag, sizeof tag, "-%u.", keep);
 	snprintf(gtag, sizeof gtag, "-%u.", gpu_verdict_tag());
+	snprintf(gctag, sizeof gctag, "-%u-cc", gpu_verdict_tag());
 	DIR *d = opendir(dir);
 	if (!d) {
 		return;
@@ -4378,7 +6662,8 @@ static void icon_cache_sweep(const char *dir, unsigned keep)
 		/* kept: this build's, the GPU's verdict -- and not a sheet left
 		 * half written (room_png_store) by a session cut short */
 		if ((strstr(e->d_name, tag) || (!strncmp(e->d_name, "room-gpu-", 9)
-			&& strstr(e->d_name, gtag))) && !strstr(e->d_name, ".part")) {
+			&& (strstr(e->d_name, gtag) || strstr(e->d_name, gctag))))
+			&& !strstr(e->d_name, ".part")) {
 			continue;
 		}
 		char path[768];
@@ -4397,6 +6682,21 @@ struct room_cam {
 	double pitch;      /* up from straight down, so two cameras can be mixed */
 	double z0, z1;     /* the z range the frame covers at the desk top */
 };
+
+/* The camera that sees the Control Panel as made where cam sees it at its size (console_size:
+ * cc_build), with its slide at out: brought in towards the middle of the set's back as many times
+ * nearer as the set is bigger -- a picture does not know how big a thing is, only how far off it
+ * is. Everything of the set drawn in its own measure (cc_world) is drawn through it. As made,
+ * cam itself. */
+static void cc_cam_made(const struct room_cam *cam, double out, double aspect, struct room_cam *o)
+{
+	*o = *cam;
+	double k = CC_K;
+	if (k != 1.0) {
+		vec3 a = v3((RM_CC_X0 + RM_CC_X1) * 0.5, 0.0, RM_CC_ZB + cc_dz(out, aspect));
+		o->eye = vadd(a, vmul(vsub(cam->eye, a), 1.0 / k));
+	}
+}
 
 /* Straight down, as the flat desktop it replaced was. */
 #define RM_FOV_X RM_FOV_X_V
@@ -4489,6 +6789,9 @@ static void shelf_set_width(const struct room_cam *c)
 	const struct shelf_binder *fv = &SHELF_BINDERS[DESK_SHELF_COUNT];
 	g_rm_sh_hx = fmax(g_rm_sh_hx, -fv->x + fv->hw + fabs(sin(fv->lean)) * fv->h + RM_BK_GAP
 		+ RM_SH_SIDE);
+	/* -- or, the two slim ones put elsewhere in the row (shelf_row_build), for whatever is at
+	 * either end of it now: five binders in one bay are wider than four and a slim one */
+	g_rm_sh_hx = fmax(g_rm_sh_hx, fmax(-ROW.lo, ROW.hi) + RM_BK_GAP + RM_SH_SIDE);
 }
 
 static void room_cam_shelf(double aspect, struct room_cam *c)
@@ -4533,8 +6836,9 @@ static void room_cam_console(double aspect, struct room_cam *c)
 	/* where the machine is when it is out, which on a wide screen is
 	 * further forward than it was authored */
 	double fwd = cc_forward_at(aspect);
-	double yT = RM_CC_TY1 + 0.30, zT = RM_CC_TZ1 + fwd;
-	double yB = RM_CC_PY0 - 0.35, zB = RM_CC_PZ0 + 0.60 + fwd;
+	/* (the set at its size: cc_kx and the rest) */
+	double yT = cc_ky(RM_CC_TY1 + 0.30), zT = cc_kz(RM_CC_TZ1) + fwd;
+	double yB = cc_ky(RM_CC_PY0 - 0.35), zB = cc_kz(RM_CC_PZ0 + 0.60) + fwd;
 	double cT = 1.0 / tan(phi + atan((0.5 - RM_CC_V_TOP) * fy));
 	double cB = 1.0 / tan(phi + atan((0.5 - RM_CC_V_BOT) * fy));
 	double ez = (zT * cT - zB * cB - (yT - yB)) / (cT - cB);
@@ -4550,14 +6854,14 @@ static void room_cam_console(double aspect, struct room_cam *c)
 	 * frames: stand back along the line of sight until both its ends are
 	 * in -- the cheeks, at their feet in front and at the tops of their
 	 * tall backs, which looking down on them are the nearest of all. */
-	static const double YZ[4][2] = {
-		{ 0.0, RM_CC_PZ0 + RM_CC_LEDGE }, { RM_CC_PY0, RM_CC_PZ0 },
-		{ RM_CC_TY1, RM_CC_PZ1 }, { RM_CC_TY1, RM_CC_TZ1 },
+	const double YZ[4][2] = {
+		{ 0.0, cc_kz(RM_CC_PZ0 + RM_CC_LEDGE) }, { cc_ky(RM_CC_PY0), cc_kz(RM_CC_PZ0) },
+		{ cc_ky(RM_CC_TY1), cc_kz(RM_CC_PZ1) }, { cc_ky(RM_CC_TY1), cc_kz(RM_CC_TZ1) },
 	};
 	for (int it = 0; it < 64; it++) {
 		double worst = 0.0;
 		for (int k = 0; k < 8; k++) {
-			vec3 p = v3((k & 1) ? RM_CC_X1 : RM_CC_X0, YZ[k >> 1][0], YZ[k >> 1][1] + fwd);
+			vec3 p = v3((k & 1) ? cc_kx(RM_CC_X1) : cc_kx(RM_CC_X0), YZ[k >> 1][0], YZ[k >> 1][1] + fwd);
 			vec3 d = vsub(p, c->eye);
 			double dw = vdot(d, c->ww);
 			if (dw > 1e-3) {
@@ -4688,6 +6992,7 @@ struct room_render {
 	struct room_cam cam;
 	struct room_cam shelf_cam;
 	struct room_cam console_cam;
+	struct room_cam console_eye;   /* (what is drawn over its sheet is drawn through: cc_cam_made) */
 	struct room_cam post_cam;
 	double slide, edge;
 	double shut_zoom, shut_pan;
@@ -4862,8 +7167,7 @@ static void thread_to_the_back(void)
  * (up to eight): somebody is waiting for the room. After, half of them: what is made then -- the
  * other views, the films of the moves, the door -- nobody is waiting for, and every core going
  * flat out for the next twenty seconds made the desk itself slow to the hand on a Surface Pro,
- * a machine with no fan that slows itself down as it warms (2026-11-12, the owner: CPU使用率が高い
- * （起動直後？）). desk_bake_calm says which. */
+ * a machine with no fan that slows itself down as it warms (2026-11-12). desk_bake_calm says which. */
 static _Atomic int g_bake_calm;
 
 void desk_bake_calm(bool calm)
@@ -5125,13 +7429,14 @@ static void gb_varr(struct glsl_buf *b, const char *name, const vec3 *v, int n)
 	X(CC_WIFI) X(CC_BT) X(CC_VOL) X(CC_BRIGHT) X(CC_CRT) X(CC_BATT) \
 	X(CC_NET) X(CC_PW_OFF) X(CC_PW_BOOT) X(CC_PW_OUT) X(CC_PW_KEY) X(CC_SCREEN) X(CC_LOCK) \
 	X(CC_SLEEP) X(CC_PW_SUSPEND) X(CC_AIR) X(CC_SAVE) X(CC_NIGHT) X(CC_DISPLAY) X(CC_LID) \
-	X(CC_COUNT) X(CC_ON_FACE) X(CC_ON_LID) X(CC_ON_UNDER) \
+	X(CC_AWAKE) X(CC_PERF) X(CC_BOARD) X(CC_SLOT0) X(CC_SLOT1) X(CC_SIZED) X(CC_WOOD_DESK) \
+	X(CC_TSTRIP) X(CC_PSTRIP) X(CC_ZSIZED) X(CC_CLASSIC) \
+	X(CC_COUNT) X(CC_ON_FACE) X(CC_ON_LID) X(CC_ON_UNDER) X(CC_ON_NONE) \
 	X(GADGET_TENT)
 
 #define ROOM_GLSL_FLOATS(X) \
 	X(RM_HX_MIN) X(RM_ZN) X(RM_TOP_T) X(RM_FLOOR) X(RM_FOV_X_V) \
-	X(RM_DR_HX) X(RM_DR_TOP) X(RM_DR_BOT) X(RM_DR_FACE) X(RM_DR_BACK) \
-	X(RM_DR_PULL) X(RM_ITEM_Y) X(RM_ITEM_Z) \
+	X(RM_DR_TOP) X(RM_DR_BOT) X(RM_DR_FACE) X(RM_ITEM_Y) \
 	X(RM_SH_PLINTH_Z) X(RM_SH_CLEAR) X(RM_SH_D) X(RM_SH_SIDE) \
 	X(RM_SH_BACKT) X(RM_SH_BOARD) X(RM_SH_PLINTH) X(RM_SH_BAY_B) \
 	X(RM_SH_BAY_T) X(RM_SH_TOP) X(RM_SH_CORN_Y) X(RM_SH_CORN_P) \
@@ -5144,7 +7449,8 @@ static void gb_varr(struct glsl_buf *b, const char *name, const vec3 *v, int n)
 	X(CC_PW_R) X(CC_PW_RING) X(CC_PW_DOME) X(CC_LB_R) X(CC_LB_RING) X(CC_LB_DOME) \
 	X(CC_PW_LOCK_U) X(CC_PW_KEY_S) \
 	X(CC_PW_LAMP_S) X(CC_LID_U0) X(CC_LID_U1) X(CC_LID_S0) X(CC_LID_S1) X(CC_LID_N0) \
-	X(CC_LID_N1) X(CC_LID_HINGE_S) X(CC_PART_U) \
+	X(CC_LID_N1) X(CC_LID_HINGE_S) X(CC_PART_U) X(CC_K) X(CC_ZBMAX) \
+	X(CC_PW_G_U) X(CC_PW_G_S0) X(CC_PW_G_S1) X(CC_PW_G_N) \
 	X(RM_PB_HX) X(RM_PB_HZ) X(RM_PB_PLINTH) \
 	X(RM_PB_SHOULDER) X(RM_PB_CAP_T) X(RM_PB_TILT) X(RM_PB_SLOT_HU) \
 	X(RM_PB_SLOT_HS) X(RM_PB_SLOT_S) X(RM_PB_TOP_Y) X(RM_PB_TOP_DZ) \
@@ -5159,8 +7465,8 @@ static void gb_varr(struct glsl_buf *b, const char *name, const vec3 *v, int n)
 
 #define ROOM_GLSL_VEC3S(X) \
 	X(LIT_KEY_DIR) X(LIT_KEY_COL) X(LIT_FILL_DIR) X(LIT_FILL_COL) \
-	X(LIT_RIM_DIR) X(LIT_RIM_COL) X(ROOM_LAMP_POS0) X(ROOM_LAMP_AIM) \
-	X(SHELF_LAMP_COL) X(SHELF_LAMP_AIM)
+	X(LIT_RIM_DIR) X(LIT_RIM_COL) \
+	X(SHELF_LAMP_COL) X(SHELF_LAMP_AIM) X(CC_FIN_LO) X(CC_FIN_HI)
 
 /* The source of one of room.glsl's passes: everything above, then it. */
 static void room_glsl_build(struct glsl_buf *b, int pass)
@@ -5214,7 +7520,7 @@ static void room_glsl_build(struct glsl_buf *b, int pass)
 		int round_[N], body[N], face[N], kind[N];
 		for (int i = 0; i < N; i++) {
 			const struct room_gadget *g = &ROOM_GADGETS[i];
-			x[i] = g->x;
+			x[i] = g->x_made;   /* where it was made: room.glsl gd_x */
 			z[i] = g->z;
 			hx[i] = g->hx;
 			hz[i] = g->hz;
@@ -5266,17 +7572,31 @@ static void room_glsl_build(struct glsl_buf *b, int pass)
 			twin[i] = cc_twin(i);
 		}
 		gb_iarr(b, "CC_TWIN", twin, N);
+		int lens[N];
+		for (int i = 0; i < N; i++) {
+			lens[i] = cc_switch_lens(i);
+		}
+		gb_iarr(b, "CC_SWLENS", lens, N);
 		gb_farr(b, "CC_U", u, N);
 		gb_farr(b, "CC_S", sv, N);
 		gb_farr(b, "CC_HU", hu, N);
 		gb_farr(b, "CC_HS", hs, N);
+		/* (2026-12-13) how big each is, where any is another size than made: the program
+		 * as made has no word of it (#if CC_ZSIZED) */
+		if (CC_ZSIZED) {
+			double zf[N];
+			for (int i = 0; i < N; i++) {
+				zf[i] = CC_ZF(i);
+			}
+			gb_farr(b, "CC_ZF", zf, N);
+		}
 	}
 	{
 		enum { N = SHELF_ROW };
 		double x[N], hw[N], h[N], lean[N], label_y[N];
 		int mid[N];
 		for (int i = 0; i < N; i++) {
-			const struct shelf_binder *bn = &SHELF_BINDERS[i];
+			const struct shelf_binder *bn = &ROW.b[i];
 			x[i] = bn->x;
 			hw[i] = bn->hw;
 			h[i] = bn->h;
@@ -5285,11 +7605,33 @@ static void room_glsl_build(struct glsl_buf *b, int pass)
 			mid[i] = bn->mid;
 		}
 		gb_farr(b, "BN_X", x, N);
+		/* (where the ones fallen over start, past the row's right end: shelf_row_build -- as the
+		 * book's own side has it while the book is there) */
+		if (ROW.run_x0 == ROW.bk_x0 + 2.0 * RM_BK_HW + 0.15) {
+			gb_put(b, "#define RM_BK_RUN0 (RM_BK_X0 + 2.0 * RM_BK_HW + 0.15)\n");
+		} else {
+			gb_def(b, "RM_BK_RUN0", ROW.run_x0);
+		}
 		gb_farr(b, "BN_HW", hw, N);
 		gb_farr(b, "BN_H", h, N);
 		gb_farr(b, "BN_LEAN", lean, N);
 		gb_farr(b, "BN_LABEL_Y", label_y, N);
 		gb_iarr(b, "BN_MID", mid, N);
+	}
+	{
+		/* what a binder can be bound in (COVERS): its colours, and whether it is cloth */
+		vec3 lo[DESK_COVERS], hi[DESK_COVERS], fade[DESK_COVERS];
+		double cloth[DESK_COVERS];
+		for (int i = 0; i < DESK_COVERS; i++) {
+			lo[i] = COVERS[i].lo;
+			hi[i] = COVERS[i].hi;
+			fade[i] = COVERS[i].fade;
+			cloth[i] = COVERS[i].cloth ? 1.0 : 0.0;
+		}
+		gb_varr(b, "BC_LO", lo, DESK_COVERS);
+		gb_varr(b, "BC_HI", hi, DESK_COVERS);
+		gb_varr(b, "BC_FADE", fade, DESK_COVERS);
+		gb_farr(b, "BC_CLOTH", cloth, DESK_COVERS);
 	}
 	gb_varr(b, "ROOM_SH", g_sh, 9);
 	gb_put(b, "const vec2 SS_OFF[4] = vec2[4](");
@@ -5369,7 +7711,15 @@ static bool room_gpu_verdict_path(struct desk_gpu *g, char *out, size_t n)
 	for (const char *c = desk_gpu_name(g); *c; c++) {
 		h = (h ^ (unsigned char)*c) * 16777619u;
 	}
-	return (size_t)snprintf(out, n, "%s/room-gpu-%08x-%u", dir, h, gpu_verdict_tag()) < n;
+	/* (and asked again of the Control Panel put together otherwise than it was made: its table
+	 * is in the program (cc_build), and SVGA3D takes the length of a program hard) */
+	uint64_t cc = atomic_load(&g_ccl_bake);
+	uint32_t atk = bake_at_key();
+	char sub[48] = "";
+	if (cc != CC_CODE_MADE || atk) {
+		snprintf(sub, sizeof sub, "-cc%016llx-%08x", (unsigned long long)cc, (unsigned)atk);
+	}
+	return (size_t)snprintf(out, n, "%s/room-gpu-%08x-%u%s", dir, h, gpu_verdict_tag(), sub) < n;
 }
 
 /* 1 it passed, 0 it did not, -1 nobody has asked; and for one that did not,
@@ -5445,9 +7795,35 @@ static int room_gpu_trial_run(const char *node, char *why, size_t whysz)
 	while (environ && environ[n]) {
 		n++;
 	}
-	char **envp = calloc(n + 3, sizeof *envp);
-	char probe[40], on[96];
+	char **envp = calloc(n + 4, sizeof *envp);
+	char probe[40], on[96], cc[512];
 	snprintf(probe, sizeof probe, "DESK_GPU_PROBE=%d", target);
+	/* (the Control Panel as the room being traced has it: cc_build, its tower's parts with it) */
+	uint64_t ccl = atomic_load(&g_ccl_bake);
+	struct cc_at cat;
+	cc_at_get(&g_cca_bake, &cat);
+	{
+		int o = snprintf(cc, sizeof cc, "DESK_GPU_PROBE_CC=%llu/%d", (unsigned long long)ccl,
+			cat.set);
+		for (int k = 0; k < DESK_CCT_COUNT && o > 0 && (size_t)o < sizeof cc; k++) {
+			o += snprintf(cc + o, sizeof cc - (size_t)o, "/%d/%d", cat.u[k], cat.s[k]);
+		}
+		/* (and the panel's) */
+		if (o > 0 && (size_t)o < sizeof cc) {
+			o += snprintf(cc + o, sizeof cc - (size_t)o, "/%d", cat.pset);
+		}
+		for (int k = 0; k < DESK_CCN_COUNT && o > 0 && (size_t)o < sizeof cc; k++) {
+			o += snprintf(cc + o, sizeof cc - (size_t)o, "/%d/%d", cat.pu[k], cat.ps[k]);
+		}
+		/* (and how big each is) */
+		for (int k = 0; k < DESK_CCZ_COUNT && o > 0 && (size_t)o < sizeof cc; k++) {
+			o += snprintf(cc + o, sizeof cc - (size_t)o, "/%d", cat.z[k]);
+		}
+		/* (and which of the tower's are on the panel) */
+		if (o > 0 && (size_t)o < sizeof cc) {
+			o += snprintf(cc + o, sizeof cc - (size_t)o, "/%d", cat.tp);
+		}
+	}
 	bool pin = node && *node
 		&& (size_t)snprintf(on, sizeof on, "DESK_GPU_NODE=%s", node) < sizeof on;
 	posix_spawn_file_actions_t fa;
@@ -5458,11 +7834,15 @@ static int room_gpu_trial_run(const char *node, char *why, size_t whysz)
 		size_t k = 0;
 		for (size_t i = 0; i < n; i++) {
 			if (strncmp(environ[i], "DESK_GPU_PROBE=", 15) != 0
+				&& strncmp(environ[i], "DESK_GPU_PROBE_CC=", 18) != 0
 				&& !(pin && strncmp(environ[i], "DESK_GPU_NODE=", 14) == 0)) {
 				envp[k++] = environ[i];
 			}
 		}
 		envp[k++] = probe;
+		if (ccl != CC_CODE_MADE || cat.set) {
+			envp[k++] = cc;
+		}
 		if (pin) {
 			envp[k++] = on;
 		}
@@ -5594,6 +7974,41 @@ __attribute__((constructor)) static void room_gpu_trial_child(void)
 	int fd = atoi(v);
 	g_rgpu.trial = true;
 	g_trial_fd = fd;
+	/* the Control Panel put together as the room the trial is for has it */
+	const char *cc = getenv("DESK_GPU_PROBE_CC");
+	if (cc && *cc) {
+		char *end = NULL;
+		uint64_t code = (uint64_t)strtoull(cc, &end, 10);
+		struct cc_at at = { 0 };
+		if (end && *end == '/') {
+			at.set = (int)strtol(end + 1, &end, 10);
+			for (int k = 0; k < DESK_CCT_COUNT && end && *end == '/'; k++) {
+				at.u[k] = (int)strtol(end + 1, &end, 10);
+				if (end && *end == '/') {
+					at.s[k] = (int)strtol(end + 1, &end, 10);
+				}
+			}
+			if (end && *end == '/') {
+				at.pset = (int)strtol(end + 1, &end, 10);
+				for (int k = 0; k < DESK_CCN_COUNT && end && *end == '/'; k++) {
+					at.pu[k] = (int)strtol(end + 1, &end, 10);
+					if (end && *end == '/') {
+						at.ps[k] = (int)strtol(end + 1, &end, 10);
+					}
+				}
+			}
+			for (int k = 0; k < DESK_CCZ_COUNT && end && *end == '/'; k++) {
+				at.z[k] = (int)strtol(end + 1, &end, 10);
+			}
+			if (end && *end == '/') {
+				at.tp = (int)strtol(end + 1, &end, 10);
+			}
+		}
+		atomic_store(&g_ccl_want, code);
+		atomic_store(&g_ccl_bake, code);
+		g_cca_want = g_cca_bake = at;
+		cc_latch(code, &at);
+	}
 	bool ok = room_gpu_trial_trace();
 	if (write(fd, ok ? "v1\n" : "v0\n", 3) != 3) {
 		_exit(2);
@@ -5726,12 +8141,19 @@ static void room_gpu_uniforms_one(struct desk_gpu *g, const struct room_ctx *ctx
 	float fov[2] = { (float)c->fov_x, (float)c->fov_y };
 	desk_gpu_set(g, "u_fov", fov, 2);
 	desk_gpu_set_int(g, "u_layer", ctx->layer);
+	/* where the lamp stands in this room (desk_set_lamp): not built in, so that moving it is the
+	 * room traced again, not the programs built again */
+	vec3 lp = ROOM_LAMP_POS0, la = ROOM_LAMP_AIM;
+	float lpv[3] = { (float)lp.x, (float)lp.y, (float)lp.z };
+	float lav[3] = { (float)la.x, (float)la.y, (float)la.z };
+	desk_gpu_set(g, "u_lamp_pos0", lpv, 3);
+	desk_gpu_set(g, "u_lamp_aim", lav, 3);
 	const struct {
 		const char *name;
 		double v;
 	} f[] = {
 		{ "u_open", g_room_open }, { "u_cc_out", g_cc_out }, { "u_cc_lid", g_cc_lid },
-		{ "u_pb_open", g_pb_open },
+		{ "u_pb_open", g_pb_open }, { "u_front_cc", g_front_cc }, { "u_front_pb", g_front_pb },
 		{ "u_zf", g_rm_zf }, { "u_aspect", g_rm_aspect }, { "u_sh_hx", g_rm_sh_hx },
 		{ "u_hx", g_rm_hx },
 	};
@@ -5743,6 +8165,60 @@ static void room_gpu_uniforms_one(struct desk_gpu *g, const struct room_ctx *ctx
 	float rot[2] = { (float)(g_cc_lid > 1.5 ? cos(CC_LID_SWING) : 1.0),
 		(float)(g_cc_lid > 1.5 ? sin(CC_LID_SWING) : 0.0) };
 	desk_gpu_set(g, "u_cc_rot", rot, 2);
+	/* where the things at the back stand in this room (back_at): what
+	 * room.glsl's RM_CC_X0, RM_PB_CX and gd_x are made of, as the C's are */
+	const struct back_at *bk = back_at();
+	float bdx[3], bb[3], pic[3], gdx[4], gdb[4];
+	_Static_assert(DESK_GADGET_COUNT == 4, "u_gd_dx is a vec4");
+	for (int i = 0; i < 3; i++) {
+		bdx[i] = (float)bk->dx[i];
+		bb[i] = (float)bk->b[i];
+		pic[i] = back_pictured(i) ? 1.0f : 0.0f;
+	}
+	for (int i = 0; i < 4; i++) {
+		/* (where it stands, as gadget_x has it: the shader adds the made x back) */
+		gdx[i] = (float)(gadget_x(&ROOM_GADGETS[i]) - ROOM_GADGETS[i].x_made);
+		gdb[i] = 0.0f;
+	}
+	desk_gpu_set(g, "u_back_dx", bdx, 3);
+	desk_gpu_set(g, "u_back_b", bb, 3);
+	desk_gpu_set(g, "u_back_pic", pic, 3);
+	desk_gpu_set(g, "u_gd_dx", gdx, 4);
+	desk_gpu_set(g, "u_gd_b", gdb, 4);
+	/* what the binders at each place in the row are bound in (desk_set_books, as latched) */
+	float bca[4], bcb[4], bcf = (float)place_cover(DESK_SHELF_COUNT);
+	for (int i = 0; i < 4; i++) {
+		bca[i] = (float)place_cover(i);
+		bcb[i] = (float)place_cover(4 + i);
+	}
+	desk_gpu_set(g, "u_bcov_a", bca, 4);
+	desk_gpu_set(g, "u_bcov_b", bcb, 4);
+	desk_gpu_set(g, "u_bcov_f", &bcf, 1);
+	float boa[4], bob[4];
+	for (int i = 0; i < 4; i++) {
+		boa[i] = (float)shelf_row_thing(i);
+		bob[i] = (float)shelf_row_thing(4 + i);
+	}
+	desk_gpu_set(g, "u_border_a", boa, 4);
+	desk_gpu_set(g, "u_border_b", bob, 4);
+	/* the drawer as long and deep as it is made now (desk_set_drawer, as latched) */
+	float drhx = (float)RM_DR_HX, drdeep = (float)RM_DR_DEEP;
+	desk_gpu_set(g, "u_dr_hx", &drhx, 1);
+	desk_gpu_set(g, "u_dr_deep", &drdeep, 1);
+	/* what the clock's case is made of (CK_MAT) */
+	{
+		const struct ck_mat *k = &CK_MAT[ck_case_now()];
+		float lo[3] = { (float)k->lo[0], (float)k->lo[1], (float)k->lo[2] };
+		float hi[3] = { (float)k->hi[0], (float)k->hi[1], (float)k->hi[2] };
+		float mx[3] = { (float)k->marble, (float)k->grain, (float)k->brush };
+		float mt[4] = { (float)k->rough, (float)k->rough_t, (float)k->coat, (float)k->coat_rough };
+		float mb[2] = { (float)k->metal, (float)k->bump };
+		desk_gpu_set(g, "u_ck_lo", lo, 3);
+		desk_gpu_set(g, "u_ck_hi", hi, 3);
+		desk_gpu_set(g, "u_ck_mix", mx, 3);
+		desk_gpu_set(g, "u_ck_mat", mt, 4);
+		desk_gpu_set(g, "u_ck_mb", mb, 2);
+	}
 	/* what the desk is made of, as the C has it (desk_wood_at) */
 	int wood = atomic_load(&g_wood_bake), stain = atomic_load(&g_stain_bake);
 	const struct wood *wd = &DESK_WOODS[wood];
@@ -5764,6 +8240,21 @@ static void room_gpu_uniforms_one(struct desk_gpu *g, const struct room_ctx *ctx
 	float late[2] = { (float)wd->late, (float)wd->dust };
 	desk_gpu_set(g, "u_wood_late", late, 2);
 	desk_gpu_set_int(g, "u_stain", stain);
+	/* and a desk not of timber: its sheet's numbers, as sheet_at has them */
+	const struct sheet_mat *sh = sheet_of(wood, stain);
+	desk_gpu_set_int(g, "u_sheet", sh ? 1 : 0);
+	if (sh) {
+		float lo[3] = { (float)sh->lo[0], (float)sh->lo[1], (float)sh->lo[2] };
+		float hi[3] = { (float)sh->hi[0], (float)sh->hi[1], (float)sh->hi[2] };
+		float fig[4] = { (float)sh->cloud, (float)sh->vein, (float)sh->brush, (float)sh->fleck };
+		float mat[4] = { (float)sh->rough, (float)sh->rough_t, (float)sh->coat, (float)sh->coat_rough };
+		float mb[2] = { (float)sh->metal, (float)sh->bump };
+		desk_gpu_set(g, "u_sh_lo", lo, 3);
+		desk_gpu_set(g, "u_sh_hi", hi, 3);
+		desk_gpu_set(g, "u_sh_fig", fig, 4);
+		desk_gpu_set(g, "u_sh_mat", mat, 4);
+		desk_gpu_set(g, "u_sh_mb", mb, 2);
+	}
 }
 
 static void room_gpu_uniforms(struct desk_gpu *g, const struct room_ctx *ctx)
@@ -6054,6 +8545,10 @@ struct rface {
 	unsigned char *own;      /* whose each texel is, at the first level */
 	const char *what;
 	bool trace;              /* no picture: what is behind it is traced */
+	bool trace0, fronted;    /* trace as it was made, once rf_front has looked (the post box's and
+	                          * the Control Panel's, traced while they step back) */
+	bool gone;               /* not there at all: what is behind it is laid (the post box and the
+	                          * Control Panel stepped back out of the bookcase's view, rf_front) */
 	bool clear;              /* nor anything: what is behind it is not in
 	                          * the sheet (the desk's top over the back of
 	                          * the drawer, in the drawer's) */
@@ -6278,7 +8773,7 @@ static void rf_case(struct rface_set *s)
 	}
 
 	for (int i = 0; i < SHELF_ROW; i++) {
-		const struct shelf_binder *b = &SHELF_BINDERS[i];
+		const struct shelf_binder *b = &ROW.b[i];
 		g_rf_at = v3(b->x, RM_BN_FOOT, RM_BN_ZC);
 		rf_box(s, "binder", v3(b->x, RM_BN_FOOT + b->h * 0.5, RM_BN_ZC),
 			v3(b->hw + 0.055, b->h * 0.5, RM_BN_DEPTH * 0.5),
@@ -6289,7 +8784,7 @@ static void rf_case(struct rface_set *s)
 	rf_box(s, "book", v3(RM_BK_X, RM_BN_FOOT + RM_BK_H * 0.5, RM_BK_ZC + 0.06),
 		v3(RM_BK_HW, RM_BK_H * 0.5, RM_BK_D * 0.5 + 0.06),
 		RF_PZ | RF_PY | RF_PX | RF_NX, o0, 0.0, 0.15, 0.40);
-	double x0 = RM_BK_X0 + 2.0 * RM_BK_HW + 0.15;
+	double x0 = ROW.run_x0;
 	double run = hx - RM_SH_SIDE - x0;
 	if (run > 2.0) {
 		for (int i = 0; i < 3; i++) {
@@ -6411,24 +8906,25 @@ static void rf_gadgets(struct rface_set *s, int layer)
 	for (int i = 0; i < DESK_GADGET_COUNT; i++) {
 		const struct room_gadget *g = &ROOM_GADGETS[i];
 		bool up = gadget_upright(g);
-		if ((up && layer != 3) || (i == DESK_GADGET_CLOCK && layer == 1)) {
+		if ((up && layer != 3) || (i == DESK_GADGET_CLOCK && layer == 1
+			&& back_pictured(DESK_BACK_CLOCK))) {
 			continue;
 		}
-		double gz = gadget_z(g), base = g->foot + g->plinth;
+		double gz = gadget_z(g), base = g->foot + g->plinth, gx = gadget_x(g);
 		if (!up) {
 			/* a box, the well of its glass let into the top */
-			g_rf_at = v3(g->x, 0, gz);
+			g_rf_at = v3(gx, 0, gz);
 			g_rf_two = true;
-			rf_box(s, "gd-tray", v3(g->x, g->h * 0.5, gz), v3(g->hx, g->h * 0.5, g->hz),
+			rf_box(s, "gd-tray", v3(gx, g->h * 0.5, gz), v3(g->hx, g->h * 0.5, g->hz),
 				RF_PY | RF_PZ | RF_PX | RF_NX, o0, 0.0, 0.05, 0.30);
 			g_rf_two = false;
 			continue;
 		}
 		bool tent = g->kind == GADGET_TENT;
-		g_rf_at = v3(g->x, g->foot, gz);
+		g_rf_at = v3(gx, g->foot, gz);
 		/* the stand, both its steps */
 		double sd = tent ? cal_depth(g) * 0.5 : g->hz;
-		rf_box(s, "gd-stand", v3(g->x, g->foot + g->plinth * 0.51, tent ? gz - sd : gz),
+		rf_box(s, "gd-stand", v3(gx, g->foot + g->plinth * 0.51, tent ? gz - sd : gz),
 			v3(g->hx + 0.34, g->plinth * 0.51, sd + 0.46), RF_PZ | RF_PY | RF_PX | RF_NX,
 			o0, 0.0, 0.06, 0.34);
 		if (!tent) {
@@ -6436,7 +8932,7 @@ static void rf_gadgets(struct rface_set *s, int layer)
 			 * round it, its top and its sides no deeper than the well the
 			 * dial is in starts -- what is under that rim, looked down at,
 			 * is not there */
-			vec3 b = v3(g->x, base, gz), c = vadd(b, v3(0, g->h * 0.5, 0));
+			vec3 b = v3(gx, base, gz), c = vadd(b, v3(0, g->h * 0.5, 0));
 			vec3 e = v3(g->hx, g->h * 0.5, g->hz);
 			rf_box_rx(s, "gd-block", c, e, RF_PZ, b, -g->tilt, 0.05, g->hz);
 			rf_box_rx(s, "gd-block", c, e, RF_PY | RF_PX | RF_NX, b, -g->tilt, 0.05,
@@ -6459,7 +8955,7 @@ static void rf_gadgets(struct rface_set *s, int layer)
 		 * along from the bookcase's height, is the front board's face's) */
 		double y1 = base + (H + 0.12) * cos(g->tilt) + 0.30 * sin(g->tilt);
 		double z1 = gz + 0.15, z0 = gz - cal_depth(g) - 0.15;
-		rf_box(s, "gd-tent-end", v3(g->x, (base + y1) * 0.5, (z0 + z1) * 0.5),
+		rf_box(s, "gd-tent-end", v3(gx, (base + y1) * 0.5, (z0 + z1) * 0.5),
 			v3(hx, (y1 - base) * 0.5, (z1 - z0) * 0.5), RF_PX | RF_NX, o0, 0.0, 0.04, 0.14);
 		g_rf_relief = true;
 	}
@@ -6588,6 +9084,32 @@ static void rf_pose(struct rface_set *s)
 		f->o = vadd(f->o, d);
 		f->at = vadd(f->at, d);
 		f->pose = dz;
+	}
+}
+
+/* The post box and the Control Panel stepped back into the desk for the bookcase (front_set: back
+ * past the desk's far edge, where they go into it). Gone into it, at the bookcase's view itself,
+ * they are not there at all, and the board and the desk behind them are laid from the bookcase's
+ * pack, which is pictured with them gone (desk_room_faces_bake). On the way there their faces are
+ * traced, from where they are -- the trace has them going into the edge -- rather than laid where
+ * their own packs picture them, standing in front of the lower board. Their light was worked out
+ * with the rest when the room's faces were made (rf_room_light), as they are laid again once back.
+ * (2026-12-21) */
+static void rf_front(struct rface_set *s)
+{
+	bool gone = g_front_pose >= 0.999;
+	bool away = g_front_pose > 0.0 && !gone;
+	for (int i = 0; i < s->n; i++) {
+		struct rface *f = &s->f[i];
+		if (!f->what || (strncmp(f->what, "cc-", 3) && strncmp(f->what, "pb-", 3))) {
+			continue;
+		}
+		if (!f->fronted) {
+			f->trace0 = f->trace;
+			f->fronted = true;
+		}
+		f->trace = f->trace0 || away;
+		f->gone = gone;
 	}
 }
 
@@ -7556,6 +10078,7 @@ static void lit_split(const double c[3], const double l[3], const double a[3], d
  * a fifth too bright). Made once for each picture, whatever wood the desk
  * is to be. */
 #define RELIT_CELLS 4.0   /* cells to the unit */
+#define RELIT_METAL 12.0  /* a metal's shine against walnut's lacquer's, for its colour (desk_relight) */
 #define RELIT_SUB 4       /* and points a side of each, where it is looked at */
 struct relit_map {
 	const struct rface *f;   /* the face whose pictures these are of */
@@ -7724,14 +10247,43 @@ static bool desk_relight(const struct rface *pf, double a, double b, vec3 p, vec
 	if (!rm || !relit_at(rm, a, b, l4)) {
 		return false;
 	}
+	const struct sheet_mat *sh = sheet_of(atomic_load_explicit(&g_wood_bake, memory_order_relaxed),
+		atomic_load_explicit(&g_stain_bake, memory_order_relaxed));
+	if (sh) {
+		/* A sheet has no boards: the light worked out against walnut's has its seams in it,
+		 * each the width of a cell -- taken with the cells either side of it, across them. */
+		double side[4];
+		for (int e = -1; e <= 1; e += 2) {
+			if (relit_at(rm, a + e * 1.0 / rm->w, b, side)) {
+				for (int q = 0; q < 4; q++) {
+					l4[q] += side[q];
+				}
+			} else {
+				for (int q = 0; q < 4; q++) {
+					l4[q] += l4[q] / 1.0;
+				}
+			}
+		}
+		for (int q = 0; q < 4; q++) {
+			l4[q] /= 3.0;
+		}
+	}
 	vec3 a1 = desk_albedo_at(p, n, mid, false);
 	vec3 amb = vadd(sh_irradiance(n), shelf_lamp_at(p, n));
 	const double now[3] = { a1.x, a1.y, a1.z };
 	const double la[3] = { amb.x, amb.y, amb.z };
 	const double lk[3] = { LIT_KEY_COL.x, LIT_KEY_COL.y, LIT_KEY_COL.z };
+	/* A metal has no colour of its own under its shine: half of it here the room and the
+	 * lamp given back, in its colour -- what walnut's lacquer gave back of them, as much more as a
+	 * metal gives back than a lacquer does -- and half as a paint of its colour would be: the
+	 * lacquer's shine is not where a metal's is, and all of it given back put walnut's seams and
+	 * grain into it. */
+	double metal = sh ? sh->metal * 0.5 : 0.0;
 	for (int i = 0; i < 3; i++) {
-		rest[i] = la[i] * (l4[0] * now[i] + l4[1]);
-		key[i] = lk[i] * (l4[2] * now[i] + l4[3]);
+		rest[i] = la[i] * ((1.0 - metal) * l4[0] * now[i] + l4[1] * (1.0 + metal * (RELIT_METAL * now[i]
+			- 1.0)));
+		key[i] = lk[i] * ((1.0 - metal) * l4[2] * now[i] + l4[3] * (1.0 + metal * (RELIT_METAL * now[i]
+			- 1.0)));
 	}
 	return true;
 }
@@ -7744,7 +10296,7 @@ static void rf_lay_row(void *p, int y)
 	int hw = ctx->hw, hh = ctx->hh;
 	const unsigned char *only = A->only ? A->only + (size_t)y * hw : NULL;
 	/* a desk not as it was made: its samples relit (desk_relight) */
-	bool other_desk = bake_look() != 0;
+	bool other_desk = LOOK_WOOD(bake_look()) != 0;
 	/* the console's sheet with its lid up (room_bare_make) */
 	bool lid_up = ctx->layer == 4 && g_cc_lid > 1.5;
 	if (only && !memchr(only, 1, (size_t)hw)) {
@@ -7771,7 +10323,7 @@ static void rf_lay_row(void *p, int y)
 	for (int i = 0; i < A->s->n; i++) {
 		const struct rface *f = &A->s->f[i];
 		const int *bx = A->box[i];
-		if ((!f->lv && !f->trace && !f->src && !f->clear) || y < bx[1] || y > bx[3]) {
+		if (f->gone || (!f->lv && !f->trace && !f->src && !f->clear) || y < bx[1] || y > bx[3]) {
 			continue;
 		}
 		bool relief = rf_relief(f);
@@ -8560,6 +11112,9 @@ static void room_film_pose(int which, double u)
 	if (which == DESK_VIEW_POST) {
 		g_pb_open = smoothstepf(0.42, 0.96, u);
 	}
+	/* and the post box and the Control Panel step out of the bookcase's way as the eye goes up to
+	 * it, done by the time they would be in front of its lower board */
+	front_set(which == DESK_VIEW_SHELF ? smoothstepf(0.06, 0.62, u) : 0.0);
 }
 
 static cairo_surface_t *room_bake_film(int w, int h, int which)
@@ -9018,6 +11573,44 @@ static struct rface_set *rf_room_get(int layer)
 		|| !rf_wanted()) {
 		return NULL;
 	}
+	/* The packs have the things at the back where they were made: the
+	 * views' each where it was made, so in another order their sheets are
+	 * traced instead (on a machine with no GPU, a while: 2026-12-12,
+	 * no packs of the other orders). The desk's own has none of them,
+	 * because they are pictures over it -- wherever they stand, while there
+	 * are pictures of each there. The drawer's has none either. */
+	if (layer == 1 ? atomic_load(&g_back_missing) != 0
+		: layer != 2 && back_at() != &BACK_AT[0]) {
+		return NULL;
+	}
+	/* The bookcase's pack is pictured with the post box and the Control Panel stepped back out of
+	 * its lower board's way (front_set, as made: shelf_front = away; 2026-12-21). With the post box
+	 * brought forward instead, its view is traced. */
+	if (layer == 3 && atomic_load(&g_front_bake) == DESK_SHELF_FRONT_FORWARD) {
+		return NULL;
+	}
+	/* and the binders where and as they were made (desk_set_books): in another order or another
+	 * colour, the views that show them are traced too */
+	if (layer != 1 && layer != 2
+		&& books_look3(atomic_load(&g_books_bake), atomic_load(&g_covers_bake), atomic_load(&g_things_bake),
+			atomic_load(&g_ends_bake)) != 0) {
+		return NULL;
+	}
+	/* and the drawer as long and deep as it was made: the desk's own sheet has its face, the
+	 * drawer's its inside */
+	if (drawer_look(atomic_load(&g_dr_hx_bake), atomic_load(&g_dr_deep_bake)) != 0) {
+		return NULL;
+	}
+	/* and the Control Panel put together as it was made (cc_build): the views that show it are
+	 * traced otherwise */
+	if (!cc_bake_made()) {
+		return NULL;
+	}
+	/* and the clock's case of what it was made of (2026-12-16): the views show it traced; the desk's
+	 * own sheet and the drawer's have none of it */
+	if (layer != 1 && layer != 2 && ck_case_now() != DESK_CKC_BAKELITE) {
+		return NULL;
+	}
 	if (!rf_pack_get(layer)) {
 		return NULL;
 	}
@@ -9073,6 +11666,7 @@ static struct rface_set *rf_room_get(int layer)
 		g_rf_room_hx[layer] = hx;
 	}
 	rf_pose(s);
+	rf_front(s);
 	return s;
 }
 
@@ -9470,8 +12064,11 @@ static void room_render_views(struct room_render *rr)
 	g_room_open = 1.0;
 	g_cc_out = 0.0;
 	g_pb_open = 0.0;
+	/* (the post box and the Control Panel out of its lower board's way) */
+	front_set(1.0);
 	rest_part(w, h, 0);
 	rr->shelf = room_bake(3, w, h, &rr->shelf_cam, rr->shelf_ids);
+	front_set(0.0);
 	const char *by_shelf = room_by();
 	if (!room_stopping()) {
 		room_views_up(rr, 1u << DESK_VIEW_SHELF);
@@ -9481,6 +12078,7 @@ static void room_render_views(struct room_render *rr)
 	 * once it has come out */
 	t[1] = room_now();
 	room_cam_console(aspect, &rr->console_cam);
+	cc_cam_made(&rr->console_cam, 1.0, aspect, &rr->console_eye);
 	g_room_open = 0.0;
 	g_cc_out = 1.0;
 	rest_part(w, h, 1);
@@ -9840,6 +12438,7 @@ static struct room_render *room_cache_load_desk(int w, int h, int hq, int q)
 	drawer_items_build();
 	room_cam_shelf((double)w / (double)h, &rr->shelf_cam);
 	room_cam_console((double)w / (double)h, &rr->console_cam);
+	cc_cam_made(&rr->console_cam, 1.0, (double)w / (double)h, &rr->console_eye);
 	room_cam_post((double)w / (double)h, &rr->post_cam);
 	room_cam_build((double)w / (double)h, &rr->cam);
 	return rr;
@@ -10198,8 +12797,8 @@ static bool room_bare_load(struct room_render *rr, int hq, int q)
  * on its hinge -- what is under it, the lid's underside, and the shadow it throws. */
 static void room_bare_make(struct room_render *rr, int hq, int q, bool keep)
 {
-	if (room_bare_load(rr, hq, q)) {
-		return;
+	if (CC_CLASSIC || room_bare_load(rr, hq, q)) {
+		return;   /* (the set as v0.1 had it has no lid: its glass is drawn, not traced) */
 	}
 	int w = rr->w, h = rr->h;
 	size_t n = (size_t)w * h;
@@ -10275,6 +12874,7 @@ static bool room_render_films(struct room_render *rr, int hq, int q, double took
 		/* each film opens its own door as it goes; the others stay shut */
 		g_cc_out = 0.0;
 		g_pb_open = 0.0;
+		front_set(0.0);
 		g_room_gentle = true;
 		cairo_surface_t *f = room_bake_film(w, h, v);
 		g_room_gentle = false;
@@ -10295,6 +12895,7 @@ static bool room_render_films(struct room_render *rr, int hq, int q, double took
 	}
 	g_cc_out = 0.0;
 	g_pb_open = 0.0;
+	front_set(0.0);
 	/* the desk camera owns the aspect-derived geometry; put it back */
 	struct room_cam desk;
 	room_cam_build((double)w / (double)h, &desk);
@@ -10435,6 +13036,37 @@ static const char *const ROOM_LEVEL_NAME[DESK_GFX_COUNT] = { "2D", "Low", "Mediu
  * is the one it is instead if this turns out to be the first room on a
  * machine whose GPU can follow the screen (room_warm). */
 static void room_cases_ready(double aspect, double hx);
+
+/* What the tracing let go, given back to the machine once a room is made (2026-12-19): glibc
+ * keeps what is freed in the arena of the thread that freed it, and each hand that traces has one, so
+ * after the room was traced again -- another lamp, another wood -- the desk was seen to hold 130 to
+ * 390 MB more than it used (482 -> 874 MB over four lamps, 367 MB once trimmed; and as much after the
+ * first room at login, measured in a lab run of its own). Outside the render lock, on the thread that
+ * made the room; said in the log, with how long it took. */
+static long room_resident_kb(void)
+{
+	long pages = 0, resident = 0;
+	FILE *f = fopen("/proc/self/statm", "r");
+	if (f) {
+		if (fscanf(f, "%ld %ld", &pages, &resident) != 2) {
+			resident = 0;
+		}
+		fclose(f);
+	}
+	return resident * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+static void room_give_back(void)
+{
+#ifdef __GLIBC__
+	long before = room_resident_kb();
+	double t0 = room_now();
+	malloc_trim(0);
+	long after = room_resident_kb();
+	room_log("the memory the tracing let go given back: %ld MB of %ld, in %.0f ms",
+		(before - after) / 1024, before / 1024, (room_now() - t0) * 1000.0);
+#endif
+}
 
 static void room_build_now(int cw, int ch, int hq, int wcw, int wch, int whq, int q)
 {
@@ -10600,7 +13232,7 @@ static void room_build_now(int cw, int ch, int hq, int wcw, int wch, int whq, in
 			/* no films at this level (2D): only the console's lid was being
 			 * made, and there is no frame size to divide out. Said without
 			 * one, for a session ending while the lid was made had the
-			 * desk divide by nothing here (B28, 2026-12-04) */
+			 * desk divide by nothing here (2026-12-04) */
 			if (!whole) {
 				room_log("the console's lid let go part way: %s", room_stopping()
 					? "the session is ending" : "another room is wanted");
@@ -10628,6 +13260,7 @@ static void room_build_now(int cw, int ch, int hq, int wcw, int wch, int whq, in
 	g_room_warming = 0;
 	pthread_mutex_unlock(&g_room_lock);
 	pthread_mutex_unlock(&g_render_lock);
+	room_give_back();
 }
 
 bool desk_scene_first_run(void)
@@ -11596,6 +14229,10 @@ bool desk_room_faces_bake(const char *out, int w, int layer)
 	if (ok) {
 		g_rm_hx = bh;
 		int nc = rf_view_cams(which, ba, w, cams, camw);
+		/* the bookcase as it is looked at: the post box and the Control Panel stepped back into
+		 * the desk out of its lower board's way (front_set, the way it is made), in the room
+		 * just set up -- their own faces are traced, but not the light they would take from it */
+		front_set(layer == 3 ? 1.0 : 0.0);
 		printf("the room: %.2f to 1, desk %.1f wide: case %.1f wide\n", ba, 2.0 * bh,
 			2.0 * g_rm_sh_hx);
 		rf_layer(fs, layer);
@@ -11660,6 +14297,7 @@ bool desk_room_faces_bake(const char *out, int w, int layer)
 		}
 		g_rm_hx = one ? bh : 28.44;
 		nc = rf_view_cams(which, one ? ba : 1.6, w, cams, camw);
+		front_set(1.0);
 		printf("the desk: %.1f wide, %.1f deep\n", 2.0 * g_rm_hx, RM_ZN - RM_ZF);
 		rf_layer(desk, layer);
 		for (int i = 0; i < desk->n; i++) {
@@ -11688,6 +14326,7 @@ bool desk_room_faces_bake(const char *out, int w, int layer)
 	free(desk);
 	struct room_cam dc;
 	room_cam_build(1.6, &dc);
+	front_set(0.0);
 	g_room_open = open0;
 	g_cc_out = cc0;
 	g_pb_open = pb0;
@@ -11760,6 +14399,9 @@ bool desk_room_faces_test(int w, int h, const char *dir)
 	/* DESK_FACES_FILM: the move up to the bookcase as well, frame by frame,
 	 * with the drawer shut as it is for the move */
 	bool film = getenv("DESK_FACES_FILM") != NULL;
+	/* the bookcase as it is looked at, the post box and the Control Panel stepped back
+	 * (front_set), as its pack is pictured; the move starts with them in front */
+	front_set(layer == 3 && !film ? 1.0 : 0.0);
 	if (film) {
 		g_room_open = 0.0;
 	}
@@ -11920,6 +14562,8 @@ bool desk_room_faces_test(int w, int h, const char *dir)
 		struct room_ctx cl = ct;
 		cl.hi = hl;
 		cl.idhi = il;
+		/* (as the desk lays them: the post box and the Control Panel traced while they step back) */
+		rf_front(fs);
 		t0 = room_now();
 		rf_lay_sheet(fs, &cl, need);
 		double t_lay = room_now() - t0;
@@ -12035,6 +14679,7 @@ bool desk_room_faces_test(int w, int h, const char *dir)
 	/* the desk camera owns the aspect-derived geometry; put it back */
 	struct room_cam desk;
 	room_cam_build(aspect, &desk);
+	front_set(0.0);
 	g_room_open = open0;
 	g_cc_out = cc0;
 	g_pb_open = pb0;
@@ -12107,6 +14752,7 @@ bool desk_room_selftest(int w, int h, const char *dir)
 		g_pb_open = SHEETS[k].pb;
 		g_cc_lid = SHEETS[k].lid;
 		g_room_layer = SHEETS[k].layer;
+		front_set(SHEETS[k].layer == 3 ? 1.0 : 0.0);
 
 		struct room_ctx cg = { 0 }, cc = { 0 };
 		cg.hi = hg;
@@ -12183,6 +14829,7 @@ bool desk_room_selftest(int w, int h, const char *dir)
 	g_cc_out = cc0;
 	g_pb_open = pb0;
 	g_cc_lid = 1.0;
+	front_set(0.0);
 	pthread_mutex_unlock(&g_render_lock);
 	printf("\ncov/own: samples that hit something else, or belong to something\n"
 		"else. col: samples more than 4%% apart. worst: the largest relative\n"
@@ -12453,7 +15100,7 @@ static void show_text_as(cairo_t *cr, enum desk_font role, const char *s, double
 	desk_font_select(cr, role, s, bold, false);
 	cairo_set_font_size(cr, size);
 	cairo_text_extents_t ext;
-	cairo_text_extents(cr, s, &ext);
+	desk_text_extents(cr, s, &ext);
 	double tx = x;
 	if (align == 0) {
 		tx = x - ext.width * 0.5 - ext.x_bearing;
@@ -12462,7 +15109,7 @@ static void show_text_as(cairo_t *cr, enum desk_font role, const char *s, double
 	}
 	cairo_set_source_rgba(cr, r, g, b, a);
 	cairo_move_to(cr, tx, y);
-	cairo_show_text(cr, s);
+	desk_text_show(cr, s);
 	cairo_restore(cr);
 }
 
@@ -12487,7 +15134,7 @@ static void show_text_fit_to(cairo_t *cr, enum desk_font role, const char *s, do
 	for (int i = 0; i < 24; i++) {
 		cairo_set_font_size(cr, use);
 		cairo_text_extents_t ext;
-		cairo_text_extents(cr, s, &ext);
+		desk_text_extents(cr, s, &ext);
 		if (ext.width <= max_w || use < size * least) {
 			break;
 		}
@@ -13677,7 +16324,7 @@ static void sheet_edge(cairo_t *cr, double x, double y, double w, double h)
 }
 
 void desk_draw_window_frame(cairo_t *cr, double x, double y, double w, double h,
-	const char *title, bool focused, int hover_btn, bool with_shadow)
+	const char *title, bool focused, int title_clear, bool with_shadow)
 {
 	double r = DESK_RADIUS;
 	if (with_shadow) {
@@ -13705,14 +16352,13 @@ void desk_draw_window_frame(cairo_t *cr, double x, double y, double w, double h,
 	cairo_line_to(cr, x + w - 16.0, rule_y + 3.5);
 	cairo_stroke(cr);
 	if (title) {
-		/* clear of the turned-down corner at the right, and centred on
-		 * what is left */
-		double room = w - 32.0 - 60.0;
+		/* clear of the turned-down corner at the right (and of the marks
+		 * printed by it, title_clear more), and centred on what is left */
+		double room = w - 32.0 - 60.0 - fmax(title_clear, 0);
 		show_text_fit_as(cr, DESK_FONT_PRINT, title, x + 16.0 + room * 0.5,
 			y + DESK_TITLE_H * 0.5 + 3.0,
 			14.0, true, 0.20, 0.16, 0.12, 0.52 + 0.40 * ink, 0, room);
 	}
-	(void)hover_btn;
 	cairo_restore(cr);
 
 	sheet_edge(cr, x, y, w, h);
@@ -13741,40 +16387,286 @@ void desk_draw_window_mount(cairo_t *cr, double x, double y, double w, double h,
  * (B, s); the flap is the triangle below and left of it, its tip at
  * (B - s, s); the triangle above and right of it is where the paper was,
  * and shows whatever is under it -- the desk, another sheet -- which the
- * compositor lays in before the flap goes over (desk_paint_room_at). */
+ * compositor lays in before the flap goes over (desk_paint_room_at).
+ *
+ * A sheet's own corner, turned up to be read, is not folded flat (2026-12-16): it is peeled back the way the page of a map is, to what is under
+ * it -- the paper goes up over a roll standing on the fold and comes back
+ * down over the sheet, so the flap is that much less and what was under the
+ * corner shows past the roll (struct curl_at). */
 
-void desk_curl_sizes(int screen_w, int screen_h, double *rest, double *open)
+static double word_width(cairo_t *cr, const char *s, double size);
+
+static const char *const CURL_WORDS[DESK_CURL_ITEMS] = { "Fold", "Unfold", "Paperweight",
+	"Tracing paper", "Favorite", "Photocopy", "Discard" };
+/* and what a line says instead, the sheet being so already (desk_draw_curl) */
+static const char *const CURL_ALT[DESK_CURL_ITEMS] = { NULL, "Refold", "Lift the weight",
+	"Plain paper", "Unfavorite", NULL, NULL };
+/* corner_style classic (as v0.1 had it): its three lines, of the seven */
+static const int CURL_CLASSIC[3] = { DESK_CURL_FOLD, DESK_CURL_UNFOLD, DESK_CURL_DISCARD };
+static int curl_classic_of(int item)
+{
+	for (int k = 0; k < 3; k++) {
+		if (CURL_CLASSIC[k] == item) {
+			return k;
+		}
+	}
+	return -1;
+}
+
+/* How what is on the back of a corner is laid out. Words: each beside its mark, the letters as high as
+ * the flap turned all the way up * fk (11 to 21 pixels), a line every row of them. Marks (a sheet too
+ * small for the words): the marks alone, in rows from the tip (curl_mark_at). faint: per instruction,
+ * printed faint and not to be pressed, or NULL. roll, rest, curled: as struct desk_curl_look. */
+struct curl_lay {
+	double fk, row;
+	bool marks;
+	const bool *faint;
+	double roll, rest;
+	bool curled;
+};
+/* as a letter's corner and a binder sheet's have it, and a sheet's had it with four lines */
+static const struct curl_lay CURL_LAY_MADE = { 0.084, 2.0, false, NULL, 0.0, 0.0, false };
+#define CURL_MADE_OPEN 151.0   /* the corner of four, turned up as far as it went, in points */
+#define CURL_ROW 1.85          /* a sheet's lines now, to the letters' size: seven of them */
+#define CURL_MARK 12.5         /* a mark, with marks alone, in points at the corner's own turn */
+#define CURL_MARK_GAP 4.5      /* between two */
+#define CURL_MARK_PAD 6.0      /* from the edges of the flap */
+/* A sheet's corner turned all the way up: the radius of its roll, to the flap that comes back over the
+ * sheet (2026-12-16). */
+#define CURL_ROLL 0.11
+/* corner_style simple's corner at rest, a little curled up all the time, in points -- and the roll
+ * it has, to how far it is turned: not creased, curling */
+#define CURL_CURLED_REST 26.0
+#define CURL_CURLED_ROLL 0.15
+/* corner_style classic's, as v0.1 had it: turned down 19 points, up 151 */
+#define CURL_CLASSIC_REST 19.0
+#define CURL_CLASSIC_OPEN 151.0
+
+/* How far a sheet's corner is turned up for all of its lines to be read (2026-12-16, seven of them): as
+ * far as the longest of what each line can say wants -- at the size the four were printed at, turned up
+ * 151 points, and none of them squeezed to less than 0.78 of it -- and never less than that. In points;
+ * measured again when the desk's language changes. */
+static double curl_words_need(void)
+{
+	static double need;
+	static int lang = -1;
+	int now = (int)desk_lang_get();
+	if (lang == now && need > 0.0) {
+		return need;
+	}
+	lang = now;
+	cairo_surface_t *one = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+	cairo_t *cr = cairo_create(one);
+	double fs = CURL_MADE_OPEN * 0.084, lh = fs * CURL_ROW, pad = fs * 1.05;
+	double s = CURL_MADE_OPEN;
+	for (int i = 0; i < DESK_CURL_ITEMS; i++) {
+		double w = word_width(cr, TR(CURL_WORDS[i]), fs);
+		if (CURL_ALT[i]) {
+			w = fmax(w, word_width(cr, TR(CURL_ALT[i]), fs));
+		}
+		/* (curl_item_at: the line's room at the top of its letters, less its mark, as curl_draw
+		 * prints it) */
+		int row = DESK_CURL_ITEMS - 1 - i;
+		s = fmax(s, pad + row * lh + fs + pad * 0.6 + fs * 0.92 * 1.45 + w * 0.78 + 2.0);
+	}
+	cairo_destroy(cr);
+	cairo_surface_destroy(one);
+	need = fmin(s, 260.0);
+	return need;
+}
+
+/* The letters of a sheet's corner, to how far it is turned up: as the four were at 151 points. */
+static struct curl_lay curl_lay_sheet(const struct desk_curl_look *look, const bool *faint)
+{
+	struct curl_lay l = { 0.084 * CURL_MADE_OPEN / curl_words_need(), CURL_ROW, look->marks, faint,
+		fmax(look->roll, 0.0), fmax(look->rest, 0.0), look->curled };
+	return l;
+}
+
+/* The marks alone: how many on each row, from the tip up -- as few rows as hold them, the lowest as
+ * full as it goes, a corner's back being widest at its tip -- and how far the corner is turned up for
+ * them, in points. Worked out once for the seven. */
+#define CURL_MARK_ROWS 6
+static double curl_marks_need(int counts[CURL_MARK_ROWS], int *rows)
+{
+	static int c[CURL_MARK_ROWS], nr;
+	static double need;
+	if (need <= 0.0) {
+		const double z = CURL_MARK, g = CURL_MARK_GAP, p = CURL_MARK_PAD;
+		for (double s = 40.0; s < 300.0 && need <= 0.0; s += 0.5) {
+			int left = DESK_CURL_ITEMS, r = 0;
+			memset(c, 0, sizeof c);
+			for (; r < CURL_MARK_ROWS && left > 0; r++) {
+				/* the row's top, and the fold there: what is between it and the pad */
+				double top = s - p - z - r * (z + g);
+				int cap = (int)floor((top - p - p * 0.5 + g) / (z + g));
+				if (cap <= 0) {
+					break;
+				}
+				c[r] = cap < left ? cap : left;
+				left -= c[r];
+			}
+			if (left == 0) {
+				need = s;
+				nr = r;
+			}
+		}
+		if (need <= 0.0) {
+			need = 300.0;   /* (never: seven fit long before) */
+			nr = 1;
+			c[0] = DESK_CURL_ITEMS;
+		}
+	}
+	if (counts) {
+		memcpy(counts, c, sizeof c);
+	}
+	if (rows) {
+		*rows = nr;
+	}
+	return need;
+}
+
+void desk_curl_sizes(int screen_w, int screen_h, enum desk_curl_kind kind, double *rest,
+	double *open, double *roll)
 {
 	/* in points, like everything else laid over the desk */
 	(void)screen_h;
 	double k = desk_px_per_pt(screen_w);
-	*rest = fmax(19.0 * k, 12.0);
-	*open = fmax(151.0 * k, 120.0);
+	if (kind == DESK_CURL_CLASSIC) {
+		/* as v0.1 had it: folded flat, three lines */
+		*rest = fmax(CURL_CLASSIC_REST * k, 12.0);
+		*open = fmax(CURL_CLASSIC_OPEN * k, 120.0);
+		*roll = 0.0;
+		return;
+	}
+	*rest = kind == DESK_CURL_CURLED ? fmax(CURL_CURLED_REST * k, 16.0) : fmax(19.0 * k, 12.0);
+	/* the flap that comes back over the sheet is what its back has to say wants; the roll the paper
+	 * goes over on the way is on top of that */
+	double flap;
+	if (kind == DESK_CURL_MARKS) {
+		double need = curl_marks_need(NULL, NULL);
+		flap = fmax(need * k, need * 0.8);
+	} else {
+		double need = curl_words_need();
+		flap = fmax(need * k, 120.0 * need / CURL_MADE_OPEN);
+	}
+	*roll = flap * CURL_ROLL;
+	*open = flap + M_SQRT2 * M_PI * *roll;
 }
 
-static const char *const CURL_WORDS[DESK_CURL_ITEMS] = { "Fold", "Unfold", "Discard" };
+/* The roll a corner goes over, turned s of the way to open: none at rest (a corner turned down a little
+ * is creased, not rolled; corner_style simple's, always a little up, has a roll of its own), all of it
+ * turned up -- and never so much that it takes all of the paper there is. */
+static double curl_roll(double s, double open, const struct curl_lay *lay)
+{
+	if (lay->roll <= 0.0 || s <= 0.0) {
+		return 0.0;
+	}
+	double r0 = lay->curled ? lay->rest * CURL_CURLED_ROLL : 0.0;
+	double r;
+	if (s < lay->rest) {
+		r = r0 * s / fmax(lay->rest, 1.0);
+	} else {
+		double u = open > lay->rest + 1.0 ? fmin((s - lay->rest) / (open - lay->rest), 1.0) : 1.0;
+		r = r0 + (fmax(lay->roll, r0) - r0) * u * u * (3.0 - 2.0 * u);
+	}
+	return fmin(r, s * 0.80 / (M_SQRT2 * M_PI));
+}
+
+double desk_curl_roll_at(double s, double open, const struct desk_curl_look *look)
+{
+	struct curl_lay lay = CURL_LAY_MADE;
+	lay.roll = look ? look->roll : 0.0;
+	lay.rest = look ? look->rest : 0.0;
+	lay.curled = look && look->curled;
+	return curl_roll(s, open, &lay);
+}
+
+/* Where everything is on a corner turned s of the way to open, in its box B square (the sheet's corner
+ * itself at (B, 0)). The fold runs from (B - s, 0) on the top edge to (B, s) on the right one: where the
+ * paper leaves the sheet. Folded flat, the flap is the triangle the fold cuts off turned over about it,
+ * its tip at (B - s, s). Rolled, the paper goes up over a roll of radius r standing on the fold, and
+ * comes back down flat over the sheet: the roll takes pi r of it, so the flap is that much less -- legs
+ * f = s - sqrt2 pi r, its long side along the fold, from (px, py) to (qx, qy), its tip at (tx, ty) --
+ * and seen from above the roll is a strip r wide outside the fold, past which what was under the
+ * corner shows. */
+struct curl_at {
+	double B, s, r;
+	double f, f_open;     /* the flap's legs now, and turned all the way up */
+	double mx, my, S;     /* the middle of the fold, and from it to the corner */
+	double px, py, qx, qy, tx, ty;
+};
+
+static struct curl_at curl_geo(double B, double s, double open, const struct curl_lay *lay)
+{
+	struct curl_at g;
+	g.B = B;
+	g.s = s;
+	g.r = curl_roll(s, open, lay);
+	g.f = s - M_SQRT2 * M_PI * g.r;
+	g.f_open = open - M_SQRT2 * M_PI * curl_roll(open, open, lay);
+	g.mx = B - s * 0.5;
+	g.my = s * 0.5;
+	g.S = s / M_SQRT2;
+	if (g.r <= 0.0) {
+		g.px = B - s;
+		g.py = 0.0;
+		g.qx = B;
+		g.qy = s;
+		g.tx = B - s;
+		g.ty = s;
+	} else {
+		double h = g.f * 0.5;
+		g.px = g.mx - h;
+		g.py = g.my - h;
+		g.qx = g.mx + h;
+		g.qy = g.my + h;
+		g.tx = g.mx - h;
+		g.ty = g.my + h;
+	}
+	return g;
+}
 
 /* Where instruction i is printed, measured from the tip, which is where the
  * back of the flap is widest: the last line sits nearest the tip, and each
  * line up has less room than the one below it. */
-static void curl_item_at(double B, double s, double open, int i, int n,
+static void curl_item_at(const struct curl_at *g, int i, int n, const struct curl_lay *lay,
 	double *x, double *base, double *fs, double *room)
 {
-	*fs = clampf(open * 0.084, 11.0, 21.0);
-	double lh = *fs * 2.0;
+	*fs = clampf(g->f_open * lay->fk, 11.0, 21.0);
+	double lh = *fs * lay->row;
 	double pad = *fs * 1.05;
 	int row = n - 1 - i;
-	*x = B - s + pad;
-	*base = s - pad - row * lh;
+	*x = g->tx + pad;
+	*base = g->ty - pad - row * lh;
 	/* across the flap at the height of the top of the letters */
-	*room = (*base - *fs) - pad * 0.6;
+	*room = (*base - *fs) - (g->ty - g->f) - pad * 0.6;
+}
+
+/* With the marks alone: where mark i is, its top left and its size, on a corner whose marks want the
+ * flap as big as it is turned all the way up. Read as the lines are, from the top: the first marks on
+ * the highest row, left to right, down to the tip's row. */
+static void curl_mark_at(const struct curl_at *gm, int i, double *x, double *y, double *z)
+{
+	int counts[CURL_MARK_ROWS], rows;
+	double need = curl_marks_need(counts, &rows);
+	double u = gm->f_open / need;   /* the corner's own points */
+	double zz = CURL_MARK * u, g = CURL_MARK_GAP * u, p = CURL_MARK_PAD * u;
+	int r = rows - 1, at = i;
+	while (r > 0 && at >= counts[r]) {
+		at -= counts[r];
+		r--;
+	}
+	*z = zz;
+	*x = gm->tx + p + at * (zz + g);
+	*y = gm->ty - p - zz - r * (zz + g);
 }
 
 /* A mark for each instruction, drawn with the pen that printed the words,
  * the size of a capital: a sheet with its corner folded in, a sheet opened
  * out to its edges, and a sheet screwed up. */
 /* the marks a letter's corner has besides a sheet's */
-enum { CURL_G_READ = 10, CURL_G_MARK, CURL_G_UNMARK, CURL_G_ACTION, CURL_G_DRAWER };
+enum { CURL_G_READ = 10, CURL_G_MARK, CURL_G_UNMARK, CURL_G_ACTION, CURL_G_DRAWER, CURL_G_REFOLD };
 
 static void curl_glyph(cairo_t *cr, int i, double x, double y, double z)
 {
@@ -13807,6 +16699,19 @@ static void curl_glyph(cairo_t *cr, int i, double x, double y, double z)
 			cairo_stroke(cr);
 		}
 		break;
+	case CURL_G_REFOLD:
+		/* Unfold's, a sheet opened out to the desk already: brought back in from its edges */
+		cairo_rectangle(cr, x + z * 0.30, y + z * 0.30, z * 0.40, z * 0.40);
+		cairo_stroke(cr);
+		for (int k = 0; k < 4; k++) {
+			double sx = (k & 1) ? 1.0 : -1.0, sy = (k & 2) ? 1.0 : -1.0;
+			double cx = x + z * 0.5 + sx * z * 0.30, cy = y + z * 0.5 + sy * z * 0.30;
+			cairo_move_to(cr, cx + sx * z * 0.20, cy);
+			cairo_line_to(cr, cx, cy);
+			cairo_line_to(cr, cx, cy + sy * z * 0.20);
+			cairo_stroke(cr);
+		}
+		break;
 	case CURL_G_READ:
 		/* a sheet coming up out of its envelope */
 		cairo_rectangle(cr, x, y + z * 0.45, z, z * 0.55);
@@ -13821,6 +16726,59 @@ static void curl_glyph(cairo_t *cr, int i, double x, double y, double z)
 		cairo_move_to(cr, x + z * 0.32, y + z * 0.16);
 		cairo_line_to(cr, x + z * 0.68, y + z * 0.16);
 		cairo_stroke(cr);
+		break;
+	case DESK_CURL_WEIGHT:
+		/* a paperweight: a dome of glass on the sheet, a flower in it */
+		cairo_move_to(cr, x, y + z * 0.92);
+		cairo_curve_to(cr, x, y + z * 0.20, x + z, y + z * 0.20, x + z, y + z * 0.92);
+		cairo_close_path(cr);
+		cairo_stroke(cr);
+		cairo_arc(cr, x + z * 0.5, y + z * 0.62, z * 0.14, 0, 2 * M_PI);
+		cairo_fill(cr);
+		break;
+	case DESK_CURL_TRACE: {
+		/* tracing paper: a sheet, and over it another the first shows through -- its edge
+		 * a broken line, and the edge under it seen through it */
+		cairo_rectangle(cr, x, y + z * 0.30, z * 0.60, z * 0.70);
+		cairo_stroke(cr);
+		static const double DASH[] = { 1.6, 1.4 };
+		cairo_save(cr);
+		cairo_set_dash(cr, DASH, 2, 0.0);
+		cairo_set_line_width(cr, fmax(0.8, z * 0.085));
+		cairo_rectangle(cr, x + z * 0.36, y, z * 0.62, z * 0.72);
+		cairo_stroke(cr);
+		cairo_restore(cr);
+		break;
+	}
+	case DESK_CURL_FLAG:
+		/* a sheet with a flag stuck on its edge, standing out past it */
+		cairo_move_to(cr, x + z * 0.62, y + z * 0.16);
+		cairo_line_to(cr, x + z * 0.62, y);
+		cairo_line_to(cr, x, y);
+		cairo_line_to(cr, x, y + z);
+		cairo_line_to(cr, x + z * 0.62, y + z);
+		cairo_line_to(cr, x + z * 0.62, y + z * 0.48);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, x + z * 0.40, y + z * 0.20, z * 0.60, z * 0.24);
+		cairo_fill(cr);
+		break;
+	case DESK_CURL_COPY:
+		/* a sheet, and its copy behind it; the copier's light across the front one */
+		cairo_move_to(cr, x + z * 0.30, y + z * 0.18);
+		cairo_line_to(cr, x + z * 0.30, y);
+		cairo_line_to(cr, x + z, y);
+		cairo_line_to(cr, x + z, y + z * 0.78);
+		cairo_line_to(cr, x + z * 0.82, y + z * 0.78);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, x, y + z * 0.22, z * 0.70, z * 0.78);
+		cairo_stroke(cr);
+		cairo_save(cr);
+		cairo_set_line_width(cr, fmax(1.4, z * 0.20));
+		cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+		cairo_move_to(cr, x + z * 0.04, y + z * 0.56);
+		cairo_line_to(cr, x + z * 0.66, y + z * 0.56);
+		cairo_stroke(cr);
+		cairo_restore(cr);
 		break;
 	case CURL_G_MARK:
 		/* a tick, or a ring for one that has been read and is to be
@@ -13898,7 +16856,7 @@ static void print_word(cairo_t *cr, const char *s, double x, double y, double si
 	cairo_set_font_size(cr, size);
 	cairo_set_source_rgba(cr, r, g, b, a);
 	cairo_move_to(cr, x, y);
-	cairo_show_text(cr, s);
+	desk_text_show(cr, s);
 	cairo_restore(cr);
 }
 
@@ -13910,7 +16868,7 @@ static double word_width(cairo_t *cr, const char *s, double size)
 	desk_font_select(cr, DESK_FONT_PRINT, s, true, false);
 	cairo_set_font_size(cr, size);
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, s, &e);
+	desk_text_extents(cr, s, &e);
 	cairo_restore(cr);
 	return e.x_advance;
 }
@@ -13934,38 +16892,305 @@ void desk_paint_room_at(cairo_t *cr, int screen_w, int screen_h, double drawer_o
 	cairo_restore(cr);
 }
 
-/* The corner, with n instructions on its back: word i next to mark
- * glyph[i], in red where warn[i]. */
-static void curl_draw(cairo_t *cr, double B, double s, double open, double lift, int hot,
-	unsigned seed, int n, const char *const *words, const int *glyphs, const bool *warns)
+/* A ring in pencil round something marked, the way you ring what you mean: not quite round, and its
+ * end running on a little past where it began. */
+static void curl_ring(cairo_t *cr, double cx, double cy, double rx, double ry, unsigned seed,
+	double a)
 {
+	cairo_save(cr);
+	cairo_set_line_width(cr, 1.25);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_source_rgba(cr, 0.28, 0.26, 0.24, 0.72 * a);
+	double a0 = -2.2 + hash21(seed, 1.7) * 0.6;
+	const int N = 28;
+	for (int k = 0; k <= N; k++) {
+		double t = (double)k / N;
+		double ang = a0 + t * (2.0 * M_PI + 0.45);
+		double wob = 1.0 + 0.06 * sin(ang * 2.0 + seed % 7) + 0.05 * t;
+		double x = cx + cos(ang) * rx * wob, y = cy + sin(ang) * ry * wob;
+		if (k == 0) {
+			cairo_move_to(cr, x, y);
+		} else {
+			cairo_line_to(cr, x, y);
+		}
+	}
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+/* A box blur of radius rad across and then down an A8 image, in place. */
+static void a8_box_blur(cairo_surface_t *img, int rad)
+{
+	int w = cairo_image_surface_get_width(img), h = cairo_image_surface_get_height(img);
+	int st = cairo_image_surface_get_stride(img);
+	unsigned char *px = cairo_image_surface_get_data(img);
+	if (rad <= 0 || !px || w <= 0 || h <= 0) {
+		return;
+	}
+	int n = w > h ? w : h;
+	unsigned char *line = malloc((size_t)n);
+	if (!line) {
+		return;
+	}
+	for (int pass = 0; pass < 2; pass++) {
+		bool down = pass == 1;
+		int len = down ? h : w, lines = down ? w : h;
+		for (int j = 0; j < lines; j++) {
+			for (int i = 0; i < len; i++) {
+				line[i] = down ? px[i * st + j] : px[j * st + i];
+			}
+			int sum = 0;
+			for (int i = -rad; i <= rad; i++) {
+				sum += i >= 0 && i < len ? line[i] : 0;
+			}
+			for (int i = 0; i < len; i++) {
+				unsigned char v = (unsigned char)(sum / (2 * rad + 1));
+				if (down) {
+					px[i * st + j] = v;
+				} else {
+					px[j * st + i] = v;
+				}
+				int out = i - rad, in = i + rad + 1;
+				sum -= out >= 0 ? line[out] : 0;
+				sum += in < len ? line[in] : 0;
+			}
+		}
+	}
+	free(line);
+}
+
+/* A shadow with a soft edge, as a lamp throws one from something held off the paper: the polygon of n
+ * points drawn small, blurred, and laid back over at its size -- going off over about blur pixels. */
+static void soft_shadow(cairo_t *cr, const double *pts, int n, double blur, double a)
+{
+	if (n < 3 || a <= 0.0) {
+		return;
+	}
+	double x0 = pts[0], y0 = pts[1], x1 = x0, y1 = y0;
+	for (int i = 1; i < n; i++) {
+		x0 = fmin(x0, pts[2 * i]);
+		x1 = fmax(x1, pts[2 * i]);
+		y0 = fmin(y0, pts[2 * i + 1]);
+		y1 = fmax(y1, pts[2 * i + 1]);
+	}
+	double k = clampf(blur * 0.34, 1.0, 12.0);
+	double m = blur * 1.2 + k * 2.0;
+	x0 -= m;
+	y0 -= m;
+	x1 += m;
+	y1 += m;
+	int w = (int)ceil((x1 - x0) / k) + 1, h = (int)ceil((y1 - y0) / k) + 1;
+	if (w <= 1 || h <= 1 || w > 1024 || h > 1024) {
+		return;
+	}
+	cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_A8, w, h);
+	if (cairo_surface_status(mask) != CAIRO_STATUS_SUCCESS) {
+		cairo_surface_destroy(mask);
+		return;
+	}
+	cairo_t *mc = cairo_create(mask);
+	cairo_scale(mc, 1.0 / k, 1.0 / k);
+	cairo_translate(mc, -x0, -y0);
+	cairo_move_to(mc, pts[0], pts[1]);
+	for (int i = 1; i < n; i++) {
+		cairo_line_to(mc, pts[2 * i], pts[2 * i + 1]);
+	}
+	cairo_close_path(mc);
+	cairo_set_source_rgba(mc, 0, 0, 0, 1.0);
+	cairo_fill(mc);
+	cairo_destroy(mc);
+	cairo_surface_flush(mask);
+	a8_box_blur(mask, (int)lround(fmax(blur / k * 0.5, 1.0)));
+	cairo_surface_mark_dirty(mask);
+	cairo_save(cr);
+	cairo_translate(cr, x0, y0);
+	cairo_scale(cr, k, k);
+	cairo_pattern_t *pat = cairo_pattern_create_for_surface(mask);
+	cairo_pattern_set_filter(pat, CAIRO_FILTER_BILINEAR);
+	cairo_set_source_rgba(cr, 0.10, 0.07, 0.04, a);
+	cairo_mask(cr, pat);
+	cairo_pattern_destroy(pat);
+	cairo_restore(cr);
+	cairo_surface_destroy(mask);
+}
+
+/* The roll a corner goes over (struct curl_at), and its shadow: after what is under the corner, before
+ * the flap that comes back over the sheet. In the fold's own terms: l along it from its middle, p out
+ * from it to the corner; turned th of the way round the roll, the paper is r sin th out, and reaches
+ * S - r th either side (it is cut square across the corner). Up to a quarter of the way round it shows
+ * its front -- where it starts up at the two cut edges, the rest being under the top of the roll, which
+ * is its back: lit where it faces the lamp, going into its own shade over the far side, and its edge a
+ * line against what is under it, on which it throws its shadow. */
+static void curl_roll_draw(cairo_t *cr, const struct curl_at *g, double lift)
+{
+	const double r = g->r, S = g->S;
+	const int K = 12;
+	double llx, lly, llz;
+	lamp_toward_user(cr, g->mx, g->my, &llx, &lly, &llz);
+	/* the lamp in the fold's terms: along it, out from it, up */
+	double Ll = (llx + lly) * M_SQRT1_2, Lp = (llx - lly) * M_SQRT1_2, Lz = fmax(llz, 0.2);
+	cairo_save(cr);
+	cairo_matrix_t m;
+	cairo_matrix_init(&m, M_SQRT1_2, M_SQRT1_2, M_SQRT1_2, -M_SQRT1_2, g->mx, g->my);
+	cairo_transform(cr, &m);
+	double edge = S - r * M_PI * 0.5;   /* the roll's edge reaches this far along either way */
+	if (edge <= 0.0) {
+		cairo_restore(cr);
+		return;
+	}
+
+	/* its shadow: thrown away from the lamp by the height of the roll, soft for how high that is --
+	 * and close in under its edge, where little light gets */
+	{
+		double h = r * 1.3;
+		double ol = -Ll / Lz * h, op = -Lp / Lz * h;
+		const double pts[8] = { -S + ol, op, S + ol, op, edge + ol, r + fmax(op, 0.0),
+			-edge + ol, r + fmax(op, 0.0) };
+		soft_shadow(cr, pts, 4, 4.0 + r * 0.55, 0.20 + 0.10 * lift);
+	}
+	{
+		cairo_pattern_t *ao = cairo_pattern_create_linear(0.0, r, 0.0, r * 1.75);
+		cairo_pattern_add_color_stop_rgba(ao, 0.0, 0.10, 0.07, 0.04, 0.26);
+		cairo_pattern_add_color_stop_rgba(ao, 0.35, 0.10, 0.07, 0.04, 0.10);
+		cairo_pattern_add_color_stop_rgba(ao, 1.0, 0.10, 0.07, 0.04, 0.0);
+		cairo_move_to(cr, -edge, r * 0.9);
+		cairo_line_to(cr, edge, r * 0.9);
+		cairo_line_to(cr, edge * 0.86, r * 1.75);
+		cairo_line_to(cr, -edge * 0.86, r * 1.75);
+		cairo_close_path(cr);
+		cairo_set_source(cr, ao);
+		cairo_fill(cr);
+		cairo_pattern_destroy(ao);
+	}
+
+	/* the front, starting up off the sheet: in the roll's shade the further up it goes */
+	cairo_new_path(cr);
+	cairo_move_to(cr, -S, 0.0);
+	cairo_line_to(cr, S, 0.0);
+	for (int k = 1; k <= K; k++) {
+		double th = M_PI * 0.5 * k / K;
+		cairo_line_to(cr, S - r * th, r * sin(th));
+	}
+	for (int k = K; k >= 0; k--) {
+		double th = M_PI * 0.5 * k / K;
+		cairo_line_to(cr, -(S - r * th), r * sin(th));
+	}
+	cairo_close_path(cr);
+	{
+		cairo_pattern_t *fr = cairo_pattern_create_linear(0.0, 0.0, 0.0, r);
+		for (int k = 0; k <= 6; k++) {
+			double q = k / 6.0, th = asin(q);
+			double lit = clampf((-sin(th) * Lp + cos(th) * Lz) / Lz, 0.25, 1.08);
+			double v = lit * (1.0 - 0.50 * q * q);
+			cairo_pattern_add_color_stop_rgb(fr, q, 0.950 * v, 0.934 * v, 0.892 * v);
+		}
+		cairo_set_source(cr, fr);
+		cairo_fill(cr);
+		cairo_pattern_destroy(fr);
+	}
+
+	/* over it the top of the roll, the back of the paper: from the flap at the fold, round to the
+	 * roll's far edge */
+	cairo_new_path(cr);
+	cairo_move_to(cr, -(S - M_PI * r), 0.0);
+	cairo_line_to(cr, S - M_PI * r, 0.0);
+	for (int k = 1; k <= K; k++) {
+		double th = M_PI - M_PI * 0.5 * k / K;
+		cairo_line_to(cr, S - r * th, r * sin(th));
+	}
+	for (int k = K; k >= 0; k--) {
+		double th = M_PI - M_PI * 0.5 * k / K;
+		cairo_line_to(cr, -(S - r * th), r * sin(th));
+	}
+	cairo_close_path(cr);
+	{
+		/* half way between the lamp and the eye, for the sheen the paper has where it turns */
+		double hl = Ll, hp = Lp, hz = Lz + 1.0, hn = sqrt(hl * hl + hp * hp + hz * hz);
+		hp /= hn;
+		hz /= hn;
+		cairo_pattern_t *bk = cairo_pattern_create_linear(0.0, 0.0, 0.0, r);
+		for (int k = 0; k <= 8; k++) {
+			double q = k / 8.0, th = M_PI - asin(q);
+			double nl = sin(th) * Lp - cos(th) * Lz;   /* its back, facing out of the roll */
+			double lit = clampf(0.52 + 0.48 * nl / Lz, 0.42, 1.06);
+			double sheen = pow(fmax(sin(th) * hp - cos(th) * hz, 0.0), 18.0) * 0.16;
+			double v = lit * (1.0 - 0.20 * q * q * q * q);
+			cairo_pattern_add_color_stop_rgb(bk, q, fmin(0.968 * v + sheen, 1.0),
+				fmin(0.950 * v + sheen, 1.0), fmin(0.906 * v + sheen * 0.95, 1.0));
+		}
+		cairo_set_source(cr, bk);
+		cairo_fill(cr);
+		cairo_pattern_destroy(bk);
+	}
+
+	/* its edge against what is under it, and the cut edges of the paper going round */
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_width(cr, 1.0);
+	cairo_set_source_rgba(cr, 0.30, 0.25, 0.18, 0.34);
+	cairo_move_to(cr, -edge, r - 0.4);
+	cairo_line_to(cr, edge, r - 0.4);
+	cairo_stroke(cr);
+	cairo_set_source_rgba(cr, 0.28, 0.23, 0.17, 0.42);
+	for (int side = -1; side <= 1; side += 2) {
+		for (int k = 0; k <= K; k++) {
+			double th = M_PI * 0.5 * k / K;
+			double x = side * (S - r * th), y = r * sin(th);
+			if (k == 0) {
+				cairo_move_to(cr, x, y);
+			} else {
+				cairo_line_to(cr, x, y);
+			}
+		}
+		for (int k = K - 1; k >= 0; k--) {
+			double th = M_PI - M_PI * 0.5 * k / K;
+			cairo_line_to(cr, side * (S - r * th), r * sin(th));
+		}
+		cairo_stroke(cr);
+	}
+	cairo_restore(cr);
+}
+
+/* The corner, with n instructions on its back: word i next to mark
+ * glyph[i], in red where warn[i] -- laid out as lay says (NULL: as made). */
+static void curl_draw(cairo_t *cr, double B, double s, double open, double lift, int hot,
+	unsigned seed, int n, const char *const *words, const int *glyphs, const bool *warns,
+	const struct curl_lay *lay)
+{
+	if (!lay) {
+		lay = &CURL_LAY_MADE;
+	}
 	if (s < 0.5) {
 		return;
 	}
-	double ax = B - s, ay = 0.0;     /* where the fold meets the top edge */
-	double bx = B, by = s;           /* and the right edge */
-	double tx = B - s, ty = s;       /* the tip, turned down */
+	struct curl_at gg = curl_geo(B, s, open, lay);
+	const double r = gg.r, f = gg.f;
+	double ax = gg.px, ay = gg.py;   /* where the flap leaves the fold: at the top edge, flat */
+	double bx = gg.qx, by = gg.qy;   /* and at the right edge */
+	double tx = gg.tx, ty = gg.ty;   /* the tip, turned down */
 	/* a lifted flap does not lie flat: its free edges bow away from the
 	 * page, more the further it is off it */
-	double bow = s * (0.035 + 0.075 * lift);
+	double bow = f * (0.035 + 0.075 * lift);
 
 	/* Its shadow, on the page and on the desk under where it was: thrown
 	 * away from the lamp, further and softer the higher the flap is off the
-	 * paper -- the tip most, the fold that holds it hardly at all. */
-	double d = 2.0 + lift * s * 0.075;
+	 * paper -- the tip most, the fold that holds it hardly at all; rolled,
+	 * all of it as high as the roll. */
+	double d = 2.0 + lift * f * 0.075;
 	double llx, lly, llz;
 	lamp_toward_user(cr, B - s * 0.5, s * 0.5, &llx, &lly, &llz);
 	double vx = -llx / fmax(llz, 0.2), vy = -lly / fmax(llz, 0.2);
 	double vn = fmax(sqrt(vx * vx + vy * vy), 1e-6);
+	double soft = clampf(r / 3.0, 0.0, 1.0);
 	cairo_save(cr);
-	for (int k = 6; k >= 1; k--) {
+	for (int k = 6; k >= 1 && soft < 1.0; k--) {
 		double g = k / 6.0;
 		double spread = 1.5 + g * (3.0 + lift * 9.0);
 		/* each corner out along the shadow by its height, and the blur
 		 * out the same way */
 		double ea = d * 0.35 + spread * 0.3, eb = d * 0.45 + spread * 0.3;
 		double et = d * 1.25 + spread;
-		cairo_set_source_rgba(cr, 0.10, 0.07, 0.04, (0.07 + 0.05 * lift) * (1.0 - g * 0.8));
+		cairo_set_source_rgba(cr, 0.10, 0.07, 0.04,
+			(0.07 + 0.05 * lift) * (1.0 - g * 0.8) * (1.0 - soft));
 		cairo_move_to(cr, ax + vx * ea - vy / vn * spread * 0.2, ay + vy * ea + vx / vn * spread * 0.2);
 		cairo_line_to(cr, bx + vx * eb + vy / vn * spread * 0.2, by + vy * eb - vx / vn * spread * 0.2);
 		cairo_line_to(cr, tx + vx * et, ty + vy * et);
@@ -13973,6 +17198,18 @@ static void curl_draw(cairo_t *cr, double B, double s, double open, double lift,
 		cairo_fill(cr);
 	}
 	cairo_restore(cr);
+	if (soft > 0.0) {
+		/* rolled, it comes back over the sheet off the top of the roll and down to its tip: the
+		 * shadow out by that, and soft for it */
+		double hp = r * 1.6 + d * 0.4, ht = d * 1.25 + r * 0.5;
+		const double pts[6] = { ax + vx * hp, ay + vy * hp, bx + vx * hp, by + vy * hp,
+			tx + vx * ht, ty + vy * ht };
+		soft_shadow(cr, pts, 3, 3.0 + lift * 6.0 + r * 0.30, (0.20 + 0.12 * lift) * soft);
+	}
+
+	if (r > 0.0) {
+		curl_roll_draw(cr, &gg, lift);
+	}
 
 	/* the back of the sheet: the same paper, uncoated side, catching the
 	 * lamp where it bends at the fold and going into its own shade towards
@@ -13980,8 +17217,8 @@ static void curl_draw(cairo_t *cr, double B, double s, double open, double lift,
 	cairo_save(cr);
 	cairo_move_to(cr, ax, ay);
 	cairo_line_to(cr, bx, by);
-	cairo_curve_to(cr, bx - s * 0.30, by + bow * 0.55, tx + s * 0.30, ty + bow, tx, ty);
-	cairo_curve_to(cr, tx - bow, ty - s * 0.30, ax - bow * 0.55, ay + s * 0.30, ax, ay);
+	cairo_curve_to(cr, bx - f * 0.30, by + bow * 0.55, tx + f * 0.30, ty + bow, tx, ty);
+	cairo_curve_to(cr, tx - bow, ty - f * 0.30, ax - bow * 0.55, ay + f * 0.30, ax, ay);
 	cairo_close_path(cr);
 	cairo_clip_preserve(cr);
 	cairo_pattern_t *g = cairo_pattern_create_linear(B - s * 0.5, s * 0.5, tx, ty);
@@ -13992,26 +17229,43 @@ static void curl_draw(cairo_t *cr, double B, double s, double open, double lift,
 	cairo_set_source(cr, g);
 	cairo_fill(cr);
 	cairo_pattern_destroy(g);
-	overlay_grain(cr, tx - bow, 0, s + bow, s + bow, 0.7);
+	overlay_grain(cr, tx - bow, ty - f, f + bow, f + bow, 0.7);
 	/* a little of what is printed on the front shows through, backwards */
 	cairo_set_source_rgba(cr, 0.35, 0.30, 0.24, 0.035);
 	for (int k = 0; k < 3; k++) {
-		double yy = s * (0.30 + k * 0.22) + hash21(seed + k, 3.3) * 4.0;
-		cairo_rectangle(cr, B - s * 0.92 + yy * 0.2, yy, s * 0.45, 1.2);
+		double yy = f * (0.30 + k * 0.22) + hash21(seed + k, 3.3) * 4.0;
+		cairo_rectangle(cr, r > 0.0 ? tx + f * 0.08 + yy * 0.2 : B - s * 0.92 + yy * 0.2,
+			yy + (ty - f), f * 0.45, 1.2);
 		cairo_fill(cr);
 	}
 
 	/* What is printed on the back, once there is room to read it. It is
 	 * printed there, so it goes where the flap goes. */
 	double show = clampf((s / fmax(open, 1.0) - 0.62) / 0.30, 0.0, 1.0);
-	if (show > 0.0) {
+	if (show > 0.0 && lay->marks) {
+		/* the marks alone, a little larger for having no words beside them; the one under the
+		 * hand ringed in pencil */
+		for (int i = 0; i < n; i++) {
+			double x, y, z;
+			curl_mark_at(&gg, i, &x, &y, &z);
+			bool warn = warns[i], faint = lay->faint && lay->faint[i];
+			double ir = warn ? 0.55 : 0.24, ig = warn ? 0.14 : 0.20, ib = warn ? 0.10 : 0.15;
+			double a = show * (faint ? 0.28 : hot == i ? 0.98 : 0.82);
+			cairo_set_source_rgba(cr, ir, ig, ib, a);
+			curl_glyph(cr, glyphs[i], x, y, z);
+			if (hot == i && !faint) {
+				curl_ring(cr, x + z * 0.5, y + z * 0.52, z * 0.86, z * 0.80, seed + (unsigned)i,
+					show);
+			}
+		}
+	} else if (show > 0.0) {
 		for (int i = 0; i < n; i++) {
 			double x, base, fs, room;
-			curl_item_at(B, s, open, i, n, &x, &base, &fs, &room);
+			curl_item_at(&gg, i, n, lay, &x, &base, &fs, &room);
 			const char *word = words[i];
-			bool warn = warns[i];
+			bool warn = warns[i], faint = lay->faint && lay->faint[i];
 			double ir = warn ? 0.55 : 0.24, ig = warn ? 0.14 : 0.20, ib = warn ? 0.10 : 0.15;
-			double a = show * (hot == i ? 0.98 : 0.80);
+			double a = show * (faint ? 0.30 : hot == i ? 0.98 : 0.80);
 			double z = fs * 0.92;
 			cairo_set_source_rgba(cr, ir, ig, ib, a);
 			curl_glyph(cr, glyphs[i], x, base - z * 0.92, z);
@@ -14022,7 +17276,7 @@ static void curl_draw(cairo_t *cr, double B, double s, double open, double lift,
 				fsz *= fmax((x + room - wx) / fmax(ww, 1.0), 0.6);
 			}
 			print_word(cr, word, wx, base, fsz, ir, ig, ib, a);
-			if (hot == i) {
+			if (hot == i && !faint) {
 				/* underlined in pencil, the way you mark what you mean */
 				double uw = word_width(cr, word, fsz);
 				cairo_set_line_width(cr, 1.3);
@@ -14037,55 +17291,108 @@ static void curl_draw(cairo_t *cr, double B, double s, double open, double lift,
 	cairo_restore(cr);
 
 	/* the bend along the fold catches the light; just past it, where the
-	 * sheet goes on flat, is the crease */
+	 * sheet goes on flat, is the crease -- which a corner rolled over has not */
+	double crease = clampf(1.0 - r / 2.5, 0.0, 1.0);
 	cairo_save(cr);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	cairo_set_line_width(cr, 1.6);
-	cairo_set_source_rgba(cr, 1.0, 0.99, 0.95, 0.70);
-	cairo_move_to(cr, ax + 1.0, ay + 0.2);
-	cairo_line_to(cr, bx - 0.2, by - 1.0);
-	cairo_stroke(cr);
-	cairo_set_line_width(cr, 1.0);
-	cairo_set_source_rgba(cr, 0.30, 0.25, 0.18, 0.28);
-	cairo_move_to(cr, ax + 2.0, ay);
-	cairo_line_to(cr, bx, by - 2.0);
-	cairo_stroke(cr);
+	if (crease > 0.0) {
+		double fx0 = B - s, fx1 = B, fy1 = s;
+		cairo_set_line_width(cr, 1.6);
+		cairo_set_source_rgba(cr, 1.0, 0.99, 0.95, 0.70 * crease);
+		cairo_move_to(cr, fx0 + 1.0, 0.2);
+		cairo_line_to(cr, fx1 - 0.2, fy1 - 1.0);
+		cairo_stroke(cr);
+		cairo_set_line_width(cr, 1.0);
+		cairo_set_source_rgba(cr, 0.30, 0.25, 0.18, 0.28 * crease);
+		cairo_move_to(cr, fx0 + 2.0, 0.0);
+		cairo_line_to(cr, fx1, fy1 - 2.0);
+		cairo_stroke(cr);
+	}
 	/* and the cut edges of the flap */
+	cairo_set_line_width(cr, 1.0);
 	cairo_set_source_rgba(cr, 0.28, 0.23, 0.17, 0.45);
 	cairo_move_to(cr, bx, by);
-	cairo_curve_to(cr, bx - s * 0.30, by + bow * 0.55, tx + s * 0.30, ty + bow, tx, ty);
-	cairo_curve_to(cr, tx - bow, ty - s * 0.30, ax - bow * 0.55, ay + s * 0.30, ax, ay);
+	cairo_curve_to(cr, bx - f * 0.30, by + bow * 0.55, tx + f * 0.30, ty + bow, tx, ty);
+	cairo_curve_to(cr, tx - bow, ty - f * 0.30, ax - bow * 0.55, ay + f * 0.30, ax, ay);
 	cairo_stroke(cr);
 	cairo_restore(cr);
 }
 
 void desk_draw_curl(cairo_t *cr, double B, double s, double open, double lift,
-	int hot, bool maximized, const char *title)
+	int hot, const struct desk_curl_look *look, const char *title)
 {
+	static const struct desk_curl_look plain;
+	if (!look) {
+		look = &plain;
+	}
 	const char *words[DESK_CURL_ITEMS];
 	int glyphs[DESK_CURL_ITEMS];
-	bool warns[DESK_CURL_ITEMS];
+	bool warns[DESK_CURL_ITEMS], faint[DESK_CURL_ITEMS] = { false };
+	if (look->classic) {
+		/* as v0.1 had it: Fold, Unfold (or Refold) and Discard, folded flat */
+		for (int k = 0; k < 3; k++) {
+			words[k] = TR(CURL_WORDS[CURL_CLASSIC[k]]);
+			glyphs[k] = CURL_CLASSIC[k];
+			warns[k] = k == 2;
+		}
+		if (look->maximized) {
+			words[1] = TR(CURL_ALT[DESK_CURL_UNFOLD]);
+		}
+		curl_draw(cr, B, s, open, lift, curl_classic_of(hot), title_seed(title), 3, words, glyphs,
+			warns, NULL);
+		return;
+	}
 	for (int i = 0; i < DESK_CURL_ITEMS; i++) {
 		words[i] = TR(CURL_WORDS[i]);
 		glyphs[i] = i;
 		warns[i] = i == DESK_CURL_DISCARD;
 	}
-	if (maximized) {
-		words[DESK_CURL_UNFOLD] = TR("Refold");
+	if (look->maximized) {
+		words[DESK_CURL_UNFOLD] = TR(CURL_ALT[DESK_CURL_UNFOLD]);
+		glyphs[DESK_CURL_UNFOLD] = CURL_G_REFOLD;
 	}
+	if (look->weighted) {
+		words[DESK_CURL_WEIGHT] = TR(CURL_ALT[DESK_CURL_WEIGHT]);
+	}
+	if (look->traced) {
+		words[DESK_CURL_TRACE] = TR(CURL_ALT[DESK_CURL_TRACE]);
+	}
+	if (look->flagged) {
+		words[DESK_CURL_FLAG] = TR(CURL_ALT[DESK_CURL_FLAG]);
+	}
+	faint[DESK_CURL_FLAG] = look->no_flag;
+	struct curl_lay lay = curl_lay_sheet(look, faint);
 	curl_draw(cr, B, s, open, lift, hot, title_seed(title), DESK_CURL_ITEMS, words, glyphs,
-		warns);
+		warns, &lay);
 }
 
-static int curl_hit_n(double B, double s, double open, int n, double lx, double ly)
+static int curl_hit_n(double B, double s, double open, int n, const struct curl_lay *lay,
+	double lx, double ly)
 {
+	if (!lay) {
+		lay = &CURL_LAY_MADE;
+	}
+	struct curl_at gg = curl_geo(B, s, open, lay);
 	if (s < open * 0.85) {
 		return -1;
 	}
 	for (int i = 0; i < n; i++) {
+		if (lay->faint && lay->faint[i]) {
+			continue;
+		}
+		if (lay->marks) {
+			/* the mark, and half the gap round it */
+			double x, y, z;
+			curl_mark_at(&gg, i, &x, &y, &z);
+			double m = z * CURL_MARK_GAP / CURL_MARK * 0.5;
+			if (lx >= x - m && lx <= x + z + m && ly >= y - m && ly <= y + z + m) {
+				return i;
+			}
+			continue;
+		}
 		double x, base, fs, room;
-		curl_item_at(B, s, open, i, n, &x, &base, &fs, &room);
-		double lh = fs * 2.0;
+		curl_item_at(&gg, i, n, lay, &x, &base, &fs, &room);
+		double lh = fs * lay->row;
 		if (lx >= x - fs * 0.4 && lx <= x + room && ly >= base - lh * 0.72
 			&& ly <= base + lh * 0.28) {
 			return i;
@@ -14094,15 +17401,91 @@ static int curl_hit_n(double B, double s, double open, int n, double lx, double 
 	return -1;
 }
 
-int desk_curl_hit(double B, double s, double open, double lx, double ly)
+int desk_curl_hit(double B, double s, double open, const struct desk_curl_look *look, double lx,
+	double ly)
 {
-	return curl_hit_n(B, s, open, DESK_CURL_ITEMS, lx, ly);
+	if (look && look->classic) {
+		int k = curl_hit_n(B, s, open, 3, NULL, lx, ly);
+		return k < 0 ? -1 : CURL_CLASSIC[k];
+	}
+	/* (Favorite is let through: wm.c knows whether there is a program to flag) */
+	static const struct desk_curl_look plain;
+	struct curl_lay lay = curl_lay_sheet(look ? look : &plain, NULL);
+	return curl_hit_n(B, s, open, DESK_CURL_ITEMS, &lay, lx, ly);
 }
 
 bool desk_curl_contains(double B, double s, double lx, double ly)
 {
 	/* the flap and where it came from: the square the fold cuts across */
 	return lx >= B - s - 2.0 && lx <= B && ly >= 0.0 && ly <= s + 2.0;
+}
+
+/* ---- the marks on a sheet's heading --------------------------------
+ *
+ * corner_style simple (2026-12-16): Fold, Unfold (Refold, opened out)
+ * and Discard printed along the right end of the heading, where a window's
+ * buttons would be, in the heading's own ink -- fresh on the sheet being
+ * written on -- and clear of the corner, which is a little curled up all
+ * the time and turns up for everything else. In the sheet's own terms, w
+ * across; clear: from its right edge to the last mark. */
+#define HEAD_MARK 15.0
+#define HEAD_GAP 11.0
+
+static void heading_mark_at(double w, double clear, int k, double *x, double *y, double *z)
+{
+	*z = HEAD_MARK;
+	*x = w - clear - (3 - k) * HEAD_MARK - (2 - k) * HEAD_GAP;
+	*y = DESK_TITLE_H * 0.5 - HEAD_MARK * 0.5 - 2.5;
+}
+
+double desk_heading_marks_width(void)
+{
+	return 3.0 * HEAD_MARK + 2.0 * HEAD_GAP;
+}
+
+void desk_heading_mark_box(double w, double clear, int item, double *x, double *y, double *z)
+{
+	int k = curl_classic_of(item);
+	heading_mark_at(w, clear, k < 0 ? 0 : k, x, y, z);
+}
+
+void desk_draw_heading_marks(cairo_t *cr, double x, double y, double w, double clear, bool maximized,
+	bool focused)
+{
+	double ink = focused ? 1.0 : 0.0;
+	cairo_save(cr);
+	for (int k = 0; k < 3; k++) {
+		double mx, my, z;
+		heading_mark_at(w, clear, k, &mx, &my, &z);
+		int i = CURL_CLASSIC[k];
+		if (i == DESK_CURL_DISCARD) {
+			cairo_set_source_rgba(cr, 0.55, 0.14, 0.10, 0.50 + 0.38 * ink);
+		} else {
+			cairo_set_source_rgba(cr, 0.20, 0.16, 0.12, 0.52 + 0.40 * ink);
+		}
+		curl_glyph(cr, i == DESK_CURL_UNFOLD && maximized ? CURL_G_REFOLD : i, x + mx, y + my, z);
+	}
+	cairo_restore(cr);
+}
+
+int desk_heading_marks_hit(double w, double clear, double lx, double ly)
+{
+	if (ly < 4.0 || ly > DESK_TITLE_H - 8.0) {
+		return -1;
+	}
+	for (int k = 0; k < 3; k++) {
+		double mx, my, z;
+		heading_mark_at(w, clear, k, &mx, &my, &z);
+		if (lx >= mx - HEAD_GAP * 0.5 && lx <= mx + z + HEAD_GAP * 0.5) {
+			return CURL_CLASSIC[k];
+		}
+	}
+	return -1;
+}
+
+void desk_draw_heading_ring(cairo_t *cr, double cx, double cy, double z, unsigned seed)
+{
+	curl_ring(cr, cx, cy, z * 0.86, z * 0.80, seed, 1.0);
 }
 
 /* ---- a sheet being made bigger or smaller -------------------------
@@ -16649,10 +20032,10 @@ static void tool_text(cairo_t *cr, const char *s, double x, double y, double siz
 	desk_font_select(cr, role, s, bold, false);
 	cairo_set_font_size(cr, size);
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, s, &e);
+	desk_text_extents(cr, s, &e);
 	cairo_set_source_rgba(cr, r, g, b, a);
 	cairo_move_to(cr, x - e.x_bearing - e.width * 0.5, y - e.y_bearing - e.height * 0.5);
-	cairo_show_text(cr, s);
+	desk_text_show(cr, s);
 	cairo_restore(cr);
 }
 
@@ -16725,14 +20108,14 @@ static void tool_term(cairo_t *cr, double px, const struct tool_light *l, unsign
 		cairo_move_to(cr, gx + 0.06, base);
 		if (!pass) {
 			cairo_set_line_width(cr, 2.2 * px);
-			cairo_text_path(cr, "$");
+			desk_text_path(cr, "$");
 			cairo_stroke(cr);
 		} else {
-			cairo_show_text(cr, "$");
+			desk_text_show(cr, "$");
 		}
 	}
 	cairo_text_extents_t te;
-	cairo_text_extents(cr, "$ ", &te);
+	desk_text_extents(cr, "$ ", &te);
 	cairo_set_source_rgba(cr, 0.35, 0.95, 0.50, 0.85);
 	cairo_rectangle(cr, gx + 0.06 + te.x_advance, base - fe.ascent * 0.72, fe.max_x_advance * 0.8,
 		fe.ascent * 0.80);
@@ -17560,6 +20943,171 @@ static double drawer_item_height(const struct desk_drawer_item *it)
 		: it->look == DESK_LOOK_PACKET ? 0.12 : 0.03;
 }
 
+/* The desk mat's leather case (after PR #72, DaeTheDruid), from above in room units about
+ * where its open end lies: a long rolled cylinder standing back into the drawer, most of it
+ * out of sight under the desk, with the mat's cloth showing at the open end, a cord and a
+ * bronze charm near it -- or, with the mat out on the desk, the case lying flat and empty,
+ * its cord undone beside it. */
+static void mat_case_draw(cairo_t *cr, bool out, const float cloth[3], unsigned seed)
+{
+	const double L = 2.5, hh = out ? 0.72 : 1.0;
+	cairo_save(cr);
+	/* drawn along x, then stood up the drawer with its open end toward you */
+	cairo_rotate(cr, -M_PI / 2.0);
+	cairo_translate(cr, L + 0.26 - 1.3, 0.0);
+	if (!out) {
+		/* the mat's rolled cloth, round, standing out of the open end */
+		double ch = hh * 0.84;
+		cairo_rectangle(cr, -L - 0.26, -ch, 0.40, ch * 2.0);
+		cairo_pattern_t *c = cairo_pattern_create_linear(0.0, -ch, 0.0, ch);
+		cairo_pattern_add_color_stop_rgb(c, 0.0, cloth[0] * 0.55, cloth[1] * 0.55, cloth[2] * 0.55);
+		cairo_pattern_add_color_stop_rgb(c, 0.3, fmin(cloth[0] * 1.25, 1.0), fmin(cloth[1] * 1.25, 1.0),
+			fmin(cloth[2] * 1.25, 1.0));
+		cairo_pattern_add_color_stop_rgb(c, 1.0, cloth[0] * 0.35, cloth[1] * 0.35, cloth[2] * 0.35);
+		cairo_set_source(cr, c);
+		cairo_fill_preserve(cr);
+		cairo_pattern_destroy(c);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.5);
+		cairo_set_line_width(cr, 0.015);
+		cairo_stroke(cr);
+		for (int i = 1; i < 3; i++) {
+			cairo_move_to(cr, -L - 0.26 + i * 0.12, -ch);
+			cairo_line_to(cr, -L - 0.26 + i * 0.12, ch);
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.25);
+			cairo_stroke(cr);
+		}
+	}
+	/* the leather, lit from behind so the top reads as the round of the roll */
+	desk_rounded_path(cr, -L, -hh, L * 2.0, hh * 2.0, 0.07);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0.0, -hh, 0.0, hh);
+	if (out) {
+		cairo_pattern_add_color_stop_rgb(g, 0.0, 0.40, 0.25, 0.12);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, 0.27, 0.15, 0.07);
+	} else {
+		cairo_pattern_add_color_stop_rgb(g, 0.0, 0.17, 0.09, 0.04);
+		cairo_pattern_add_color_stop_rgb(g, 0.28, 0.47, 0.29, 0.14);
+		cairo_pattern_add_color_stop_rgb(g, 0.65, 0.33, 0.19, 0.09);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, 0.10, 0.055, 0.025);
+	}
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	cairo_save(cr);
+	cairo_clip_preserve(cr);
+	/* the hide: broad tonal patches, a fine pebbled grain, and creases mostly across the roll */
+	double sd = (double)(seed % 977u);
+	for (int i = 0; i < 40; i++) {
+		cairo_arc(cr, -L + hash21(sd + i, 1.7) * L * 2.0, -hh + hash21(i, 5.1) * hh * 2.0,
+			0.18 + 0.30 * hash21(i, 9.3), 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 0.05, 0.02, 0.0, 0.05 + 0.05 * hash21(i, 2.2));
+		cairo_fill(cr);
+	}
+	for (int i = 0; i < 1400; i++) {
+		double gx = -L + hash21(sd + i * 0.37, 3.1) * L * 2.0, gy = -hh + hash21(i * 0.91, 7.7) * hh * 2.0;
+		bool pale = hash21(i, 4.4) > 0.55;
+		cairo_arc(cr, gx, gy, 0.012 + 0.016 * hash21(i, 6.6), 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, pale ? 0.75 : 0.04, pale ? 0.52 : 0.02, pale ? 0.30 : 0.0,
+			pale ? 0.10 : 0.16);
+		cairo_fill(cr);
+	}
+	cairo_set_line_width(cr, 0.012);
+	for (int i = 0; i < 46; i++) {
+		double gx = -L + hash21(sd + i, 8.2) * L * 2.0, gy = -hh + hash21(i, 1.1) * hh * 2.0;
+		double len = 0.15 + 0.35 * hash21(i, 5.5), lean = (hash21(i, 2.9) - 0.5) * 0.5;
+		cairo_move_to(cr, gx, gy);
+		cairo_curve_to(cr, gx + lean * 0.5, gy + len * 0.3, gx - lean * 0.5, gy + len * 0.7,
+			gx + lean, gy + len);
+		cairo_set_source_rgba(cr, 0.06, 0.03, 0.01, 0.30);
+		cairo_stroke(cr);
+		cairo_move_to(cr, gx + 0.02, gy + 0.01);
+		cairo_curve_to(cr, gx + lean * 0.5 + 0.02, gy + len * 0.3, gx - lean * 0.5 + 0.02,
+			gy + len * 0.7, gx + lean + 0.02, gy + len);
+		cairo_set_source_rgba(cr, 0.80, 0.58, 0.34, 0.12);
+		cairo_stroke(cr);
+	}
+	if (!out) {
+		/* the lifted edge of the wrap, running the length of the roll */
+		cairo_rectangle(cr, -L, hh * 0.18, L * 2.0, hh * 0.05);
+		cairo_set_source_rgba(cr, 0.80, 0.62, 0.40, 0.75);
+		cairo_fill(cr);
+		cairo_rectangle(cr, -L, hh * 0.23, L * 2.0, hh * 0.10);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22);
+		cairo_fill(cr);
+	}
+	cairo_restore(cr);
+	desk_rounded_path(cr, -L, -hh, L * 2.0, hh * 2.0, 0.07);
+	cairo_set_source_rgba(cr, 0.10, 0.05, 0.02, 0.85);
+	cairo_set_line_width(cr, 0.02);
+	cairo_stroke(cr);
+	/* the cord, wound twice round the roll or, undone, lying in a loose curl */
+	double cx = 0.55, tx = 0.74, ty = hh * 0.25;
+	cairo_save(cr);
+	cairo_translate(cr, -L + (out ? 0.5 : 0.65), 0.0);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_source_rgb(cr, 0.20, 0.11, 0.06);
+	cairo_set_line_width(cr, 0.085);
+	if (out) {
+		cx = 0.40;
+		tx = 1.05;
+		ty = 0.40;
+		cairo_move_to(cr, -0.2, 0.05);
+		cairo_curve_to(cr, 0.1, 0.30, 0.2, -0.20, cx, 0.10);
+		cairo_curve_to(cr, 0.65, 0.40, 0.85, 0.0, tx, ty);
+		cairo_stroke(cr);
+	} else {
+		for (int i = 0; i < 2; i++) {
+			cairo_move_to(cr, cx - 0.04 + i * 0.07, -hh * 1.02);
+			cairo_line_to(cr, cx + 0.04 + i * 0.07, hh * 1.02);
+			cairo_stroke(cr);
+		}
+		cairo_move_to(cr, cx + 0.04, hh * 0.1);
+		cairo_curve_to(cr, cx + 0.12, hh * 0.3, tx - 0.1, ty - 0.1, tx, ty);
+		cairo_stroke(cr);
+		/* a bead where the cord gathers */
+		desk_rounded_path(cr, cx + 0.01, -hh * 0.22, 0.14, 0.12, 0.03);
+		cairo_set_source_rgb(cr, 0.55, 0.42, 0.22);
+		cairo_fill(cr);
+	}
+	/* the bronze charm on the cord's end, a stamped coin */
+	cairo_arc(cr, tx, ty + 0.17, 0.30, 0.0, 2.0 * M_PI);
+	cairo_set_source_rgb(cr, 0.62, 0.45, 0.21);
+	cairo_fill_preserve(cr);
+	cairo_set_source_rgba(cr, 0.16, 0.09, 0.03, 0.9);
+	cairo_set_line_width(cr, 0.015);
+	cairo_stroke(cr);
+	cairo_arc(cr, tx, ty + 0.17, 0.225, 0.0, 2.0 * M_PI);
+	cairo_set_source_rgba(cr, 0.95, 0.80, 0.50, 0.55);
+	cairo_set_line_width(cr, 0.012);
+	cairo_stroke(cr);
+	cairo_arc(cr, tx, ty + 0.17, 0.125, 0.0, 2.0 * M_PI);
+	cairo_set_source_rgba(cr, 0.30, 0.18, 0.06, 0.55);
+	cairo_fill(cr);
+	cairo_restore(cr);
+	cairo_restore(cr);
+}
+
+cairo_surface_t *desk_mat_case_lying(double ppu, double turn, bool out, const float cloth[3],
+	unsigned seed, double *ax, double *ay)
+{
+	double cw = 3.4 * ppu, ch = 7.0 * ppu;
+	double diag = hypot(cw, ch) + 4.0;
+	cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(diag),
+		(int)ceil(diag));
+	if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
+		cairo_surface_destroy(img);
+		return NULL;
+	}
+	cairo_t *cr = cairo_create(img);
+	cairo_translate(cr, diag * 0.5, diag * 0.5);
+	cairo_rotate(cr, turn);
+	cairo_scale(cr, ppu, ppu);
+	mat_case_draw(cr, out, cloth, seed);
+	cairo_destroy(cr);
+	cairo_surface_flush(img);
+	*ax = *ay = diag * 0.5;
+	return img;
+}
+
 /* Print's camera lying in the drawer, ppu pixels to the room's unit, turned
  * so, and its middle in the picture (see the camera, below); NULL if its
  * picture could not be read. */
@@ -17790,8 +21338,23 @@ static void drawer_lay(cairo_t *cr, struct room_render *rr, const struct desk_dr
 		drawer_shadow(cr, img, x - ax, y - ay, iw, ih, dx * 0.25, dy * 0.25, 0.50,
 			fmax(1.3, 0.025 * ppu), ks);
 	}
-	drawer_shadow(cr, img, x - ax, y - ay, iw, ih, dx, dy, lifted ? 0.30 : 0.34,
+	drawer_shadow(cr, img, x - ax, y - ay, iw, ih, dx, dy,
+		lifted ? 0.30 : it->tuck && hgt > 0.5 ? 0.55 : 0.34,
 		fmax(2.0, (0.04 + hgt * 0.30) * ppu), ks);
+	/* What stands back under the desk's front edge (the mat's case) has the edge's shadow
+	 * on it, as dark as the back of the drawer under it and gone most of the way out, so it
+	 * goes into the dark rather than being cut off by it -- not while it is lifted in a
+	 * hand, off the felt and out from under the edge (after PR #72). */
+	double felt[4] = { 0 };
+	bool tuck = !lifted && it->tuck && drawer_felt_rect(rr, felt);
+	double lip = felt[1], lu, lv;
+	/* where the desk's edge hides the felt: the shadow starts there, not at the felt's back */
+	if (tuck && room_project(&rr->cam, v3(0.0, DRAWER_FELT_Y, RM_ZN - RM_DR_PULL + 0.60), &lu, &lv)) {
+		lip = lv * rr->h;
+	}
+	if (tuck) {
+		cairo_push_group(cr);
+	}
 	cairo_save(cr);
 	cairo_translate(cr, x - ax, y - ay - up);
 	cairo_scale(cr, 1.0 / ks, 1.0 / ks);
@@ -17804,6 +21367,21 @@ static void drawer_lay(cairo_t *cr, struct room_render *rr, const struct desk_dr
 		cairo_mask_surface(cr, img, 0, 0);
 	}
 	cairo_restore(cr);
+	if (tuck) {
+		cairo_pattern_t *sh = cairo_pattern_create_linear(0.0, lip, 0.0,
+			lip + (felt[1] + felt[3] - lip) * 0.80);
+		cairo_pattern_add_color_stop_rgba(sh, 0.0, 0.03, 0.04, 0.025, 1.0);
+		cairo_pattern_add_color_stop_rgba(sh, 0.40, 0.03, 0.04, 0.025, 0.95);
+		cairo_pattern_add_color_stop_rgba(sh, 0.70, 0.03, 0.04, 0.025, 0.50);
+		cairo_pattern_add_color_stop_rgba(sh, 1.0, 0.03, 0.04, 0.025, 0.0);
+		cairo_set_operator(cr, CAIRO_OPERATOR_ATOP);
+		cairo_set_source(cr, sh);
+		cairo_paint(cr);
+		cairo_pattern_destroy(sh);
+		cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+		cairo_pop_group_to_source(cr);
+		cairo_paint(cr);
+	}
 	cairo_surface_destroy(img);
 	if (lifted && it->name[0]) {
 		/* chalked on the felt, the way a tailor marks cloth */
@@ -18157,7 +21735,7 @@ static double switcher_text_w(enum desk_font role, const char *s, double size)
 	desk_font_select(mcr, role, s, false, false);
 	cairo_set_font_size(mcr, size);
 	cairo_text_extents_t ext;
-	cairo_text_extents(mcr, s, &ext);
+	desk_text_extents(mcr, s, &ext);
 	return ext.x_advance;
 }
 
@@ -18748,6 +22326,363 @@ static int shelf_xform(int screen_w, int screen_h, struct room_render **out_rr,
 	return 1;
 }
 
+/* The bookcase's camera as the screen shows it (the sheet laid to cover
+ * it): what the game space turns from (wm.c games_*, gamespace.c). */
+bool desk_shelf_cam(int screen_w, int screen_h, struct desk_gs_cam *out)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	const struct room_cam *c = &rr->shelf_cam;
+	const vec3 *v[4] = { &c->eye, &c->ww, &c->uu, &c->vv };
+	double *o[4] = { out->eye, out->ww, out->uu, out->vv };
+	for (int i = 0; i < 4; i++) {
+		o[i][0] = v[i]->x;
+		o[i][1] = v[i]->y;
+		o[i][2] = v[i]->z;
+	}
+	out->fov_x = c->fov_x * screen_w / (rr->w * scale);
+	out->fov_y = c->fov_y * screen_h / (rr->h * scale);
+	out->off_x = 0.0;
+	out->off_y = 0.0;
+	out->back_z = c->z0 - 0.5;
+	return true;
+}
+
+/* the console's three faces that show on the desk (cc_desk_quads) */
+enum { CC_QUADS = 3 };
+static int cc_desk_quads(struct room_render *rr, const struct room_cam *cam,
+	double ox, double oy, double sw, double sh, double slide,
+	double qx[CC_QUADS][4], double qy[CC_QUADS][4]);
+static int pb_quads(struct room_render *rr, const struct room_cam *cam,
+	double ox, double oy, double sw, double sh, double qx[2][4], double qy[2][4]);
+
+/* The board to the game space (2026-12-13,
+ * a sign as the way back is), the board the game space hangs on its wall (gamespace.c) turned to
+ * point at it. It hung by its twine from the underside of the board over the clock; since that
+ * night it hangs on the wall right of the bookcase, as
+ * the game space's own does on its wall, from a nail beside the case at about the height of the
+ * lower board: the case is as wide as the view less a margin, and the wall shows widest down there
+ * -- some six units of it on a four by three screen, seven on a wide one.
+ *
+ * It hangs ON that wall, behind the case (12/17): GAMES_SIGN_W across, clear of the case where the wall
+ * shows that much; where it does not, slid in behind the case, which hides its left end -- up to
+ * GAMES_SIGN_HIDE of it, short of the word -- and smaller only past that. What of the wall the case
+ * hides is all left of one plumb line on the wall: the eye is square to the case, so its sight past
+ * the case's front right edge, a plumb line itself, lands on the wall as one. Until 12/17 the wall
+ * behind the edge was taken where the edge is at the nail's height -- but the edge at that height
+ * shows further down the screen than the nail does (the case stands out from the wall, and the eye
+ * looks down at both), and further down the screen the edge is further left: the board was laid
+ * over the case's side. Where its nail is on the screen, how wide its board is there and where the
+ * case's edge is; false without the boards' pictures, or with no wall to show it on (a screen
+ * stood on end: the case is all of it). */
+#define GAMES_SIGN_W 6.40     /* across, room units (the wall's is 9.6) */
+#define GAMES_SIGN_Y 2.20     /* the nail, up from the desk's top (the board hangs below it) */
+#define GAMES_SIGN_GAP 0.30   /* clear of the case (and half as much again of the screen's edge) */
+#define GAMES_SIGN_HIDE 0.18  /* of its length the case may hide at most: its left end, not the word */
+/* the board in its picture (gs-sign-games.png, measured), in board widths from the nail: to its left
+ * end, to its point, and how far down its point is (half way down the board) */
+static const double GSIGN_BOARD[3] = { 0.457, 0.539, 0.427 };
+/* (since that night too: drawn in the wall's own slant -- the
+ * bookcase's eye looks up at that wall -- with its shadow on it, in the light the wall has there) */
+struct gsign {
+	double nail[2];             /* on the screen */
+	double across[2], down[2];  /* where a board width across the wall, and one down it, go there */
+	double w;                   /* its board across, room units */
+	double edge[2][2];          /* the case's front right edge on the screen, two points down it:
+	                             * the wall left of the line is behind the case */
+};
+
+/* the wall's x (at height y, depth z) the screen's column u shows: the bookcase's eye is square to
+ * the wall (room_cam_shelf: uu along x, ww with no x in it), so along a level line on the wall u
+ * goes as x does */
+static double shelf_wall_x(const struct room_cam *c, double u, double y, double z)
+{
+	double dw = vdot(vsub(v3(c->eye.x, y, z), c->eye), c->ww);
+	return c->eye.x + (u - 0.5) * c->fov_x * dw;
+}
+
+static bool games_sign_place(int screen_w, int screen_h, struct gsign *g)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!desk_gs_signs() || !shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	const struct room_cam *c = &rr->shelf_cam;
+	double zf = c->z0 + RM_SH_D, wall_z = c->z0 - 0.50, y = GAMES_SIGN_Y;
+	if (c->eye.z - zf < 1e-3) {
+		return false;
+	}
+	/* the case's front right edge, as the eye sees past it onto the wall: a plumb line there */
+	double xe = c->eye.x + (g_rm_sh_hx - c->eye.x) * (wall_z - c->eye.z) / (zf - c->eye.z);
+	/* its left end xl clear of it where the wall shows enough, to the screen's edge at the board's
+	 * point less a margin; or slid in behind it, up to GAMES_SIGN_HIDE; or smaller (the point is
+	 * higher up the wall on a smaller board, where the wall shows a little less: so twice more) */
+	const double *bd = GSIGN_BOARD;
+	double len = bd[0] + bd[1], w = GAMES_SIGN_W, xl = xe + GAMES_SIGN_GAP;
+	for (int pass = 0; pass < 3; pass++) {
+		double xr = shelf_wall_x(c, 1.0, y - bd[2] * w, wall_z) - 1.5 * GAMES_SIGN_GAP;
+		w = fmin(GAMES_SIGN_W, (xr - xe) / ((1.0 - GAMES_SIGN_HIDE) * len));
+		xl = fmin(xe + GAMES_SIGN_GAP, xr - len * w);
+	}
+	if (w < 2.0) {
+		return false;
+	}
+	double cx = xl + bd[0] * w;
+	double u[5], v[5];
+	const vec3 at[5] = { v3(cx, y, wall_z), v3(cx + w, y, wall_z), v3(cx, y - w, wall_z),
+		v3(xe, y + w, wall_z), v3(xe, y - 2.0 * w, wall_z) };
+	for (int k = 0; k < 5; k++) {
+		if (!room_project(c, at[k], &u[k], &v[k])) {
+			return false;
+		}
+	}
+	double sw = rr->w * scale, sh = rr->h * scale;
+	static int said_w, said_h;
+	if (getenv("DESK_GSIGN_DEBUG") && (said_w != screen_w || said_h != screen_h)) {
+		/* (where it went, once a screen size: the tests' check of it) */
+		said_w = screen_w;
+		said_h = screen_h;
+		double tu = 0.0, tv = 0.0;
+		room_project(c, v3(xl + len * w, y - bd[2] * w, wall_z), &tu, &tv);
+		fprintf(stderr, "gsign: screen %dx%d edge x %.3f (px %.1f..%.1f) left x %.3f w %.3f hidden %.3f "
+			"nail px %.1f,%.1f across px %.1f point px %.1f,%.1f hx %.3f\n", screen_w, screen_h, xe,
+			ox + u[3] * sw, ox + u[4] * sw, xl, w, fmax(0.0, xe - xl), ox + u[0] * sw, oy + v[0] * sh,
+			(u[1] - u[0]) * sw, ox + tu * sw, oy + tv * sh, g_rm_sh_hx);
+	}
+	g->nail[0] = ox + u[0] * sw;
+	g->nail[1] = oy + v[0] * sh;
+	g->across[0] = (u[1] - u[0]) * sw;
+	g->across[1] = (v[1] - v[0]) * sh;
+	g->down[0] = (u[2] - u[0]) * sw;
+	g->down[1] = (v[2] - v[0]) * sh;
+	g->w = w;
+	for (int k = 0; k < 2; k++) {
+		g->edge[k][0] = ox + u[3 + k] * sw;
+		g->edge[k][1] = oy + v[3 + k] * sh;
+	}
+	return hypot(g->across[0], g->across[1]) > 8.0 && fabs(g->edge[1][1] - g->edge[0][1]) > 1.0;
+}
+
+/* the case's edge across the screen's row py: the wall left of it is behind the case */
+static double gsign_edge_x(const struct gsign *g, double py)
+{
+	return g->edge[0][0] + (py - g->edge[0][1]) * (g->edge[1][0] - g->edge[0][0])
+		/ (g->edge[1][1] - g->edge[0][1]);
+}
+
+/* a box in board widths round the nail (x0, y0, x1, y1) as a box on the screen */
+static void gsign_box(const struct gsign *g, double x0, double y0, double x1, double y1, double b[4])
+{
+	double lo[2] = { INFINITY, INFINITY }, hi[2] = { -INFINITY, -INFINITY };
+	for (int k = 0; k < 4; k++) {
+		double a = k & 1 ? x1 : x0, d = k & 2 ? y1 : y0;
+		for (int i = 0; i < 2; i++) {
+			double q = g->nail[i] + g->across[i] * a + g->down[i] * d;
+			lo[i] = fmin(lo[i], q);
+			hi[i] = fmax(hi[i], q);
+		}
+	}
+	b[0] = lo[0];
+	b[1] = lo[1];
+	b[2] = hi[0] - lo[0];
+	b[3] = hi[1] - lo[1];
+}
+
+/* the box it takes swinging (its shadow with it), and the board itself to be touched */
+static bool games_sign_box(int screen_w, int screen_h, double b[4], double board[4])
+{
+	struct gsign g;
+	double e[4];
+	if (!games_sign_place(screen_w, screen_h, &g)) {
+		return false;
+	}
+	desk_gs_games_sign_extent(e);
+	double r = 0.0;
+	for (int i = 0; i < 4; i++) {
+		r = fmax(r, hypot(i & 1 ? e[2] : e[0], i & 2 ? e[3] : e[1]));
+	}
+	r *= 1.08;
+	/* (and its shadow: down and right of it, soft) */
+	gsign_box(&g, -r - 0.08, e[1] - 0.08, r + 0.08, r + 0.14, b);
+	if (board) {
+		/* (the board is the lower part of it: under the twine) */
+		gsign_box(&g, e[0], e[1] + (e[3] - e[1]) * 0.36, e[2], e[3], board);
+	}
+	return true;
+}
+
+/* The light on the wall where the board hangs, against the light on the game space's own wall
+ * round its board (gamespace.c GSIGN_LIGHT): the wall's colour there in the bookcase's sheet,
+ * channel by channel over that one's (64 51 35 of 255), kept for the room it was found in. */
+static void games_sign_tint(int screen_w, int screen_h, const struct gsign *g, double tint[3])
+{
+	static unsigned serial;
+	static double kept[3] = { 1.0, 1.0, 1.0 };
+	static const double GS_WALL[3] = { 0.249, 0.199, 0.136 };
+	struct room_render *rr;
+	double ox, oy, scale, e[4], b[4];
+	tint[0] = tint[1] = tint[2] = 1.0;
+	if (!shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return;
+	}
+	if (serial == rr->serial) {
+		memcpy(tint, kept, sizeof kept);
+		return;
+	}
+	desk_gs_games_sign_extent(e);
+	gsign_box(g, e[0], e[1], e[2], e[3], b);
+	cairo_surface_flush(rr->shelf);
+	const unsigned char *px = cairo_image_surface_get_data(rr->shelf);
+	int stride = cairo_image_surface_get_stride(rr->shelf);
+	int x0 = (int)fmax(0.0, (b[0] - ox) / scale), x1 = (int)fmin(rr->w - 1, (b[0] + b[2] - ox) / scale);
+	int y0 = (int)fmax(0.0, (b[1] - oy) / scale), y1 = (int)fmin(rr->h - 1, (b[1] + b[3] - oy) / scale);
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	long n = 0;
+	for (int y = y0; px && y <= y1; y++) {
+		const uint32_t *row = (const uint32_t *)(px + (size_t)y * stride);
+		/* (the wall's, not the case's: right of its edge) */
+		double e = (gsign_edge_x(g, oy + (y + 0.5) * scale) - ox) / scale + 1.0;
+		for (int x = (int)fmax(x0, ceil(e)); x <= x1; x++) {
+			uint32_t c = row[x];
+			sum[0] += (c >> 16 & 255u) / 255.0;
+			sum[1] += (c >> 8 & 255u) / 255.0;
+			sum[2] += (c & 255u) / 255.0;
+			n++;
+		}
+	}
+	if (n < 16) {
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		kept[i] = fmin(1.6, fmax(0.4, sum[i] / n / GS_WALL[i]));
+	}
+	serial = rr->serial;
+	memcpy(tint, kept, sizeof kept);
+}
+
+/* The plate to the game space (2026-12-11):
+ * brass, on the front edge of the board the clock and the calendar stand on,
+ * at its right end past the post box. Only when the game space's pictures
+ * are there (and not the boards': then the board above, its box). */
+bool desk_games_plate_box(int screen_w, int screen_h, double b[4])
+{
+	if (desk_gs_signs()) {
+		return games_sign_box(screen_w, screen_h, b, NULL);
+	}
+	struct room_render *rr;
+	double ox, oy, scale, u, v;
+	if (!desk_gs_ready() || !shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	double zf = rr->shelf_cam.z0 + RM_SH_D;
+	vec3 p = v3(g_rm_sh_hx - RM_SH_SIDE - 2.7, RM_SH_BAY_B - 0.30, zf + 0.05);
+	if (!room_project(&rr->shelf_cam, p, &u, &v)) {
+		return false;
+	}
+	double pt = desk_px_per_pt(screen_w);
+	double sw = rr->w * scale, sh = rr->h * scale;
+	b[2] = 104.0 * pt;
+	b[3] = 22.0 * pt;
+	b[0] = ox + u * sw - b[2] * 0.5;
+	b[1] = oy + v * sh - b[3] * 0.5;
+	/* Past what stands in the right corner, which comes up over the
+	 * board's edge -- the post box, or the Control Panel's cheek: on a
+	 * wide screen the board's end is no further out than the post box's
+	 * (or the panel's) and the plate was laid over it. And short of the
+	 * case's side, smaller if it has to be. */
+	const struct back_at *bk = back_at();
+	double qx[CC_QUADS][4], qy[CC_QUADS][4], right = -INFINITY;
+	int nq = 0;
+	if (bk->b[DESK_BACK_POST] > 0.5) {
+		nq = pb_quads(rr, &rr->shelf_cam, ox, oy, sw, sh, qx, qy) ? 2 : 0;
+	} else if (bk->b[DESK_BACK_CONSOLE] > 0.5) {
+		nq = cc_desk_quads(rr, &rr->shelf_cam, ox, oy, sw, sh, 0.0, qx, qy) ? 3 : 0;
+	}
+	/* (the panel's faces stop half a cheek short of its end) */
+	double cheek = nq == 3 ? RM_CC_CHEEK * 0.5
+		/ ((RM_CC_X1 - RM_CC_X0) - RM_CC_CHEEK) : 0.0;
+	for (int i = 0; i < nq; i++) {
+		double lo = INFINITY, hi = -INFINITY;
+		bool up = false;
+		for (int k = 0; k < 4; k++) {
+			lo = fmin(lo, qx[i][k]);
+			hi = fmax(hi, qx[i][k]);
+			up = up || qy[i][k] < b[1] + b[3];
+		}
+		if (up && hi > lo) {
+			right = fmax(right, hi + (i < 2 ? (hi - lo) * cheek : 0.0));
+		}
+	}
+	double gap = 6.0 * pt;
+	if (right + gap > b[0]) {
+		b[0] = right + gap;
+		double side_u, side_v;
+		vec3 side = v3(g_rm_sh_hx - RM_SH_SIDE, RM_SH_BAY_B - 0.30, zf + 0.05);
+		if (room_project(&rr->shelf_cam, side, &side_u, &side_v)) {
+			double room = ox + side_u * sw - gap - b[0];
+			if (room < b[2]) {
+				double k = fmax(room / b[2], 0.70);
+				b[1] += b[3] * (1.0 - k) * 0.5;
+				b[2] *= k;
+				b[3] *= k;
+			}
+		}
+	}
+	return true;
+}
+
+void desk_draw_games_plate(cairo_t *cr, int screen_w, int screen_h, bool hot, double swing)
+{
+	struct gsign g;
+	if (games_sign_place(screen_w, screen_h, &g)) {
+		/* (on the wall beside the case, in the light the wall has there; and behind the case: none
+		 * of it, nor its shadow, left of the case's edge) */
+		double tint[3];
+		games_sign_tint(screen_w, screen_h, &g, tint);
+		double far = 4.0 * (screen_w + screen_h);
+		double top = g.edge[0][1] - far, bot = g.edge[1][1] + far;
+		cairo_save(cr);
+		cairo_move_to(cr, gsign_edge_x(&g, top), top);
+		cairo_line_to(cr, gsign_edge_x(&g, bot), bot);
+		cairo_line_to(cr, g.nail[0] + far, bot);
+		cairo_line_to(cr, g.nail[0] + far, top);
+		cairo_close_path(cr);
+		cairo_clip(cr);
+		desk_gs_draw_games_sign(cr, g.nail[0], g.nail[1], g.across, g.down, swing, hot, tint);
+		cairo_restore(cr);
+		return;
+	}
+	double b[4];
+	if (!desk_games_plate_box(screen_w, screen_h, b)) {
+		return;
+	}
+	char label[64];
+	snprintf(label, sizeof label, "%s  \u2192", TR("GAMES"));
+	desk_gs_brass(cr, b[0], b[1], b[2], b[3], label, hot);
+}
+
+bool desk_games_plate_hit(int screen_w, int screen_h, double px, double py)
+{
+	double b[4], board[4];
+	if (desk_gs_signs()) {
+		/* (the board as far as it shows: not what of it is behind the case) */
+		struct gsign g;
+		double pad = 4.0 * desk_px_per_pt(screen_w);
+		return games_sign_box(screen_w, screen_h, b, board) && games_sign_place(screen_w, screen_h, &g)
+			&& px >= fmax(board[0] - pad, gsign_edge_x(&g, py)) && px <= board[0] + board[2] + pad
+			&& py >= board[1] - pad && py <= board[1] + board[3] + pad;
+	}
+	if (!desk_games_plate_box(screen_w, screen_h, b)) {
+		return false;
+	}
+	double pad = 6.0 * desk_px_per_pt(screen_w);
+	return px >= b[0] - pad && px <= b[0] + b[2] + pad && py >= b[1] - pad && py <= b[1] + b[3] + pad;
+}
+
 int desk_shelf_hit(int screen_w, int screen_h, double px, double py)
 {
 	struct room_render *rr;
@@ -18827,12 +22762,23 @@ static void gold_text(cairo_t *cr, const char *t, double cx, double base, double
 	cairo_save(cr);
 	desk_font_select(cr, DESK_FONT_DISPLAY, t, bold, false);
 	cairo_set_font_size(cr, size);
+	if (desk_text_shaped(t)) {
+		/* joined letters are not set apart: the word whole, centred */
+		cairo_text_extents_t e;
+		desk_text_extents(cr, t, &e);
+		cairo_new_path(cr);
+		cairo_move_to(cr, cx - e.x_advance * 0.5, base);
+		desk_text_path(cr, t);
+		gold_fill(cr, base - size * 0.8, base);
+		cairo_restore(cr);
+		return;
+	}
 	double w = 0.0;
 	char ch[8];
 	for (const char *p = t; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		w += e.x_advance + (*p ? track : 0.0);
 	}
 	double x = cx - w * 0.5;
@@ -18840,9 +22786,9 @@ static void gold_text(cairo_t *cr, const char *t, double cx, double base, double
 	for (const char *p = t; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		cairo_move_to(cr, x, base);
-		cairo_text_path(cr, ch);
+		desk_text_path(cr, ch);
 		x += e.x_advance + track;
 	}
 	gold_fill(cr, base - size * 0.8, base);
@@ -19508,14 +23454,204 @@ static inline void warp_pixel(int32_t U, int32_t V, const unsigned char *sp, int
 	*dst = out + (rb | ag);
 }
 
+/* ---- a few hands for a picture, a band of rows each (2026-12-17) ----
+ *
+ * What the main thread draws a pixel at a time while something moves -- a
+ * face laid through a turn (warp_paint), a frame of the door's films laid by
+ * its grid (lkf_warp) -- is the same sum on every row, each row its own. So
+ * it is cut into bands and done by a few threads kept waiting for it, the
+ * asking thread among them, rather than one thread doing it all (the
+ * calendar coming off the shelf was 15 to 30 ms a frame at 1080p on one) or
+ * threads started and stopped for every frame (the door's). Four in all at
+ * most: a laptop has four cores, and its programs want them too. Every pixel
+ * is worked out as it was, whichever thread works it out, so the picture is
+ * the same to the bit. Asked for while another thread has the hands, the
+ * rows are done where they were asked. */
+
+#define PAR_HANDS 4
+
+typedef void (*par_fn)(void *ctx, int y0, int y1);
+
+static struct {
+	pthread_mutex_t use;        /* held by the thread the hands are working for */
+	pthread_mutex_t lock;
+	pthread_cond_t go, done;
+	bool started;
+	int n;                      /* the hands besides the thread that asks */
+	unsigned job;               /* counts the jobs given out */
+	int active;                 /* hands that took the job up and are not back from it yet */
+	bool closing;               /* every band of the job taken: no hand takes it up any more */
+	par_fn fn;
+	void *ctx;
+	int y1, band;
+	atomic_int next;
+} g_par = {
+	.use = PTHREAD_MUTEX_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER,
+	.go = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER,
+};
+
+/* bands taken until there are none left: by the hands, and by the thread
+ * that asked */
+static void par_take(void)
+{
+	for (;;) {
+		int y = atomic_fetch_add_explicit(&g_par.next, g_par.band, memory_order_relaxed);
+		if (y >= g_par.y1) {
+			return;
+		}
+		g_par.fn(g_par.ctx, y, y + g_par.band < g_par.y1 ? y + g_par.band : g_par.y1);
+	}
+}
+
+static void *par_hand(void *arg)
+{
+	(void)arg;
+	/* the main thread's signals stay the main thread's */
+	sigset_t all;
+	sigfillset(&all);
+	pthread_sigmask(SIG_BLOCK, &all, NULL);
+	unsigned seen = 0;
+	pthread_mutex_lock(&g_par.lock);
+	for (;;) {
+		while (g_par.job == seen) {
+			pthread_cond_wait(&g_par.go, &g_par.lock);
+		}
+		seen = g_par.job;
+		if (g_par.closing) {
+			continue;   /* woken too late for it: it was done without this hand */
+		}
+		g_par.active++;
+		pthread_mutex_unlock(&g_par.lock);
+		par_take();
+		pthread_mutex_lock(&g_par.lock);
+		if (--g_par.active == 0 && g_par.closing) {
+			pthread_cond_signal(&g_par.done);
+		}
+	}
+	return NULL;
+}
+
+/* fn over rows y0 to y1, band rows at a time, by the hands and this thread;
+ * back when every row is done */
+static void par_rows(int y0, int y1, int band, par_fn fn, void *ctx)
+{
+	if (y1 - y0 < 2 * band || pthread_mutex_trylock(&g_par.use) != 0) {
+		fn(ctx, y0, y1);
+		return;
+	}
+	if (!g_par.started) {
+		g_par.started = true;
+		long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+		int want = (nproc >= PAR_HANDS ? PAR_HANDS : nproc > 1 ? (int)nproc : 1) - 1;
+		for (int i = 0; i < want; i++) {
+			pthread_t th;
+			if (pthread_create(&th, NULL, par_hand, NULL) != 0) {
+				break;
+			}
+			pthread_detach(th);
+			g_par.n++;
+		}
+	}
+	if (g_par.n == 0) {
+		pthread_mutex_unlock(&g_par.use);
+		fn(ctx, y0, y1);
+		return;
+	}
+	pthread_mutex_lock(&g_par.lock);
+	g_par.fn = fn;
+	g_par.ctx = ctx;
+	g_par.y1 = y1;
+	g_par.band = band;
+	atomic_store_explicit(&g_par.next, y0, memory_order_relaxed);
+	g_par.active = 0;
+	g_par.closing = false;
+	g_par.job++;
+	pthread_cond_broadcast(&g_par.go);
+	pthread_mutex_unlock(&g_par.lock);
+	par_take();
+	/* Every band taken: waited for are the hands still at theirs, not the ones not woken yet --
+	 * waiting for those too, a hand kept off the processor a while (another program, a cgroup's
+	 * quota) held up a frame whose work was long done: a face laid in 7 ms took 30 to 55
+	 * (2026-12-19). Those take the next job up instead. */
+	pthread_mutex_lock(&g_par.lock);
+	g_par.closing = true;
+	while (g_par.active > 0) {
+		pthread_cond_wait(&g_par.done, &g_par.lock);
+	}
+	pthread_mutex_unlock(&g_par.lock);
+	pthread_mutex_unlock(&g_par.use);
+}
+
 /* how many pixels apart warp_paint works out exactly where it looks */
 #define WARP_SPAN 16
 
 /* Pixels xs to xe of a row, each worked out exactly: for the span the eye's
  * own plane goes through, or one that looks back very far. m is the map
  * from the target back to the picture; bu, bv, bw the row's part of it. */
+/* The lamps' light over a board of a held face, laid as the face is laid (warp_paint_lit)
+ * rather than over it after as a fill of its own (held_face_light), which was the most of what
+ * a held calendar cost a frame once its face was kept (2026-12-19): the board in the
+ * picture's pixels (16.16, as warp_pixel's u and v), the black over it at its head (0 to 256)
+ * and how it grows towards its foot (per 16.16 of v, in 2^-32), and the warm white over that. */
+struct warp_light {
+	int32_t u0, u1, v0, v1;
+	int32_t a0;
+	int64_t da;
+	int32_t warm;
+};
+
+static inline void warp_light_px(int32_t U, int32_t V, const struct warp_light *lt,
+	uint32_t *dst)
+{
+	if (U < lt->u0 - 32768 || U >= lt->u1 + 32768 || V < lt->v0 - 32768
+		|| V >= lt->v1 + 32768) {
+		return;
+	}
+	/* how much of the pixel is on the board: a pixel's ramp at each edge, as a fill's edge */
+	int32_t c = 256, e;
+	e = (U - lt->u0 + 32768) >> 8;
+	c = e < c ? e : c;
+	e = (lt->u1 + 32768 - U) >> 8;
+	c = e < c ? e : c;
+	e = (V - lt->v0 + 32768) >> 8;
+	c = e < c ? e : c;
+	e = (lt->v1 + 32768 - V) >> 8;
+	c = e < c ? e : c;
+	if (c <= 0) {
+		return;
+	}
+	uint32_t d = *dst;
+	int32_t a = lt->a0 + (int32_t)(((int64_t)(V - lt->v0) * lt->da) >> 32);
+	a = a < 0 ? 0 : (a > 256 ? 256 : a);
+	a = (a * c) >> 8;
+	if (a > 0) {
+		/* black over it: everything times what shows through, and the black's own cover */
+		uint32_t ia = 256u - (uint32_t)a;
+		uint32_t rb = (((d & 0xff00ffu) * ia) >> 8) & 0xff00ffu;
+		uint32_t ag = ((((d >> 8) & 0xff00ffu) * ia) >> 8) & 0xff00ffu;
+		uint32_t na = (ag >> 16) + (((uint32_t)a * 255u) >> 8);
+		na = na > 255u ? 255u : na;
+		d = rb | ((ag & 0xffu) << 8) | (na << 24);
+	}
+	if (lt->warm > 0) {
+		/* and a warm white, (1, 0.97, 0.90) */
+		uint32_t wa = ((uint32_t)lt->warm * (uint32_t)c) >> 8, iw8 = 256u - wa;
+		uint32_t r = ((((d >> 16) & 0xffu) * iw8) >> 8) + ((255u * wa) >> 8);
+		uint32_t g = ((((d >> 8) & 0xffu) * iw8) >> 8) + ((247u * wa) >> 8);
+		uint32_t b = (((d & 0xffu) * iw8) >> 8) + ((230u * wa) >> 8);
+		uint32_t al = ((((d >> 24) & 0xffu) * iw8) >> 8) + ((255u * wa) >> 8);
+		r = r > 255u ? 255u : r;
+		g = g > 255u ? 255u : g;
+		b = b > 255u ? 255u : b;
+		al = al > 255u ? 255u : al;
+		d = (al << 24) | (r << 16) | (g << 8) | b;
+	}
+	*dst = d;
+}
+
 static void warp_run_exact(const double *m, double bu, double bv, double bw, int xs, int xe,
-	const unsigned char *sp, int ss, int iw, int ih, unsigned ka, uint32_t *row)
+	const unsigned char *sp, int ss, int iw, int ih, unsigned ka, uint32_t *row,
+	const struct warp_light *lt)
 {
 	for (int x = xs; x < xe; x++) {
 		double X = x + 0.5;
@@ -19527,18 +23663,44 @@ static void warp_run_exact(const double *m, double bu, double bv, double bw, int
 		if (u <= -1.0 || v <= -1.0 || u >= iw || v >= ih) {
 			continue;
 		}
-		warp_pixel((int32_t)lrint(u * 65536.0), (int32_t)lrint(v * 65536.0), sp, ss, iw, ih,
-			ka, &row[x]);
+		int32_t U = (int32_t)lrint(u * 65536.0), V = (int32_t)lrint(v * 65536.0);
+		warp_pixel(U, V, sp, ss, iw, ih, ka, &row[x]);
+		if (lt) {
+			warp_light_px(U, V, lt, &row[x]);
+		}
 	}
 }
+
+/* what warp_paint's rows are laid with (warp_rows) */
+struct warp_job {
+	const double *m;             /* the target's pixels back to the picture's */
+	const unsigned char *sp;
+	unsigned char *dp;
+	int ss, ds, iw, ih, x_0, x_1;
+	unsigned ka;
+	bool exact;
+	const struct warp_light *lt;   /* (NULL: none) */
+};
+
+static void warp_rows(void *arg, int ya, int yb);
 
 /* Lay picture src -- its pixel (0, 0) at x0, y0 of the flat drawing, kx
  * pixels to its unit -- into cr's target through map (flat drawing to
  * cr's user space), faded by alpha. Each pixel of the target looks back
  * through the map into the picture and takes it there, bilinearly; past
  * its edge the picture is clear, which gives its edges their softness. */
+static void warp_paint_lit(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
+	const struct hmat *map, double alpha, const struct warp_light *lt);
+
 static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
 	const struct hmat *map, double alpha)
+{
+	warp_paint_lit(cr, src, x0, y0, kx, map, alpha, NULL);
+}
+
+/* (and with the lamps' light over a board of it, lt, in src's pixels) */
+static void warp_paint_lit(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
+	const struct hmat *map, double alpha, const struct warp_light *lt)
 {
 	cairo_surface_t *dst = cairo_get_target(cr);
 	if (cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
@@ -19595,16 +23757,34 @@ static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, 
 	}
 	cairo_surface_flush(dst);
 	cairo_surface_flush(src);
-	const unsigned char *sp = cairo_image_surface_get_data(src);
-	unsigned char *dp = cairo_image_surface_get_data(dst);
-	int ss = cairo_image_surface_get_stride(src), ds = cairo_image_surface_get_stride(dst);
-	unsigned ka = (unsigned)lround(clampf(alpha, 0.0, 1.0) * 256.0);
-	const double *m = inv.m;
-	/* DESK_WARP_EXACT: every pixel worked out on its own, as it was, to
-	 * hold the stepped one against */
-	bool exact = getenv("DESK_WARP_EXACT") != NULL;
-	for (int y = y_0; y < y_1; y++) {
-		uint32_t *row = (uint32_t *)(dp + (size_t)y * ds);
+	struct warp_job job = {
+		.m = inv.m,
+		.sp = cairo_image_surface_get_data(src),
+		.dp = cairo_image_surface_get_data(dst),
+		.ss = cairo_image_surface_get_stride(src), .ds = cairo_image_surface_get_stride(dst),
+		.iw = iw, .ih = ih, .x_0 = x_0, .x_1 = x_1,
+		.ka = (unsigned)lround(clampf(alpha, 0.0, 1.0) * 256.0),
+		/* DESK_WARP_EXACT: every pixel worked out on its own, as it was, to
+		 * hold the stepped one against */
+		.exact = getenv("DESK_WARP_EXACT") != NULL,
+		.lt = lt,
+	};
+	par_rows(y_0, y_1, 16, warp_rows, &job);
+	cairo_surface_mark_dirty_rectangle(dst, x_0, y_0, x_1 - x_0, y_1 - y_0);
+}
+
+/* Rows ya to yb of what warp_paint lays (a band of them, par_rows). */
+static void warp_rows(void *arg, int ya, int yb)
+{
+	const struct warp_job *j = arg;
+	const double *m = j->m;
+	const unsigned char *sp = j->sp;
+	int ss = j->ss, iw = j->iw, ih = j->ih, x_0 = j->x_0, x_1 = j->x_1;
+	unsigned ka = j->ka;
+	bool exact = j->exact;
+	const struct warp_light *lt = j->lt;
+	for (int y = ya; y < yb; y++) {
+		uint32_t *row = (uint32_t *)(j->dp + (size_t)y * j->ds);
 		double Y = y + 0.5;
 		/* Along a row each of u, v and w goes in a straight line, so where
 		 * the picture is on it -- u and v inside it, w ahead of the eye --
@@ -19639,7 +23819,7 @@ static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, 
 		xa = xa < x_0 ? x_0 : xa;
 		xb = xb > x_1 ? x_1 : xb;
 		if (exact) {
-			warp_run_exact(m, bu, bv, bw, xa, xb, sp, ss, iw, ih, ka, row);
+			warp_run_exact(m, bu, bv, bw, xa, xb, sp, ss, iw, ih, ka, row, lt);
 			continue;
 		}
 		/* Where each pixel looks back to is exact only every WARP_SPAN
@@ -19654,26 +23834,32 @@ static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, 
 			double w0 = m[6] * X0 + bw, w1 = m[6] * X1 + bw;
 			if (w0 <= 1e-12 || w1 <= 1e-12) {
 				/* the eye's own plane crosses the span: the slow way */
-				warp_run_exact(m, bu, bv, bw, xs, xe, sp, ss, iw, ih, ka, row);
+				warp_run_exact(m, bu, bv, bw, xs, xe, sp, ss, iw, ih, ka, row, lt);
 				continue;
 			}
 			double u0 = (m[0] * X0 + bu) / w0 - 0.5, v0 = (m[3] * X0 + bv) / w0 - 0.5;
 			double u1 = (m[0] * X1 + bu) / w1 - 0.5, v1 = (m[3] * X1 + bv) / w1 - 0.5;
 			if (fabs(u0) > 30000.0 || fabs(v0) > 30000.0 || fabs(u1) > 30000.0
 				|| fabs(v1) > 30000.0) {
-				warp_run_exact(m, bu, bv, bw, xs, xe, sp, ss, iw, ih, ka, row);
+				warp_run_exact(m, bu, bv, bw, xs, xe, sp, ss, iw, ih, ka, row, lt);
 				continue;
 			}
 			int n = xe - xs;
 			int32_t U = (int32_t)lrint(u0 * 65536.0), V = (int32_t)lrint(v0 * 65536.0);
 			int32_t dU = (int32_t)lrint((u1 - u0) * 65536.0 / n);
 			int32_t dV = (int32_t)lrint((v1 - v0) * 65536.0 / n);
-			for (int x = xs; x < xe; x++, U += dU, V += dV) {
-				warp_pixel(U, V, sp, ss, iw, ih, ka, &row[x]);
+			if (lt) {
+				for (int x = xs; x < xe; x++, U += dU, V += dV) {
+					warp_pixel(U, V, sp, ss, iw, ih, ka, &row[x]);
+					warp_light_px(U, V, lt, &row[x]);
+				}
+			} else {
+				for (int x = xs; x < xe; x++, U += dU, V += dV) {
+					warp_pixel(U, V, sp, ss, iw, ih, ka, &row[x]);
+				}
 			}
 		}
 	}
-	cairo_surface_mark_dirty_rectangle(dst, x_0, y_0, x_1 - x_0, y_1 - y_0);
 }
 
 /* from the face out towards the lamps: up, a little right, towards you */
@@ -19765,6 +23951,38 @@ static void held_face_light(cairo_t *cr, const struct turn3 *t, double x, double
 	}
 	cairo_new_path(cr);
 	cairo_restore(cr);
+}
+
+/* held_face_light's light as warp_paint_lit lays it with the face: the board x, y, w by h of
+ * the flat drawing, in the pixels of a picture whose pixel (0, 0) is at x0, y0 of it, k to the
+ * unit. From its head to its foot along the face rather than across the screen: no more than a
+ * shade apart as it is held. DESK_HELD_LIGHT_FILL: none, for the fill as it was. */
+static bool held_light_of(const struct turn3 *t, double x, double y, double w, double h,
+	double foot, double x0, double y0, double k, struct warp_light *lt)
+{
+	static int fill = -1;
+	if (fill < 0) {
+		fill = getenv("DESK_HELD_LIGHT_FILL") != NULL;
+	}
+	if (fill || w <= 0.0 || h <= 0.0) {
+		return false;
+	}
+	double lit = turn3_lit(t, 0.0, 0.0, -1.0, HELD_LIGHT_X, HELD_LIGHT_Y, HELD_LIGHT_Z);
+	double lit0 = fmax(-HELD_LIGHT_Z / sqrt(HELD_LIGHT_X * HELD_LIGHT_X
+		+ HELD_LIGHT_Y * HELD_LIGHT_Y + HELD_LIGHT_Z * HELD_LIGHT_Z), 1e-3);
+	double dark = clampf(1.0 - lit / lit0, -0.6, 0.6);
+	double a0 = fmax(0.0, dark) * 0.35, a1 = a0 + foot;
+	/* (u and v of warp_pixel are of the pixel's middle) */
+	double u0 = (x - x0) * k - 0.5, u1 = (x + w - x0) * k - 0.5;
+	double v0 = (y - y0) * k - 0.5, v1 = (y + h - y0) * k - 0.5;
+	lt->u0 = (int32_t)lrint(u0 * 65536.0);
+	lt->u1 = (int32_t)lrint(u1 * 65536.0);
+	lt->v0 = (int32_t)lrint(v0 * 65536.0);
+	lt->v1 = (int32_t)lrint(v1 * 65536.0);
+	lt->a0 = (int32_t)lrint(a0 * 256.0);
+	lt->da = (int64_t)llrint((a1 - a0) * 256.0 * 4294967296.0 / ((v1 - v0) * 65536.0));
+	lt->warm = dark < 0.0 ? (int32_t)lrint(-dark * 0.20 * 256.0) : 0;
+	return true;
 }
 
 /* ---- taken off the shelf and opened ----
@@ -20389,6 +24607,76 @@ static void op_draw(cairo_t *cr, const struct op_kind *K, double u)
 	}
 }
 
+/* What of a w x h screen it covers u of the way from the shelf to held
+ * open, with room to spare: its boards, the block and the spine, and as far
+ * as anything on it goes when it is held open (fb, the flat drawing's box:
+ * the fan of sheets, the shadow) -- carried by the right board as the
+ * shadow and what lies on the block are, and by the front board on its
+ * hinge as the left of it is. Drawn into a picture of the whole screen
+ * every frame of its way out (1.25 s) and back (0.95 s), the binder and the
+ * book were 8 MB a frame to clear, draw over and hand over at 1080p (
+ * 2026-12-17). */
+static void op_extent(const struct op_kind *K, double u, const double fb[4], int w, int h,
+	double box[4])
+{
+	struct book_pose P;
+	op_pose_at(K, u, &P);
+	double WRo = K->bx + K->bw - K->gx, WLo = K->gx - K->bx;
+	double xsR = P.WR / fmax(WRo, 1e-6), xsL = P.WL / fmax(WLo, 1e-6);
+	double cy = K->by + K->bh * 0.5, c = cos(P.phi), sn = sin(P.phi);
+	double ya = fmin(fb[1] - cy, -P.H * 0.5), yb = fmax(fb[1] + fb[3] - cy, P.H * 0.5);
+	/* left of the spine on the right board's plane: the shadow of all of it,
+	 * which comes as it comes down open (op_draw) */
+	double xl = -P.rb - P.b, xr = fmax((fb[0] + fb[2] - K->gx) * xsR, P.WR);
+	if (P.o > 0.55) {
+		xl = fmin((fb[0] - K->gx) * xsR, xl);
+	}
+	double ul = fmax((K->gx - fb[0]) * xsL, P.WL);
+	const double zs[4] = { -P.T - P.b, -P.T, 0.0, P.b };
+	double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+	for (int e = 0; e < 2; e++) {
+		double y = e ? yb : ya;
+		double q[12][3];
+		int n = 0;
+		for (int z = 0; z < 4; z++) {
+			q[n][0] = xl;
+			q[n][1] = y;
+			q[n++][2] = zs[z];
+			q[n][0] = xr;
+			q[n][1] = y;
+			q[n++][2] = zs[z];
+		}
+		/* the front board, out to the left of it, both its faces */
+		for (int t = 0; t < 2; t++) {
+			double tb = t ? P.b : 0.0;
+			q[n][0] = ul * c - sn * tb;
+			q[n][1] = y;
+			q[n++][2] = -P.T - ul * sn - c * tb;
+			q[n][0] = -sn * tb;
+			q[n][1] = y;
+			q[n++][2] = -P.T - c * tb;
+		}
+		for (int i = 0; i < n; i++) {
+			double sx, sy;
+			bp_screen(&P, q[i], &sx, &sy);
+			x0 = fmin(x0, sx);
+			y0 = fmin(y0, sy);
+			x1 = fmax(x1, sx);
+			y1 = fmax(y1, sy);
+		}
+	}
+	/* (soft edges, and the shadow's rounding past its box) */
+	double pad = 6.0 + 0.02 * h;
+	x0 = fmax(floor(x0 - pad), 0.0);
+	y0 = fmax(floor(y0 - pad), 0.0);
+	x1 = fmin(ceil(x1 + pad), (double)w);
+	y1 = fmin(ceil(y1 + pad), (double)h);
+	box[0] = x0;
+	box[1] = y0;
+	box[2] = fmax(x1 - x0, 0.0);
+	box[3] = fmax(y1 - y0, 0.0);
+}
+
 /* The boards' edges, round it held open. */
 static void op_board_edges(cairo_t *cr, const struct op_kind *K)
 {
@@ -20549,8 +24837,7 @@ static void binder_code(char *buf, size_t n, const char *key, int idx)
  * A sheet whose program is in the favourites has a flag stuck on it, as a
  * page of a catalogue somebody means to find again has: a strip of mustard
  * film, the favourites binder's colour, along the right edge a little
- * below the corner, most of it standing out past the paper (owner
- * 2026-11-10: 紙に付箋を貼る). The sheet under the hand shows faintly where
+ * below the corner, most of it standing out past the paper (2026-11-10). The sheet under the hand shows faintly where
  * one would go, and more so with the hand on it; pressed there, a flag is
  * stuck on, or peeled off (wm.c). In the sheet's own pixels. */
 #define BINDER_FLAG_Y 0.165     /* its top, down the sheet */
@@ -20657,7 +24944,7 @@ int desk_binder_curl_hit(int w, int h, double s, bool in_drawer, double lx, doub
 	int glyphs[2];
 	bool warns[2];
 	int n = binder_corner_items(in_drawer, words, glyphs, warns);
-	return curl_hit_n(g.sw, s, open, n, lx, ly);
+	return curl_hit_n(g.sw, s, open, n, NULL, lx, ly);
 }
 
 /* Into the frame of one sheet of the fan: swung `a` round the ring, and
@@ -20831,6 +25118,10 @@ static cairo_surface_t *binder_sheet(const struct desk_app_list *apps, int app,
 		return NULL;
 	}
 	int slot = -1;
+	/* (2026-12-19) a copy of it printed bigger serves too, made smaller where it is laid: the sheets
+	 * moving are wanted smaller than the same sheets still (motion_res), and the fan's eleven at both
+	 * sizes did not fit the places kept -- each move printed them all again */
+	struct binder_kept *bigger = NULL;
 	for (int i = 0; i < BINDER_KEEP; i++) {
 		struct binder_kept *k = &binder_kept[i];
 		if (k->s && k->gen == apps->scan_generation && k->app == app && k->pw == pw
@@ -20838,10 +25129,18 @@ static cairo_surface_t *binder_sheet(const struct desk_app_list *apps, int app,
 			k->used = ++binder_kept_clock;
 			return k->s;
 		}
+		if (k->s && k->gen == apps->scan_generation && k->app == app && k->pw >= pw && k->ph >= ph
+			&& k->pw <= pw * 2 && strcmp(k->code, code) == 0 && (!bigger || k->pw < bigger->pw)) {
+			bigger = k;
+		}
 		/* an empty place, or else the one least lately wanted */
 		if (slot < 0 || (binder_kept[slot].s && (!k->s || k->used < binder_kept[slot].used))) {
 			slot = i;
 		}
+	}
+	if (bigger) {
+		bigger->used = ++binder_kept_clock;
+		return bigger->s;
 	}
 	struct binder_kept *k = &binder_kept[slot];
 	if (k->s) {
@@ -20871,17 +25170,33 @@ static cairo_surface_t *binder_sheet(const struct desk_app_list *apps, int app,
  * the oxblood calf, the green buckram or the favourites' mustard
  * (shelf_binder_map) -- as it looks under the lamps it is held up to,
  * which are brighter than the room's. */
+/* (what shelf's binder is bound in, as the room was traced: desk_set_books) */
+static int binder_cover_of(int shelf)
+{
+	int i = shelf == DESK_SHELF_FAV ? DESK_SHELF_COUNT : shelf;
+	if (i < 0 || i > DESK_SHELF_COUNT) {
+		return 0;
+	}
+	return (int)((atomic_load(&g_covers_bake) >> (4 * i)) & 15u);
+}
+
 static void binder_dye(int shelf, double rgb[3])
 {
-	const struct shelf_binder *sb = shelf_binder_of(shelf);
-	int mid = sb ? sb->mid : MID_BINDER_A;
 	static const double DYE[3][3] = {
 		{ 0.34, 0.12, 0.095 }, { 0.13, 0.19, 0.13 }, { 0.55, 0.39, 0.12 },
 	};
-	int k = mid == MID_BINDER_FAV ? 2 : mid == MID_BINDER_B ? 1 : 0;
-	rgb[0] = DYE[k][0];
-	rgb[1] = DYE[k][1];
-	rgb[2] = DYE[k][2];
+	int k = binder_cover_of(shelf);
+	if (k <= 2) {
+		rgb[0] = DYE[k][0];
+		rgb[1] = DYE[k][1];
+		rgb[2] = DYE[k][2];
+		return;
+	}
+	/* (one bound again: its colour, held up to the lamps) */
+	const struct binder_cover *bc = &COVERS[k < DESK_COVERS ? k : 0];
+	rgb[0] = bc->hi.x * 1.30 + 0.02;
+	rgb[1] = bc->hi.y * 1.30 + 0.02;
+	rgb[2] = bc->hi.z * 1.30 + 0.02;
 }
 
 static void binder_boards_paint(cairo_t *cr, const struct binder_geom *g,
@@ -20929,7 +25244,7 @@ static void binder_boards_paint(cairo_t *cr, const struct binder_geom *g,
 static struct {
 	cairo_surface_t *s;
 	unsigned gen;
-	int shelf, pw, ph;
+	int shelf, pw, ph, cover;
 } binder_kept_boards;
 
 /* The printed boards, and where their top left goes. */
@@ -20946,7 +25261,7 @@ static cairo_surface_t *binder_boards(const struct desk_app_list *apps, int shel
 	}
 	if (binder_kept_boards.s && binder_kept_boards.gen == apps->generation
 		&& binder_kept_boards.shelf == shelf && binder_kept_boards.pw == pw
-		&& binder_kept_boards.ph == ph) {
+		&& binder_kept_boards.ph == ph && binder_kept_boards.cover == binder_cover_of(shelf)) {
 		return binder_kept_boards.s;
 	}
 	if (binder_kept_boards.s) {
@@ -20966,6 +25281,7 @@ static cairo_surface_t *binder_boards(const struct desk_app_list *apps, int shel
 	binder_kept_boards.s = img;
 	binder_kept_boards.gen = apps->generation;
 	binder_kept_boards.shelf = shelf;
+	binder_kept_boards.cover = binder_cover_of(shelf);
 	binder_kept_boards.pw = pw;
 	binder_kept_boards.ph = ph;
 	return img;
@@ -21206,7 +25522,7 @@ static void binder_draw_flat(cairo_t *cr, int w, int h, int shelf, double first,
 			bool warns[2];
 			int n = binder_corner_items(corner->in_drawer, words, glyphs, warns);
 			curl_draw(cr, g.sw, cs, open, corner->lift, corner->hot,
-				apps->apps[ai].seed, n, words, glyphs, warns);
+				apps->apps[ai].seed, n, words, glyphs, warns, NULL);
 		}
 		/* its flag, stuck on; or on the one under the hand, where one goes */
 		double shade = hot ? 0.0 : 0.05 + 0.030 * fmax((double)j - frac, 0.0);
@@ -21690,14 +26006,15 @@ void desk_draw_binder(cairo_t *cr, int w, int h, int shelf, double first,
 	cairo_surface_destroy(img);
 }
 
-void desk_binder_box(int w, int h, double first, double open_t, double box[4])
+void desk_binder_box(int w, int h, int shelf, double first, double open_t, double box[4])
 {
 	if (open_t < 0.999) {
-		/* on its way from the shelf, or back */
-		box[0] = 0.0;
-		box[1] = 0.0;
-		box[2] = w;
-		box[3] = h;
+		/* on its way from the shelf, or back: as far as it goes there */
+		struct op_kind K;
+		binder_kind(w, h, shelf, NULL, &K);
+		double fb[4];
+		binder_box_flat(w, h, first, fb);
+		op_extent(&K, open_t, fb, w, h, box);
 		return;
 	}
 	double fb[4];
@@ -22060,31 +26377,31 @@ static void book_font_any(cairo_t *cr, const char *text, double size, bool bold,
 static double book_text(cairo_t *cr, const char *s, double x, double y, double w)
 {
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, s, &e);
+	desk_text_extents(cr, s, &e);
 	if (e.x_advance <= w) {
 		cairo_move_to(cr, x, y);
-		cairo_show_text(cr, s);
+		desk_text_show(cr, s);
 		return e.x_advance;
 	}
 	char buf[256];
 	snprintf(buf, sizeof buf, "%s", s);
 	size_t n = strlen(buf);
 	cairo_text_extents_t el;
-	cairo_text_extents(cr, "\xe2\x80\xa6", &el);
+	desk_text_extents(cr, "\xe2\x80\xa6", &el);
 	while (n > 0) {
 		do {
 			n--;
 		} while (n > 0 && ((unsigned char)buf[n] & 0xc0) == 0x80);
 		buf[n] = '\0';
-		cairo_text_extents(cr, buf, &e);
+		desk_text_extents(cr, buf, &e);
 		if (e.x_advance + el.x_advance <= w) {
 			break;
 		}
 	}
 	snprintf(buf + n, sizeof buf - n, "\xe2\x80\xa6");
 	cairo_move_to(cr, x, y);
-	cairo_show_text(cr, buf);
-	cairo_text_extents(cr, buf, &e);
+	desk_text_show(cr, buf);
+	desk_text_extents(cr, buf, &e);
 	return e.x_advance;
 }
 
@@ -22181,9 +26498,9 @@ static void book_entry(cairo_t *cr, const struct book_geom *g, const double r[4]
 		cairo_stroke(cr);
 		book_font_any(cr, a->initial, is * 0.50, true, false);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, a->initial, &e);
+		desk_text_extents(cr, a->initial, &e);
 		cairo_move_to(cr, ix + is * 0.5 - e.x_bearing - e.width * 0.5, iy + is * 0.5 + e.height * 0.42);
-		cairo_show_text(cr, a->initial);
+		desk_text_show(cr, a->initial);
 		cairo_restore(cr);
 	}
 	double tx = ix + is + rh * 0.30;
@@ -22210,11 +26527,11 @@ static void book_entry(cairo_t *cr, const struct book_geom *g, const double r[4]
 	const char *sh = shelf_label(&l->shelf[a->shelf]);
 	book_font(cr, rh * 0.24, false, false);
 	cairo_text_extents_t se;
-	cairo_text_extents(cr, sh, &se);
+	desk_text_extents(cr, sh, &se);
 	double sx = x + w - se.x_advance;
 	cairo_set_source_rgba(cr, 0.45, 0.12, 0.09, 0.90);
 	cairo_move_to(cr, sx, base);
-	cairo_show_text(cr, sh);
+	desk_text_show(cr, sh);
 	cairo_set_source_rgba(cr, 0.30, 0.26, 0.21, 0.55);
 	double dot = rh * 0.16;
 	for (double dx = tx + nw + rh * 0.3; dx < sx - rh * 0.3; dx += dot) {
@@ -22282,7 +26599,7 @@ static void book_page(cairo_t *cr, int w, int h, const struct book_geom *g,
 		book_font(cr, g->bh * 0.022, false, true);
 		cairo_set_source_rgba(cr, 0.32, 0.28, 0.23, 0.95);
 		cairo_move_to(cr, hx, g->py0 + g->bh * 0.100);
-		cairo_show_text(cr, TR("every program on this machine, A to Z"));
+		desk_text_show(cr, TR("every program on this machine, A to Z"));
 		double fr[4];
 		book_find_rect(g, fr);
 		/* the glass, and the rule to write on */
@@ -22310,21 +26627,21 @@ static void book_page(cairo_t *cr, int w, int h, const struct book_geom *g,
 		if (!shown[0]) {
 			cairo_set_source_rgba(cr, 0.40, 0.36, 0.30, 0.55);
 			cairo_move_to(cr, lx + ts * 0.3, base);
-			cairo_show_text(cr, TR("write a name, or what it is for\xe2\x80\xa6"));
+			desk_text_show(cr, TR("write a name, or what it is for\xe2\x80\xa6"));
 		}
 		book_font_any(cr, shown, ts, false, false);
 		if (shown[0]) {
 			cairo_set_source_rgb(cr, 0.16, 0.15, 0.17);
 			cairo_move_to(cr, lx + ts * 0.3, base);
-			cairo_show_text(cr, shown);
+			desk_text_show(cr, shown);
 		}
 		char part[512];
 		if (pre[0]) {
 			snprintf(part, sizeof part, "%.*s", caret, q);
 			cairo_text_extents_t a, b;
-			cairo_text_extents(cr, part, &a);
+			desk_text_extents(cr, part, &a);
 			snprintf(part, sizeof part, "%.*s%s", caret, q, pre);
-			cairo_text_extents(cr, part, &b);
+			desk_text_extents(cr, part, &b);
 			cairo_set_line_width(cr, fmax(ts * 0.06, 0.8));
 			cairo_move_to(cr, lx + ts * 0.3 + a.x_advance, base + ts * 0.18);
 			cairo_line_to(cr, lx + ts * 0.3 + b.x_advance, base + ts * 0.18);
@@ -22334,7 +26651,7 @@ static void book_page(cairo_t *cr, int w, int h, const struct book_geom *g,
 		int cb = caret + (pre[0] ? (lk->preedit_caret < 0 ? 0 : lk->preedit_caret) : 0);
 		snprintf(part, sizeof part, "%.*s", cb, shown);
 		cairo_text_extents_t ce;
-		cairo_text_extents(cr, part, &ce);
+		desk_text_extents(cr, part, &ce);
 		cairo_rectangle(cr, lx + ts * 0.3 + (shown[0] ? ce.x_advance : 0.0), base - ts * 0.86,
 			fmax(ts * 0.07, 1.0), ts * 1.06);
 		cairo_set_source_rgb(cr, 0.10, 0.10, 0.12);
@@ -22383,7 +26700,7 @@ static void book_page(cairo_t *cr, int w, int h, const struct book_geom *g,
 			book_font(cr, r[3] * 0.62, true, false);
 			cairo_set_source_rgb(cr, 0.55, 0.11, 0.08);
 			cairo_move_to(cr, r[0], r[1] + r[3] * 0.78);
-			cairo_show_text(cr, BOOK_TAB_NAME[bi->h_letter[k]]);
+			desk_text_show(cr, BOOK_TAB_NAME[bi->h_letter[k]]);
 			cairo_set_source_rgba(cr, 0.55, 0.11, 0.08, 0.45);
 			cairo_set_line_width(cr, fmax(r[3] * 0.02, 0.7));
 			cairo_move_to(cr, r[0] + r[3] * 0.62, r[1] + r[3] * 0.56);
@@ -22415,9 +26732,9 @@ static void book_page(cairo_t *cr, int w, int h, const struct book_geom *g,
 			book_font(cr, g->bh * 0.030, false, true);
 			cairo_set_source_rgba(cr, 0.35, 0.31, 0.26, 0.9);
 			cairo_move_to(cr, g->px0 + g->bw * 0.040, g->l_top + g->row * 0.8);
-			cairo_show_text(cr, TR("Nothing answers to that."));
+			desk_text_show(cr, TR("Nothing answers to that."));
 			cairo_move_to(cr, g->px0 + g->bw * 0.040, g->l_top + g->row * 1.6);
-			cairo_show_text(cr, TR("Fewer letters, or what it is for?"));
+			desk_text_show(cr, TR("Fewer letters, or what it is for?"));
 		}
 	}
 	/* the folio */
@@ -22425,11 +26742,11 @@ static void book_page(cairo_t *cr, int w, int h, const struct book_geom *g,
 	snprintf(folio, sizeof folio, "%d", (spread < 0 ? 0 : spread) * 2 + side + 1);
 	book_font(cr, g->bh * 0.024, false, false);
 	cairo_text_extents_t fe;
-	cairo_text_extents(cr, folio, &fe);
+	desk_text_extents(cr, folio, &fe);
 	cairo_set_source_rgba(cr, 0.40, 0.35, 0.29, 0.9);
 	cairo_move_to(cr, side ? g->px1 - g->bw * 0.060 - fe.x_advance : g->px0 + g->bw * 0.040,
 		g->py1 - g->bh * 0.030);
-	cairo_show_text(cr, folio);
+	desk_text_show(cr, folio);
 	desk_apps_release(l);
 }
 
@@ -22456,7 +26773,7 @@ static void book_wrap_centred(cairo_t *cr, const char *s, double cx, double y, d
 				break;
 			}
 			cairo_text_extents_t te;
-			cairo_text_extents(cr, trial, &te);
+			desk_text_extents(cr, trial, &te);
 			if (used && te.x_advance > w) {
 				break;
 			}
@@ -22474,7 +26791,7 @@ static void book_wrap_centred(cairo_t *cr, const char *s, double cx, double y, d
 			}
 		}
 		cairo_text_extents_t te;
-		cairo_text_extents(cr, line, &te);
+		desk_text_extents(cr, line, &te);
 		double lw = fmin(te.x_advance, w);
 		book_text(cr, line, cx - lw * 0.5, y + lh * ln, w);
 	}
@@ -22553,29 +26870,29 @@ static void book_plate(cairo_t *cr, const struct book_geom *g, const struct desk
 		cairo_stroke(cr);
 		book_font_any(cr, a->initial, is * 0.46, true, false);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, a->initial, &e);
+		desk_text_extents(cr, a->initial, &e);
 		cairo_move_to(cr, cx - e.x_bearing - e.width * 0.5, iy + is * 0.5 + e.height * 0.42);
-		cairo_show_text(cr, a->initial);
+		desk_text_show(cr, a->initial);
 	}
 	/* its names */
 	double y = iy + is + g->bh * 0.070, tw = fw * 0.84;
 	cairo_set_source_rgb(cr, 0.13, 0.11, 0.09);
 	book_font_any(cr, a->name, g->bh * 0.046, true, false);
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, a->name, &e);
+	desk_text_extents(cr, a->name, &e);
 	book_text(cr, a->name, cx - fmin(e.x_advance, tw) * 0.5, y, tw);
 	if (strcmp(a->name, a->name_c) != 0) {
 		y += g->bh * 0.036;
 		cairo_set_source_rgba(cr, 0.40, 0.35, 0.29, 0.95);
 		book_font_any(cr, a->name_c, g->bh * 0.024, false, true);
-		cairo_text_extents(cr, a->name_c, &e);
+		desk_text_extents(cr, a->name_c, &e);
 		book_text(cr, a->name_c, cx - fmin(e.x_advance, tw) * 0.5, y, tw);
 	}
 	if (a->generic[0]) {
 		y += g->bh * 0.038;
 		cairo_set_source_rgba(cr, 0.30, 0.26, 0.21, 0.95);
 		book_font_any(cr, a->generic, g->bh * 0.027, false, true);
-		cairo_text_extents(cr, a->generic, &e);
+		desk_text_extents(cr, a->generic, &e);
 		book_text(cr, a->generic, cx - fmin(e.x_advance, tw) * 0.5, y, tw);
 	}
 	/* a rule with a lozenge on it */
@@ -22604,7 +26921,7 @@ static void book_plate(cairo_t *cr, const struct book_geom *g, const struct desk
 	snprintf(filed, sizeof filed, "%s", shelf_label(si));
 	cairo_set_source_rgb(cr, R, G, B);
 	book_font_any(cr, filed, g->bh * 0.026, false, false);
-	cairo_text_extents(cr, filed, &e);
+	desk_text_extents(cr, filed, &e);
 	book_text(cr, filed, cx - fmin(e.x_advance, tw) * 0.5, y, tw);
 	/* and what else it answers to */
 	if (a->keywords[0]) {
@@ -22674,7 +26991,7 @@ static void book_tabs(cairo_t *cr, int w, int h, const struct book_geom *g,
 		double ts = fmin(r[3] * 0.70, r[2] * 0.62);
 		book_font(cr, ts, true, false);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, BOOK_TAB_NAME[t], &e);
+		desk_text_extents(cr, BOOK_TAB_NAME[t], &e);
 		if (t == here && !writing) {
 			cairo_set_source_rgb(cr, 0.98, 0.82, 0.42);
 		} else {
@@ -22682,7 +26999,7 @@ static void book_tabs(cairo_t *cr, int w, int h, const struct book_geom *g,
 		}
 		cairo_move_to(cr, x + r[2] * 0.5 - e.x_bearing - e.width * 0.5,
 			r[1] + r[3] * 0.5 + e.height * 0.5);
-		cairo_show_text(cr, BOOK_TAB_NAME[t]);
+		desk_text_show(cr, BOOK_TAB_NAME[t]);
 		cairo_restore(cr);
 	}
 }
@@ -22912,7 +27229,7 @@ static void book_cands(cairo_t *cr, const struct book_geom *g, const struct desk
 		}
 		cairo_set_source_rgb(cr, 0.15, 0.13, 0.11);
 		cairo_move_to(cr, sx + row * 0.4, ry + row * 0.74);
-		cairo_show_text(cr, lk->cands[i]);
+		desk_text_show(cr, lk->cands[i]);
 	}
 	cairo_restore(cr);
 }
@@ -23249,8 +27566,14 @@ static const struct book_pics *book_pics_for(int w, int h, const struct desk_boo
 	return &g_bpics;
 }
 
+static int book_base_find(int w, int h, double k, int iw, int ih);
+static cairo_surface_t *book_base(int w, int h, const struct desk_book_look *lk,
+	const double box[4], double k, int iw, int ih);
+
 /* The pictures for the book as it is taken down, printed one a call ahead
- * of it: false once there is nothing left to print. */
+ * of it -- and then what the book lying open is laid on, its boards and its
+ * shadow, whole (book_base: drawn first in the frame it came to rest open
+ * in, 2026-12-19): false once there is nothing left to print. */
 bool desk_book_warm(int w, int h)
 {
 	int ow, oh;
@@ -23260,7 +27583,39 @@ bool desk_book_warm(int w, int h)
 	lk.query = "";
 	lk.preedit = "";
 	lk.sel = -1;
-	return !book_pics_step(w, h, &lk, (double)ow / w, true);
+	double k = (double)ow / w;
+	if (book_pics_step(w, h, &lk, k, true)) {
+		/* (the pictures all printed) the base, as book_draw will ask for it at rest */
+		return desk_book_base_warm(w, h, 1.0);
+	}
+	return true;
+}
+
+bool desk_book_base_warm(int w, int h, double shrink)
+{
+	int ow, oh;
+	desk_overlay_size(w, h, &ow, &oh);
+	/* (as sprite_picture works it out, so that the one asked for is the one kept) */
+	double k = (double)ow / w;
+	if (shrink > 0.0 && shrink < 1.0) {
+		k *= shrink;
+	}
+	double box[4];
+	book_flat_box(w, h, box);
+	int iw = (int)ceil(box[2] * k), ih = (int)ceil(box[3] * k);
+	if (iw < 2 || ih < 2 || book_base_find(w, h, k, iw, ih) >= 0) {
+		return false;
+	}
+	struct desk_book_look lk;
+	memset(&lk, 0, sizeof lk);
+	lk.query = "";
+	lk.preedit = "";
+	lk.sel = -1;
+	lk.open_t = 1.0;
+	struct lamp_px lamp_was = lamp_view(w, h);
+	book_base(w, h, &lk, box, k, iw, ih);
+	g_light = lamp_was;
+	return true;
 }
 
 /* Its shadow on the desk, as the flat book has it (book_draw_flat_parts),
@@ -23366,30 +27721,55 @@ static void book_board_edges(cairo_t *cr, int w, int h)
 /* The book's shadow and its covers, flat, over box at k pixels to the
  * unit: they do not change as it is written in and turned, so kept, and
  * only the pages drawn again over them. */
+/* (two kept: the book whole, and as small as it is drawn while it moves -- with one, each
+ * change from the one to the other drew its leather again, 40 ms of the frame the book came to
+ * rest open in, and of a turn through spreads drawn small, 2026-12-19) */
+static struct {
+	cairo_surface_t *s;
+	int w, h, iw, ih;
+	double k;
+	unsigned used;
+} g_book_base[2];
+
+/* the kept base of that size, or -1 */
+static int book_base_find(int w, int h, double k, int iw, int ih)
+{
+	for (int i = 0; i < 2; i++) {
+		if (g_book_base[i].s && g_book_base[i].w == w && g_book_base[i].h == h
+			&& g_book_base[i].k == k && g_book_base[i].iw == iw && g_book_base[i].ih == ih) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 static cairo_surface_t *book_base(int w, int h, const struct desk_book_look *lk,
 	const double box[4], double k, int iw, int ih)
 {
-	static cairo_surface_t *base;
-	static int base_w, base_h, base_iw, base_ih;
-	static double base_k;
-	if (!base || base_w != w || base_h != h || base_k != k || base_iw != iw || base_ih != ih) {
-		if (base) {
-			cairo_surface_destroy(base);
+	static unsigned clock;
+	__typeof__(g_book_base[0]) *kept = g_book_base;
+	int slot = book_base_find(w, h, k, iw, ih);
+	if (slot < 0) {
+		slot = !kept[0].s ? 0 : !kept[1].s ? 1 : kept[0].used < kept[1].used ? 0 : 1;
+		if (kept[slot].s) {
+			cairo_surface_destroy(kept[slot].s);
 		}
-		base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+		cairo_surface_t *base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
 		cairo_t *bc = cairo_create(base);
 		cairo_scale(bc, k, k);
 		cairo_translate(bc, -box[0], -box[1]);
 		book_draw_flat_parts(bc, w, h, lk, BOOK_FLAT_SHADOW | BOOK_FLAT_COVERS);
 		cairo_destroy(bc);
 		cairo_surface_flush(base);
-		base_w = w;
-		base_h = h;
-		base_k = k;
-		base_iw = iw;
-		base_ih = ih;
+		kept[slot].s = base;
+		kept[slot].w = w;
+		kept[slot].h = h;
+		kept[slot].k = k;
+		kept[slot].iw = iw;
+		kept[slot].ih = ih;
 	}
-	return base;
+	kept[slot].used = ++clock;
+	return kept[slot].s;
 }
 
 /* The book held open: the spread, with the leaf going over in it -- or,
@@ -23431,11 +27811,18 @@ static void book_draw(cairo_t *cr, int w, int h, const struct desk_book_look *lk
 		struct book_geom g;
 		book_geom(w, h, &g);
 		book_board_edges(cr, w, h);
+		/* and the lamps' light on it, laid with it (warp_paint_lit) */
 		struct hmat map;
-		if (turn3_hmat(&t, box[0], box[1], box[2], box[3], &map)) {
-			warp_paint(cr, img, box[0], box[1], k, &map, 1.0);
+		struct warp_light lt;
+		bool turned = turn3_hmat(&t, box[0], box[1], box[2], box[3], &map);
+		bool lit = turned && held_light_of(&t, g.bx, g.by, g.bw, g.bh, 0.06, box[0], box[1], k,
+			&lt);
+		if (turned) {
+			warp_paint_lit(cr, img, box[0], box[1], k, &map, 1.0, lit ? &lt : NULL);
 		}
-		held_face_light(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);
+		if (!lit) {
+			held_face_light(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);
+		}
 		cairo_surface_destroy(img);
 	}
 	g_light = lamp_was;
@@ -23830,11 +28217,12 @@ void desk_draw_book_hot(cairo_t *cr, int w, int h, const struct desk_book_look *
 void desk_book_box(int w, int h, const struct desk_book_look *lk, double out[4])
 {
 	if (lk && lk->open_t < 0.999) {
-		/* on its way from the shelf, or back */
-		out[0] = 0.0;
-		out[1] = 0.0;
-		out[2] = w;
-		out[3] = h;
+		/* on its way from the shelf, or back: as far as it goes there */
+		struct op_kind K;
+		book_kind(w, h, NULL, &K);
+		double fb[4];
+		book_flat_box(w, h, fb);
+		op_extent(&K, lk->open_t, fb, w, h, out);
 		return;
 	}
 	double box[4];
@@ -24174,10 +28562,13 @@ static struct {
 } g_grains[GRAINS_KEPT];
 static int g_grains_next;
 
-static const float *sample_grain(int wood, int w, int h)
+static const float *sample_grain(int wood, int stain, int w, int h)
 {
+	/* (a sheet's colours are its finish's, not a stain over it: kept by both) */
+	const struct sheet_mat *sh = sheet_of(wood, stain);
+	int kept = sh ? wood + DESK_WOOD_COUNT * (stain + 1) : wood;
 	for (int i = 0; i < GRAINS_KEPT; i++) {
-		if (g_grains[i].px && g_grains[i].wood == wood && g_grains[i].w == w && g_grains[i].h == h) {
+		if (g_grains[i].px && g_grains[i].wood == kept && g_grains[i].w == w && g_grains[i].h == h) {
 			return g_grains[i].px;
 		}
 	}
@@ -24197,9 +28588,19 @@ static const float *sample_grain(int wood, int w, int h)
 				 * is long, as the desk is on the screen made smaller (the v0.2
 				 * page's chips, cut from the desk traced at 1440 across) */
 				double u = 11.0 + x * 4.3, v = -3.5 + y * 3.92 * h / w;
+				if (sh) {
+					/* (a sheet seen from twice as far: its figure, the veins of a marble, is
+					 * larger than a board's, and a sample the size of one showed none) */
+					u = 11.0 + x * 8.6;
+					v = -3.5 + y * 7.84 * h / w;
+				}
 				struct mtl m;
 				memset(&m, 0, sizeof m);
-				timber_at(&DESK_WOODS[wood], v3(u, 0.0, v), u, v, &m, 5.4, 1.0);
+				if (sh) {
+					sheet_at(sh, v3(u, 0.0, v), u, v, &m, 1.0);
+				} else {
+					timber_at(&DESK_WOODS[wood], v3(u, 0.0, v), u, v, &m, 5.4, 1.0);
+				}
 				sum = vadd(sum, m.albedo);
 			}
 			float *o = px + 3 * ((size_t)j * (size_t)w + (size_t)i);
@@ -24211,7 +28612,7 @@ static const float *sample_grain(int wood, int w, int h)
 	int k = g_grains_next;
 	g_grains_next = (g_grains_next + 1) % GRAINS_KEPT;
 	free(g_grains[k].px);
-	g_grains[k].wood = wood;
+	g_grains[k].wood = kept;
 	g_grains[k].w = w;
 	g_grains[k].h = h;
 	g_grains[k].px = px;
@@ -24231,7 +28632,8 @@ cairo_surface_t *desk_wood_sample(int wood, int stain, int w, int h)
 		}
 	}
 	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-	const float *grain = sample_grain(wood, w, h);
+	const float *grain = sample_grain(wood, stain, w, h);
+	const struct sheet_mat *sh = sheet_of(wood, stain);
 	if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS || !grain) {
 		return s;
 	}
@@ -24245,8 +28647,18 @@ cairo_surface_t *desk_wood_sample(int wood, int stain, int w, int h)
 		vec3 sheen = v3(SAMPLE_SHEEN, SAMPLE_SHEEN * 0.92, SAMPLE_SHEEN * 0.62);
 		for (int i = 0; i < w; i++) {
 			const float *g = grain + 3 * ((size_t)j * (size_t)w + (size_t)i);
-			vec3 a = stained(v3(g[0], g[1], g[2]), stain);
-			vec3 c = tonemap(vadd(vmul(a, SAMPLE_LIGHT * fall), sheen));
+			vec3 a = sh ? v3(g[0], g[1], g[2]) : stained(v3(g[0], g[1], g[2]), stain);
+			vec3 c;
+			if (sh && sh->metal > 0.5) {
+				/* a metal: little of the lamp on it, and the room in it -- a band of the
+				 * lamp's light across it -- in its own colour */
+				double band = exp(-pow((y - 0.38) / 0.16, 2.0));
+				c = tonemap(vadd(vmul(a, SAMPLE_LIGHT * 0.22 * fall), vmul(a, 0.55 + 1.6 * band)));
+			} else {
+				/* (a sheet's coat shines as much as it is thick) */
+				c = tonemap(vadd(vmul(a, SAMPLE_LIGHT * fall),
+					vmul(sheen, sh ? 0.5 + sh->coat * 1.6 : 1.0)));
+			}
 			uint32_t r = (uint32_t)lround(clampf(c.x, 0.0, 1.0) * 255.0);
 			uint32_t gg = (uint32_t)lround(clampf(c.y, 0.0, 1.0) * 255.0);
 			uint32_t b = (uint32_t)lround(clampf(c.z, 0.0, 1.0) * 255.0);
@@ -24282,6 +28694,7 @@ cairo_surface_t *desk_wood_sample(int wood, int stain, int w, int h)
 static int wrap_lines(cairo_t *cr, const char *s, double w, char out[][256], int max);
 
 #define FORM_M 26.0
+#define FORM_MORE_FOOT 20.0     /* the foot MORE is printed in, kept clear of the rows */
 #define FORM_TOP 6.0
 #define FORM_LABEL_LH 20.0
 #define FORM_NOTE_LH 17.0
@@ -24310,8 +28723,143 @@ struct form_layout {
 	double note_x[FORM_ROWS], note_y[FORM_ROWS];
 	/* a fan of samples: where it turns, and its plate (x, y, w) */
 	double fan_x[FORM_ROWS], fan_y[FORM_ROWS], plate[FORM_ROWS][3];
+	/* a tile: where its place on the line starts and how wide it is, and how big its name is
+	 * printed; a heading: the number of its chapter */
+	double cell_x[FORM_ROWS], cell_w[FORM_ROWS], tile_size[FORM_ROWS];
+	int chapter[FORM_ROWS];
 	double foot_y, total;
 };
+
+/* A contents, as a book's contents page is (design C, 2026-12-21: between a book's
+ * contents and a catalogue's): the margin it is printed to; its title and the double rule under
+ * it; a chapter, its number and its name over a rule; a line of places, each with its picture,
+ * as big as a catalogue has it, and the room between that and the name; and how big a name is
+ * printed at most -- on a line of its own, and on two */
+#define CT_M 16.0
+#define CT_TITLE_H 40.0
+#define CT_HEAD_H 30.0
+#define CT_ROW_H 39.0
+#define CT_ICON 34.0
+#define CT_GAP 5.0
+#define CT_NAME_ONE 12.5
+#define CT_NAME_TWO 11.5
+/* the room a place's sheet number and the dots to it take after its name, at the least */
+#define CT_NUM_ROOM 26.0
+
+static int form_tile_cols(double width)
+{
+	return width >= 480.0 ? 3 : width >= 300.0 ? 2 : 1;
+}
+
+static bool wrap_anywhere(const char *s, const char *start, bool back);
+
+/* A place's name in a line or two, width wide, printed as a book's contents prints its entries
+ * (not in bold), as big as it can be up to CT_NAME_ONE on a line of its own and CT_NAME_TWO on
+ * two, and never broken in a word (2026-10-10): on one line if it fits -- in Chinese and
+ * Japanese, where a line could be broken anywhere, a size smaller first; else in two, broken where
+ * a word ends -- at a space, or in Chinese and Japanese after a particle (が の と に を は で や
+ * も, 的 和) -- the two lines as even as can be ("Size of text / and things", not), smaller until they fit; a name
+ * with nowhere to break it, smaller on one line. */
+static int tile_fits_one(cairo_t *cr, const char *s, double width, double z)
+{
+	desk_font_select(cr, DESK_FONT_PRINT, s, false, false);
+	cairo_set_font_size(cr, z);
+	cairo_text_extents_t e;
+	desk_text_extents(cr, s, &e);
+	return e.x_advance <= width;
+}
+
+static void form_tile_label(cairo_t *cr, const struct desk_form_row *r, double width,
+	struct form_layout *L, int i)
+{
+	static const char *const AFTER[] = { "\xe3\x81\x8c", "\xe3\x81\xae", "\xe3\x81\xa8",
+		"\xe3\x81\xab", "\xe3\x82\x92", "\xe3\x81\xaf", "\xe3\x81\xa7", "\xe3\x82\x84",
+		"\xe3\x82\x82", "\xe7\x9a\x84", "\xe5\x92\x8c" };
+	const char *s = r->label ? r->label : "";
+	size_t sl = strlen(s);
+	bool cjk = false;
+	for (const char *p = s; *p && !cjk; p++) {
+		cjk = wrap_anywhere(p, s, false);
+	}
+	cairo_save(cr);
+	double size = CT_NAME_ONE;
+	int nl = 0;
+	char lines[3][256];
+	for (double z = CT_NAME_ONE; z >= CT_NAME_ONE - (cjk ? 1.0 : 0.0) - 1e-6 && !nl && sl < 255;
+		z -= 0.5) {
+		if (tile_fits_one(cr, s, width, z)) {
+			size = z;
+			nl = 1;
+			snprintf(lines[0], sizeof lines[0], "%s", s);
+		}
+	}
+	bool breaks = false;
+	for (double z = CT_NAME_TWO; z >= 9.5 - 1e-6 && !nl && sl < 255; z -= 0.5) {
+		desk_font_select(cr, DESK_FONT_PRINT, s, false, false);
+		cairo_set_font_size(cr, z);
+		double best = 1e9;
+		size_t at = 0, skip = 0;
+		for (size_t b = 1; b < sl; b++) {
+			size_t take = 0, gap = 0;
+			if (s[b] == ' ') {
+				take = b;
+				gap = 1;
+			} else {
+				for (size_t k = 0; cjk && k < sizeof AFTER / sizeof *AFTER && !take; k++) {
+					size_t al = strlen(AFTER[k]);
+					if (b >= al && !strncmp(s + b - al, AFTER[k], al)) {
+						take = b;
+					}
+				}
+			}
+			if (!take || take + gap >= sl) {
+				continue;
+			}
+			breaks = true;
+			char one[256], two[256];
+			snprintf(one, sizeof one, "%.*s", (int)take, s);
+			snprintf(two, sizeof two, "%s", s + take + gap);
+			cairo_text_extents_t e1, e2;
+			desk_text_extents(cr, one, &e1);
+			desk_text_extents(cr, two, &e2);
+			if (e1.x_advance <= width && e2.x_advance <= width
+				&& fabs(e1.x_advance - e2.x_advance) < best) {
+				best = fabs(e1.x_advance - e2.x_advance);
+				at = take;
+				skip = gap;
+			}
+		}
+		if (at) {
+			size = z;
+			nl = 2;
+			snprintf(lines[0], sizeof lines[0], "%.*s", (int)at, s);
+			snprintf(lines[1], sizeof lines[1], "%s", s + at + skip);
+		}
+		if (!breaks) {
+			break;   /* nowhere to break it: one line, smaller */
+		}
+	}
+	for (double z = CT_NAME_ONE; z >= 9.0 - 1e-6 && !nl && sl < 255; z -= 0.5) {
+		if (tile_fits_one(cr, s, width, z)) {
+			size = z;
+			nl = 1;
+			snprintf(lines[0], sizeof lines[0], "%s", s);
+		}
+	}
+	if (!nl) {
+		/* (what nothing else fitted: as two lines can hold it) */
+		size = 10.0;
+		desk_font_select(cr, DESK_FONT_PRINT, s, false, false);
+		cairo_set_font_size(cr, size);
+		nl = wrap_lines(cr, s, width, lines, 2);
+	}
+	cairo_restore(cr);
+	L->tile_size[i] = size;
+	L->nlab[i] = nl;
+	for (int k = 0; k < nl; k++) {
+		snprintf(L->label[i][k], sizeof L->label[i][k], "%.255s", lines[k]);
+	}
+}
 
 static void form_font(cairo_t *cr, double size, bool bold)
 {
@@ -24492,7 +29040,7 @@ static void fan_chip_tag(cairo_t *cr, const char *name)
 	for (const char *p = word; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		run += e.x_advance + space;
 		count++;
 	}
@@ -24511,7 +29059,7 @@ static void fan_chip_tag(cairo_t *cr, const char *name)
 			for (const char *p = word; *p;) {
 				p += cal_letter(p, ch);
 				cairo_text_extents_t e;
-				cairo_text_extents(cr, ch, &e);
+				desk_text_extents(cr, ch, &e);
 				/* the long vowel mark and a dash go down the column, as written so */
 				if (!strcmp(ch, "\xe3\x83\xbc") || !strcmp(ch, "\xef\xbc\x8d") || !strcmp(ch, "-")) {
 					cairo_save(cr);
@@ -24519,11 +29067,11 @@ static void fan_chip_tag(cairo_t *cr, const char *name)
 						y - step + (step - e.x_advance) * 0.5);
 					cairo_rotate(cr, M_PI * 0.5);
 					cairo_move_to(cr, 0.0, -size * 0.38 + (pass ? 0.0 : 1.0));
-					cairo_text_path(cr, ch);
+					desk_text_path(cr, ch);
 					cairo_restore(cr);
 				} else {
 					cairo_move_to(cr, -hw + 7.0 + (size - e.x_advance) * 0.5, y + (pass ? 0.0 : 1.0));
-					cairo_text_path(cr, ch);
+					desk_text_path(cr, ch);
 				}
 				y += step;
 			}
@@ -24534,9 +29082,9 @@ static void fan_chip_tag(cairo_t *cr, const char *name)
 			for (const char *p = word; *p;) {
 				p += cal_letter(p, ch);
 				cairo_text_extents_t e;
-				cairo_text_extents(cr, ch, &e);
+				desk_text_extents(cr, ch, &e);
 				cairo_move_to(cr, x, pass ? 0.0 : -1.0);
-				cairo_text_path(cr, ch);
+				desk_text_path(cr, ch);
 				x += e.x_advance + space;
 			}
 		}
@@ -24595,7 +29143,15 @@ static void fan_chip(cairo_t *cr, const struct fan_state *fs, int k, double fx, 
 	int pw = (int)ceil(FAN_CW * ds), ph = (int)ceil(FAN_CH * ds);
 	int wood = r->swatch == DESK_SWATCH_WOOD ? k : r->swatch_with;
 	int stain = r->swatch == DESK_SWATCH_WOOD ? r->swatch_with : k;
-	cairo_surface_t *pic = desk_wood_sample(wood, stain, pw, ph);
+	/* (a material of another kind than the one chosen -- a timber, a metal, a plastic, a stone
+	 * -- in its first finish, as it is ordered in) */
+	if (r->swatch == DESK_SWATCH_WOOD && (k >= DESK_WOOD_TIMBERS || r->value >= DESK_WOOD_TIMBERS)
+		&& k != r->value) {
+		stain = DESK_STAIN_NATURAL;
+	}
+	/* (or the front door's) */
+	cairo_surface_t *pic = r->swatch >= DESK_SWATCH_DOOR
+		? desk_door_sample(r->swatch, k, r->swatch_with, pw, ph) : desk_wood_sample(wood, stain, pw, ph);
 	cairo_save(cr);
 	cairo_translate(cr, -hw, top);
 	cairo_scale(cr, FAN_CW / pw, FAN_CH / ph);
@@ -24743,7 +29299,7 @@ static void fan_plate(cairo_t *cr, double x, double y, double w, const char *nam
 	for (const char *p = word; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		tw += e.x_advance + space;
 	}
 	tw -= space;
@@ -24756,9 +29312,9 @@ static void fan_plate(cairo_t *cr, double x, double y, double w, const char *nam
 		for (const char *p = word; *p;) {
 			p += cal_letter(p, ch);
 			cairo_text_extents_t e;
-			cairo_text_extents(cr, ch, &e);
+			desk_text_extents(cr, ch, &e);
 			cairo_move_to(cr, cx, 0.0);
-			cairo_text_path(cr, ch);
+			desk_text_path(cr, ch);
 			cx += e.x_advance + space;
 		}
 		cairo_restore(cr);
@@ -24832,11 +29388,49 @@ static void form_layout(cairo_t *cr, double w, const struct desk_shell_form *f,
 	double m = FORM_M, tx = m + 30.0, right = w - m;
 	double y = FORM_TOP;
 	int n = f->n < FORM_ROWS ? f->n : FORM_ROWS;
+	/* a contents' places, along their line: the place on it the next one takes; and its
+	 * chapters, counted */
+	int cols = form_tile_cols(w - 2.0 * CT_M), col = 0, chapters = 0;
+	double cw = (w - 2.0 * CT_M) / cols;
 	cairo_save(cr);
 	for (int i = 0; i < n; i++) {
 		const struct desk_form_row *r = &f->rows[i];
-		L->y[i] = y;
 		L->nlab[i] = L->nopt[i] = L->nhand[i] = L->nl[i] = L->nwarn[i] = 0;
+		L->cell_w[i] = 0.0;
+		L->chapter[i] = 0;
+		if (r->kind == DESK_FORM_TILE) {
+			L->y[i] = y;
+			L->h[i] = 0.0;
+			if (r->value < 0) {
+				continue;   /* not on this computer: not in the contents */
+			}
+			L->h[i] = CT_ROW_H;
+			L->cell_x[i] = CT_M + col * cw;
+			L->cell_w[i] = cw - 8.0;
+			form_tile_label(cr, r, L->cell_w[i] - CT_ICON - CT_GAP - CT_NUM_ROOM, L, i);
+			if (++col == cols) {
+				col = 0;
+				y += CT_ROW_H;
+			}
+			continue;
+		}
+		if (col > 0) {
+			/* the last line of places, not full */
+			col = 0;
+			y += CT_ROW_H;
+		}
+		L->y[i] = y;
+		if (r->kind == DESK_FORM_TITLE) {
+			L->h[i] = CT_TITLE_H;
+			y += L->h[i];
+			continue;
+		}
+		if (r->kind == DESK_FORM_HEADING) {
+			L->chapter[i] = ++chapters;
+			L->h[i] = CT_HEAD_H;
+			y += L->h[i];
+			continue;
+		}
 		if (r->kind == DESK_FORM_SECTION) {
 			/* what the part is about, if it says, under its rule, as wide */
 			form_wrap_note(cr, r, right - m, L, i);
@@ -24903,7 +29497,7 @@ static void form_layout(cairo_t *cr, double w, const struct desk_shell_form *f,
 			int line = 0;
 			for (int k = 0; r->options[k] && k < DESK_FORM_OPTS; k++) {
 				cairo_text_extents_t e;
-				cairo_text_extents(cr, r->options[k], &e);
+				desk_text_extents(cr, r->options[k], &e);
 				/* words that would run off the sheet start a line of their own */
 				if (k > 0 && x + e.x_advance > right) {
 					x = tx;
@@ -24921,7 +29515,7 @@ static void form_layout(cairo_t *cr, double w, const struct desk_shell_form *f,
 			const char *word = form_action_word(r, &size);
 			form_hand(cr, word, size);
 			cairo_text_extents_t e;
-			cairo_text_extents(cr, word, &e);
+			desk_text_extents(cr, word, &e);
 			double lw = word_width(cr, L->label[i][0], 15.0);
 			L->nopt[i] = 1;
 			if (L->nlab[i] == 1 && tx + lw + 24.0 + e.x_advance <= right) {
@@ -24946,9 +29540,16 @@ static void form_layout(cairo_t *cr, double w, const struct desk_shell_form *f,
 		L->h[i] = next - y + (L->nl[i] > 0 ? (L->nl[i] - 1) * FORM_NOTE_LH + 5.0 : -12.0) + 14.0;
 		y += L->h[i];
 	}
+	if (col > 0) {
+		y += CT_ROW_H;
+	}
 	cairo_restore(cr);
 	L->foot_y = y + 10.0;
 	L->total = L->foot_y + (f->kept_in && *f->kept_in ? 44.0 : 10.0);
+	if (f->folio > 0) {
+		/* the sheet's number, in a foot of its own the rows are never printed in */
+		L->total += FORM_MORE_FOOT - 10.0;
+	}
 }
 
 /* A scratch context, for measuring when nothing is being drawn. */
@@ -24995,13 +29596,20 @@ static void form_caps(cairo_t *cr, const char *s, double x, double y, double siz
 	cairo_save(cr);
 	form_font(cr, size, true);
 	cairo_set_source_rgba(cr, 0.36, 0.29, 0.21, 0.80);
+	if (desk_text_shaped(s)) {
+		/* joined letters are not set apart */
+		cairo_move_to(cr, x, y);
+		desk_text_show(cr, s);
+		cairo_restore(cr);
+		return;
+	}
 	char ch[8];
 	for (const char *p = s; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		cairo_move_to(cr, x, y);
-		cairo_show_text(cr, ch);
+		desk_text_show(cr, ch);
 		x += e.x_advance + size * 0.22;
 	}
 	cairo_restore(cr);
@@ -25079,10 +29687,10 @@ static void form_sign(cairo_t *cr, const struct desk_form_row *r, double x, doub
 		cairo_save(cr);
 		form_hand(cr, r->options[1], 17.0);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, r->options[1], &e);
+		desk_text_extents(cr, r->options[1], &e);
 		cairo_set_source_rgba(cr, 0.21, 0.21, 0.23, 0.88);
 		cairo_move_to(cr, x + w - e.x_advance, y - 7.0);
-		cairo_show_text(cr, r->options[1]);
+		desk_text_show(cr, r->options[1]);
 		cairo_restore(cr);
 		if (hover) {
 			form_underline(cr, x + w - e.x_advance, y - 2.0, e.x_advance);
@@ -25094,7 +29702,7 @@ static void form_sign(cairo_t *cr, const struct desk_form_row *r, double x, doub
 		cairo_save(cr);
 		form_hand(cr, name, 30.0);
 		cairo_text_extents_t te;
-		cairo_text_extents(cr, name, &te);
+		desk_text_extents(cr, name, &te);
 		double sx = x + 14.0, tw = te.x_advance;
 		cairo_save(cr);
 		cairo_rectangle(cr, sx - 6.0, y - 60.0, (tw + 12.0) * e, 80.0);
@@ -25104,7 +29712,7 @@ static void form_sign(cairo_t *cr, const struct desk_form_row *r, double x, doub
 		cairo_transform(cr, &(cairo_matrix_t){ 1.0, 0.0, -0.18, 1.0, 0.0, 0.0 });
 		cairo_set_source_rgba(cr, 0.20, 0.20, 0.23, 0.86);
 		cairo_move_to(cr, 0.0, 0.0);
-		cairo_show_text(cr, name);
+		desk_text_show(cr, name);
 		cairo_restore(cr);
 		if (f > 0.0) {
 			/* and back under it */
@@ -25141,8 +29749,192 @@ static void form_note(cairo_t *cr, const struct form_layout *L, int i, double x,
 			cairo_set_source_rgba(cr, 0.32, 0.27, 0.21, 0.88 * ink);
 		}
 		cairo_move_to(cr, x, L->note_y[i] + k * FORM_NOTE_LH);
-		cairo_show_text(cr, L->note[i][k]);
+		desk_text_show(cr, L->note[i][k]);
 	}
+	cairo_restore(cr);
+}
+
+/* What a contents prints is in a printer's ink, a little warm; the dots and the folio fainter. */
+#define CT_INK 0.17, 0.15, 0.13
+#define CT_FAINT 0.45, 0.42, 0.38
+
+/* A contents' title, in the middle of the sheet w wide, on the baseline y, size big: spaced as a
+ * book's is -- a word of Chinese, Japanese or Korean letters set apart, two of them by a whole
+ * letter (目　次), more by less; letters of the alphabet a little apart. */
+static void ct_title_word(cairo_t *cr, const char *s, double w, double y, double size)
+{
+	cairo_save(cr);
+	desk_font_select(cr, DESK_FONT_PRINT, s, true, false);
+	cairo_set_font_size(cr, size);
+	/* its letters, one by one, and how wide each is */
+	char ch[24][8];
+	double adv[24], all = 0.0;
+	int n = 0;
+	bool wide = false;
+	for (const char *p = s; *p && n < 24;) {
+		unsigned char c = (unsigned char)*p;
+		int len = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+		for (int k = 1; k < len; k++) {
+			if (!p[k]) {
+				len = k;
+				break;
+			}
+		}
+		snprintf(ch[n], sizeof ch[n], "%.*s", len, p);
+		wide = wide || c >= 0xe3;
+		cairo_text_extents_t e;
+		desk_text_extents(cr, ch[n], &e);
+		adv[n] = e.x_advance;
+		all += adv[n];
+		n++;
+		p += len;
+	}
+	double gap = !wide ? size * 0.08 : n <= 2 ? size : n <= 4 ? size * 0.5 : size * 0.2;
+	all += gap * (n > 1 ? n - 1 : 0);
+	double x = (w - all) * 0.5;
+	cairo_set_source_rgba(cr, CT_INK, 0.95);
+	for (int k = 0; k < n; k++) {
+		cairo_move_to(cr, x, y);
+		desk_text_show(cr, ch[k]);
+		x += adv[k] + gap;
+	}
+	cairo_restore(cr);
+}
+
+/* The contents' title, its row's top at y, over a double rule -- a thin one, and a thick one
+ * under it -- right across. */
+static void form_title(cairo_t *cr, const struct desk_form_row *r, double w, double y)
+{
+	ct_title_word(cr, r->label ? r->label : "", w, y + 23.0, 21.0);
+	cairo_save(cr);
+	cairo_set_source_rgba(cr, CT_INK, 0.95);
+	cairo_set_line_width(cr, 0.7);
+	cairo_move_to(cr, CT_M, y + 33.0);
+	cairo_line_to(cr, w - CT_M, y + 33.0);
+	cairo_stroke(cr);
+	cairo_set_line_width(cr, 1.8);
+	cairo_move_to(cr, CT_M, y + 36.5);
+	cairo_line_to(cr, w - CT_M, y + 36.5);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+/* A chapter, its row's top at y: its number, and its name after it, both bold, over a fine rule
+ * right across. */
+static void form_chapter(cairo_t *cr, const struct desk_form_row *r, int chapter, double w,
+	double y)
+{
+	char num[16];
+	snprintf(num, sizeof num, "%d", chapter);
+	cairo_save(cr);
+	cairo_set_source_rgba(cr, CT_INK, 0.95);
+	desk_font_select(cr, DESK_FONT_DISPLAY, num, true, false);
+	cairo_set_font_size(cr, 19.0);
+	cairo_move_to(cr, CT_M, y + 17.0);
+	desk_text_show(cr, num);
+	const char *name = r->label ? r->label : "";
+	desk_font_select(cr, DESK_FONT_PRINT, name, true, false);
+	cairo_set_font_size(cr, 14.0);
+	cairo_move_to(cr, CT_M + 20.0, y + 17.0);
+	desk_text_show(cr, name);
+	cairo_set_source_rgba(cr, CT_INK, 0.45);
+	cairo_set_line_width(cr, 0.6);
+	cairo_move_to(cr, CT_M, y + 23.0);
+	cairo_line_to(cr, w - CT_M, y + 23.0);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+/* A place in a contents: its picture; its name beside it, a line or two; and from the end of
+ * the name, a dotted line to the number of the sheet it is on, set flush right. Under the hand,
+ * the paper washed lighter round it and the name underlined, as a row's word is. */
+static void form_tile(cairo_t *cr, const struct desk_form_row *r, const struct form_layout *L,
+	int i, double y, bool hover)
+{
+	double x = L->cell_x[i], cw = L->cell_w[i], ink = r->value ? 1.0 : 0.45;
+	hover = hover && r->value;
+	if (hover) {
+		cairo_set_source_rgba(cr, 1.0, 0.96, 0.84, 0.30);
+		desk_rounded_path(cr, x - 6.0, y + 1.0, cw + 10.0, CT_ROW_H - 2.0, 6.0);
+		cairo_fill(cr);
+	}
+	if (r->icon) {
+		double iw = cairo_image_surface_get_width(r->icon);
+		double ih = cairo_image_surface_get_height(r->icon);
+		double is = CT_ICON, k = iw > 0 && ih > 0 ? is / fmax(iw, ih) : 1.0;
+		cairo_save(cr);
+		cairo_translate(cr, x + (is - iw * k) * 0.5, y + (CT_ROW_H - is) * 0.5 + (is - ih * k) * 0.5);
+		cairo_scale(cr, k, k);
+		cairo_set_source_surface(cr, r->icon, 0, 0);
+		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+		cairo_paint_with_alpha(cr, ink);
+		cairo_restore(cr);
+	}
+	double size = L->tile_size[i], lx = x + CT_ICON + CT_GAP, lh = size + 2.5;
+	double base = y + CT_ROW_H * 0.5 + size * 0.36 - (L->nlab[i] - 1) * lh * 0.5;
+	double end = lx;
+	cairo_save(cr);
+	cairo_set_source_rgba(cr, CT_INK, 0.94 * ink);
+	for (int k = 0; k < L->nlab[i]; k++) {
+		desk_font_select(cr, DESK_FONT_PRINT, L->label[i][k], false, false);
+		cairo_set_font_size(cr, size);
+		cairo_move_to(cr, lx, base + k * lh);
+		desk_text_show(cr, L->label[i][k]);
+		double ex, ey;
+		cairo_get_current_point(cr, &ex, &ey);
+		end = ex;
+	}
+	double last = base + (L->nlab[i] > 0 ? L->nlab[i] - 1 : 0) * lh;
+	if (r->folio > 0) {
+		char num[16];
+		snprintf(num, sizeof num, "%d", r->folio);
+		desk_font_select(cr, DESK_FONT_DISPLAY, num, false, false);
+		cairo_set_font_size(cr, 12.0);
+		cairo_text_extents_t e;
+		desk_text_extents(cr, num, &e);
+		cairo_move_to(cr, x + cw - e.x_advance, last);
+		desk_text_show(cr, num);
+		/* the leader: dots, evenly, from the name to the number */
+		cairo_set_source_rgba(cr, CT_FAINT, 0.9 * ink);
+		for (double dx = end + 5.0; dx < x + cw - e.x_advance - 4.0; dx += 4.2) {
+			cairo_new_path(cr);
+			cairo_arc(cr, dx, last - 1.0, 0.7, 0.0, 2.0 * M_PI);
+			cairo_fill(cr);
+		}
+	}
+	cairo_restore(cr);
+	if (hover && L->nlab[i] > 0) {
+		int k = L->nlab[i] - 1;
+		cairo_save(cr);
+		desk_font_select(cr, DESK_FONT_PRINT, L->label[i][k], false, false);
+		cairo_set_font_size(cr, size);
+		cairo_text_extents_t e;
+		desk_text_extents(cr, L->label[i][k], &e);
+		cairo_restore(cr);
+		form_underline(cr, lx, last + 4.0, e.x_advance);
+	}
+}
+
+/* The sheet's number, in the middle of its foot, h down, a dash either side of it: "— 3 —". */
+static void form_folio(cairo_t *cr, int folio, double w, double h)
+{
+	static const char DASH[] = "\xe2\x80\x94";
+	char num[16];
+	snprintf(num, sizeof num, "%d", folio);
+	cairo_save(cr);
+	desk_font_select(cr, DESK_FONT_DISPLAY, num, false, true);
+	cairo_set_font_size(cr, 12.0);
+	cairo_text_extents_t ed, en;
+	desk_text_extents(cr, DASH, &ed);
+	desk_text_extents(cr, num, &en);
+	double gap = 4.5, x = (w - en.x_advance) * 0.5 - gap - ed.x_advance;
+	cairo_set_source_rgba(cr, CT_FAINT, 0.95);
+	cairo_move_to(cr, x, h - 7.0);
+	desk_text_show(cr, DASH);
+	cairo_move_to(cr, x + ed.x_advance + gap, h - 7.0);
+	desk_text_show(cr, num);
+	cairo_move_to(cr, x + ed.x_advance + 2.0 * gap + en.x_advance, h - 7.0);
+	desk_text_show(cr, DASH);
 	cairo_restore(cr);
 }
 
@@ -25169,8 +29961,12 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 	}
 	form_layout(cr, w, f, L);
 	double m = FORM_M, tx = m + 30.0;
+	/* while there is more below, the foot is MORE's alone: a long note
+	 * ran on under it, and a press on it opened the row (2026-12-19);
+	 * and on a numbered sheet it is always kept for its number */
+	bool more = L->total - f->scroll > h + 2.0;
 	cairo_save(cr);
-	cairo_rectangle(cr, 0, 0, w, h);
+	cairo_rectangle(cr, 0, 0, w, more || f->folio > 0 ? h - FORM_MORE_FOOT : h);
 	cairo_clip(cr);
 	cairo_translate(cr, 0, -f->scroll);
 	int n = f->n < FORM_ROWS ? f->n : FORM_ROWS;
@@ -25188,6 +29984,20 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 			cairo_line_to(cr, w - m, y + 35.5);
 			cairo_stroke(cr);
 			form_note(cr, L, i, m, 1.0);
+			continue;
+		}
+		if (r->kind == DESK_FORM_TITLE) {
+			form_title(cr, r, w, y);
+			continue;
+		}
+		if (r->kind == DESK_FORM_HEADING) {
+			form_chapter(cr, r, L->chapter[i], w, y);
+			continue;
+		}
+		if (r->kind == DESK_FORM_TILE) {
+			if (L->h[i] > 0.0) {
+				form_tile(cr, r, L, i, y, i == f->hover);
+			}
 			continue;
 		}
 		/* the row under the hand, washed over a little, the way a page
@@ -25246,7 +30056,7 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 				form_font(cr, 14.0, firm);
 				cairo_set_source_rgba(cr, 0.20, 0.16, 0.12, firm ? 0.95 : 0.70);
 				cairo_move_to(cr, ox, oy);
-				cairo_show_text(cr, r->options[k]);
+				desk_text_show(cr, r->options[k]);
 				cairo_restore(cr);
 				if (chosen) {
 					form_ring(cr, ox, oy - 13.0, ow, 17.0, (unsigned)(i * 7 + k));
@@ -25263,7 +30073,7 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 			cairo_set_source_rgba(cr, 0.21, 0.21, 0.23, r->value ? 0.88 : 0.55);
 			for (int k = 0; k < L->nhand[i]; k++) {
 				cairo_move_to(cr, ox, oy + k * FORM_HAND_LH);
-				cairo_show_text(cr, L->hand[i][k]);
+				desk_text_show(cr, L->hand[i][k]);
 			}
 			cairo_restore(cr);
 			/* where the click will take you, underlined while the hand is on
@@ -25286,14 +30096,20 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 		cairo_set_source_rgba(cr, 0.36, 0.30, 0.23, 0.70);
 		for (int i = 0; i < k; i++) {
 			cairo_move_to(cr, m, L->foot_y + 14.0 + i * 14.0);
-			cairo_show_text(cr, foot[i]);
+			desk_text_show(cr, foot[i]);
 		}
 		cairo_restore(cr);
 	}
 	cairo_restore(cr);
+	if (f->folio > 0) {
+		form_folio(cr, f->folio, w, h);
+	}
 	/* more of the form below the fold of the window */
-	if (L->total - f->scroll > h + 2.0) {
+	if (more) {
 		form_caps(cr, TR("MORE"), w - m - 46.0, h - 9.0, 9.0);
+		if (f->more_hover) {
+			form_underline(cr, w - m - 46.0, h - 4.0, 52.0);
+		}
 		cairo_set_source_rgba(cr, 0.36, 0.29, 0.21, 0.80);
 		cairo_move_to(cr, w - m - 4.0, h - 15.0);
 		cairo_line_to(cr, w - m + 1.0, h - 10.0);
@@ -25316,12 +30132,27 @@ int desk_shell_form_hit(double w, double h, const struct desk_shell_form *f, dou
 		return -1;
 	}
 	form_layout_bare(w, f, L);
+	/* (nothing of the rows is printed on MORE's foot, nor on the sheet's number's) */
+	if ((L->total - f->scroll > h + 2.0 || f->folio > 0) && y > h - FORM_MORE_FOOT) {
+		free(L);
+		return -1;
+	}
 	double fy = y + f->scroll;
 	int hit = -1;
 	int n = f->n < FORM_ROWS ? f->n : FORM_ROWS;
 	for (int i = 0; i < n && hit < 0; i++) {
 		const struct desk_form_row *r = &f->rows[i];
-		if (r->kind == DESK_FORM_SECTION || fy < L->y[i] || fy >= L->y[i] + L->h[i]) {
+		if (r->kind == DESK_FORM_SECTION || r->kind == DESK_FORM_HEADING
+			|| r->kind == DESK_FORM_TITLE || fy < L->y[i] || fy >= L->y[i] + L->h[i]) {
+			continue;
+		}
+		if (r->kind == DESK_FORM_TILE) {
+			/* the places along a line share it: the one whose place x is in (they are
+			 * printed to the contents' own margin) */
+			if (x >= L->cell_x[i] - 4.0 && x < L->cell_x[i] + L->cell_w[i] + 4.0) {
+				hit = i;
+				*opt = 0;
+			}
 			continue;
 		}
 		if (x < FORM_M - 10.0 || x > w - FORM_M + 10.0) {
@@ -25368,13 +30199,28 @@ int desk_shell_form_hit(double w, double h, const struct desk_shell_form *f, dou
 	return hit;
 }
 
+bool desk_shell_form_more_at(double w, double h, const struct desk_shell_form *f, double x,
+	double y)
+{
+	if (y <= h - FORM_MORE_FOOT || y > h || x < w - FORM_M - 56.0 || x > w - FORM_M + 12.0) {
+		return false;
+	}
+	struct form_layout *L = calloc(1, sizeof *L);
+	if (!L) {
+		return false;
+	}
+	form_layout_bare(w, f, L);
+	bool more = L->total - f->scroll > h + 2.0;
+	free(L);
+	return more;
+}
+
 /* ---- a face pasted onto what it is printed on ----
  *
  * A face laid on as one flat sheet is right at one height only, and the console's own view
  * looks down at the set from well off to one side of most of it: the knob's pointer, laid at
  * the tower's height, came out beside the bakelite it is cut into, and the words round a
- * button's ring off the ring (2026-11-11, the owner: 描画ズレ, and then 3Dオブジェクトに貼り
- * 付け式のほうが良いかも). So the faces of what stands off the panel are pasted on: each such
+ * button's ring off the ring (2026-11-11). So the faces of what stands off the panel are pasted on: each such
  * control is a few decks -- a disc or a block with a flat or a domed top, standing on the next
  * one down -- and each pixel of it is the camera's ray through that pixel, met with the decks
  * from the top down. Where it meets a deck's top, it shows the face at that point across the
@@ -25394,10 +30240,39 @@ struct cc_deck {
 
 /* What a control is, as decks from the top down, and the height of what it stands on (0 decks:
  * it is laid as one sheet, the way the instruments under glass are). */
+static int cc_decks_made(int i, struct cc_deck d[CC_DECKS], double *ground);
 static int cc_decks(int i, struct cc_deck d[CC_DECKS], double *ground)
+{
+	int n = cc_decks_made(i, d, ground);
+	double z = CC_ZF(i);
+	if (z == 1.0) {
+		return n;
+	}
+	/* (2026-12-13) as big as it is made: about its middle, and up from its foot */
+	double foot = cc_btn_mid(i) && CC[i].on == CC_ON_LID ? CC_LID_N1 : RM_CC_SKIN;
+	for (int k = 0; k < n; k++) {
+		struct cc_deck *e = &d[k];
+		e->u = CC[i].u + (e->u - CC[i].u) * z;
+		e->s = CC[i].s + (e->s - CC[i].s) * z;
+		e->r *= z;
+		e->hu *= z;
+		e->hs *= z;
+		e->top = foot + (e->top - foot) * z;
+		e->base = foot + (e->base - foot) * z;
+		e->dome *= z;
+		e->slot_u *= z;
+		e->slot_s *= z;
+	}
+	return n;
+}
+
+static int cc_decks_made(int i, struct cc_deck d[CC_DECKS], double *ground)
 {
 	const double SK = RM_CC_SKIN;
 	double u = CC[i].u, s = CC[i].s;
+	if (CC[i].on == CC_ON_NONE) {
+		return 0;   /* (not on the set as it is put together) */
+	}
 	if (cc_btn_mid(i)) {
 		/* cc_button: the cap's dome, with the etching, and the ring round it, with the word.
 		 * Not the skirt the cap sits in, between them: the word runs in over it, and pasted
@@ -25427,7 +30302,12 @@ static int cc_decks(int i, struct cc_deck d[CC_DECKS], double *ground)
 		*ground = SK;
 		return 1;
 	case CC_WIFI:
-	case CC_BT: {
+	case CC_BT:
+	case CC_AWAKE:
+	case CC_PERF:
+	case CC_BOARD:
+	case CC_CUSTOM_SW1:
+	case CC_CUSTOM_SW2: {
 		/* the pilot lamp's lens and its brass cup, the lever's boss, and the sub-panel */
 		double ls = s + CC[i].hs * 0.86;
 		d[0] = (struct cc_deck){ u, ls, 0.155, 0, 0, SK + 0.295, SK + 0.10, 0.155, 0, 0 };
@@ -25436,6 +30316,10 @@ static int cc_decks(int i, struct cc_deck d[CC_DECKS], double *ground)
 		d[3] = (struct cc_deck){ u, s, 0, CC[i].hu * 0.82, CC[i].hs * 0.82, SK + 0.06, SK, 0,
 			0, 0 };
 		*ground = SK;
+		if (i == CC_BOARD) {
+			d[2] = d[3];   /* (no lever, and no boss for one) */
+			return 3;
+		}
 		return 4;
 	}
 	case CC_PW_KEY:
@@ -25545,9 +30429,10 @@ static bool cc_paste_bounds(const struct room_cam *cam, double aspect, double ox
 	const struct cc_face *f = CC[i].tower ? &tower : &panel;
 	*x0 = *y0 = 1e9;
 	*x1 = *y1 = -1e9;
+	double fu = CC[i].fu * CC_ZF(i), fs = CC[i].fs * CC_ZF(i);
 	for (int k = 0; k < 8; k++) {
-		vec3 p = cc_world(f, CC[i].u + ((k & 1) ? CC[i].fu : -CC[i].fu), (k & 4) ? top : ground,
-			CC[i].s + ((k & 2) ? CC[i].fs : -CC[i].fs), 1.0, aspect);
+		vec3 p = cc_world(f, CC[i].u + ((k & 1) ? fu : -fu), (k & 4) ? top : ground,
+			CC[i].s + ((k & 2) ? fs : -fs), 1.0, aspect);
 		double u, v;
 		if (!room_project(cam, p, &u, &v)) {
 			return false;
@@ -25567,6 +30452,7 @@ struct cc_paste_map {
 	int i, x0, y0, w, h;
 	double ox, oy, sw, sh, aspect, fw, fh;
 	vec3 eye, ww;
+	uint64_t code;   /* the set as it was put together (cc_build) */
 	float *at;
 };
 
@@ -25579,7 +30465,7 @@ static const struct cc_paste_map *cc_paste_map(const struct room_cam *cam, doubl
 {
 	for (int e = 0; e < 2; e++) {
 		struct cc_paste_map *m = &g_cc_paste[i][e];
-		if (m->at && m->ox == ox && m->oy == oy && m->sw == sw && m->sh == sh
+		if (m->at && m->code == CCB.key && m->ox == ox && m->oy == oy && m->sw == sw && m->sh == sh
 			&& m->aspect == aspect && m->fw == fw && m->fh == fh
 			&& m->eye.x == cam->eye.x && m->eye.y == cam->eye.y && m->eye.z == cam->eye.z
 			&& m->ww.x == cam->ww.x && m->ww.y == cam->ww.y && m->ww.z == cam->ww.z) {
@@ -25605,8 +30491,9 @@ static const struct cc_paste_map *cc_paste_map(const struct room_cam *cam, doubl
 	struct cc_face panel, tower;
 	cc_faces(&panel, &tower);
 	const struct cc_face *f = CC[i].tower ? &tower : &panel;
-	double sx = fw / (2.0 * CC[i].fu), sy = fh / (2.0 * CC[i].fs);
-	double u0 = CC[i].u - CC[i].fu, s1 = CC[i].s + CC[i].fs;
+	/* (the face's pixels to the room's unit, as big as it is made) */
+	double sx = fw / (2.0 * CC[i].fu * CC_ZF(i)), sy = fh / (2.0 * CC[i].fs * CC_ZF(i));
+	double u0 = CC[i].u - CC[i].fu * CC_ZF(i), s1 = CC[i].s + CC[i].fs * CC_ZF(i);
 	/* The ray's direction, left unscaled, goes linearly with the pixel (room_ray before it
 	 * normalizes), so it is stepped across the box rather than worked out a pixel at a time:
 	 * the first opening of the set works out every face's map at once. */
@@ -25639,7 +30526,7 @@ static const struct cc_paste_map *cc_paste_map(const struct room_cam *cam, doubl
 	struct cc_paste_map *m = &g_cc_paste[i][e];
 	free(m->at);
 	*m = (struct cc_paste_map){ i, x0, y0, w, h, ox, oy, sw, sh, aspect, fw, fh, cam->eye,
-		cam->ww, at };
+		cam->ww, CCB.key, at };
 	return m;
 }
 
@@ -25722,8 +30609,9 @@ static bool cc_face_point(const struct room_cam *cam, double aspect, double ox, 
 		return false;
 	}
 	double t = (n - o.y) / dir.y;
-	*fx = (o.x + dir.x * t - (CC[i].u - CC[i].fu)) * fw / (2.0 * CC[i].fu);
-	*fy = (CC[i].s + CC[i].fs - (o.z + dir.z * t)) * fh / (2.0 * CC[i].fs);
+	double fu = CC[i].fu * CC_ZF(i), fs = CC[i].fs * CC_ZF(i);
+	*fx = (o.x + dir.x * t - (CC[i].u - fu)) * fw / (2.0 * fu);
+	*fy = (CC[i].s + fs - (o.z + dir.z * t)) * fh / (2.0 * fs);
 	return true;
 }
 
@@ -25750,8 +30638,19 @@ static int console_xform(int screen_w, int screen_h, struct room_render **out_rr
 	return 1;
 }
 
+/* How far the set is drawn down the screen just now, to make room above
+ * it for the tuner's card: what the pointer is over is looked for that
+ * much higher up the set. */
+static double g_cc_pan;
+
+void desk_console_set_pan(double dy)
+{
+	g_cc_pan = dy;
+}
+
 int desk_console_hit(int screen_w, int screen_h, double px, double py)
 {
+	py -= g_cc_pan;
 	struct room_render *rr;
 	double ox, oy, scale;
 	if (!console_xform(screen_w, screen_h, &rr, &ox, &oy, &scale) || !rr->console_ids) {
@@ -25768,14 +30667,17 @@ int desk_console_hit(int screen_w, int screen_h, double px, double py)
 
 /* Is a sheet pixel under where the lid lies shut? (its box in the sheet, as cut by its ids) */
 static bool cc_lid_footprint(struct room_render *rr, int x, int y);
+static void cc_guard_quad_v01(double open, double slide, double aspect, vec3 out[4]);
 static bool cc_lid_points(const struct room_cam *cam, double open, double n, double aspect,
 	double ox, double oy, double sw, double sh, double x[4], double y[4]);
 
 int desk_console_hit_lid(int screen_w, int screen_h, double px, double py, double open)
 {
-	if (open <= 0.0005) {
+	if (open <= 0.0005 || CC_CLASSIC) {
+		/* (the glass of the set as v0.1 had it is not in the sheet: what is under it is) */
 		return desk_console_hit(screen_w, screen_h, px, py);
 	}
+	py -= g_cc_pan;   /* (the set drawn lower for the switchboard's card) */
 	struct room_render *rr;
 	double ox, oy, scale;
 	if (!console_xform(screen_w, screen_h, &rr, &ox, &oy, &scale) || !rr->console_ids) {
@@ -25808,11 +30710,61 @@ bool desk_console_lid_ready(int screen_w, int screen_h)
 	cairo_surface_t *bare;
 	const unsigned char *ids;
 	return console_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)
-		&& room_bare_get(rr, &bare, &ids);
+		&& (CC_CLASSIC || room_bare_get(rr, &bare, &ids));
+}
+
+bool desk_console_classic(void)
+{
+	return CC_CLASSIC;
+}
+
+/* The word stamped under a lever or the knob, as cc_legend puts it: found
+ * by taking the point back onto the control's face, where the word is. */
+int desk_console_legend_hit(int screen_w, int screen_h, double px, double py)
+{
+	py -= g_cc_pan;
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!console_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return -1;
+	}
+	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+	static const int NAMED[] = { CC_WIFI, CC_BT, CC_VOL };
+	for (size_t n = 0; n < sizeof NAMED / sizeof NAMED[0]; n++) {
+		int i = NAMED[n];
+		if (CC[i].on == CC_ON_NONE) {
+			continue;   /* (not on the set as it is put together) */
+		}
+		vec3 q[4];
+		cc_quad(i, 1.0, aspect, q);
+		double fw = 0, fh = 0;
+		cc_face_size(i, &fw, &fh);
+		cairo_matrix_t mt;
+		if (!quad_matrix(&rr->console_eye, q, fw, fh, ox, oy, rr->w * scale, rr->h * scale,
+				&mt) || cairo_matrix_invert(&mt) != CAIRO_STATUS_SUCCESS) {
+			continue;
+		}
+		double fx = px, fy = py;
+		cairo_matrix_transform_point(&mt, &fx, &fy);
+		double sy = fh / (2.0 * CC[i].fs);
+		double below = i == CC_VOL ? 1.04 : CC[i].hs * 0.82 + 0.20;
+		double base = fh * 0.5 + below * sy, size = 0.155 * sy;
+		/* the line the word sits on, from its caps to below its feet, and
+		 * across the face it is printed on */
+		if (fx >= 0.0 && fx <= fw && fy >= base - size * 1.25 && fy <= base + size * 0.55) {
+			return i;
+		}
+	}
+	return -1;
 }
 
 /* The names the compositor uses have to be the ones the renderer uses. */
+_Static_assert(DESK_CCT_COUNT == 6, "desk.h's struct desk_console_layout has six of the tower's parts");
+_Static_assert(DESK_CCN_COUNT == 5, "desk.h's struct desk_console_layout has five of the panel's");
+_Static_assert(DESK_CCZ_COUNT == 22, "desk.h's struct desk_console_layout has 22 parts' sizes");
 _Static_assert((int)DESK_CC_COUNT == (int)CC_COUNT
+	&& (int)DESK_CC_AWAKE == (int)CC_AWAKE && (int)DESK_CC_PERF == (int)CC_PERF
+	&& (int)DESK_CC_BOARD == (int)CC_BOARD && (int)DESK_CC_LID == (int)CC_LID
 	&& (int)DESK_CC_WIFI == (int)CC_WIFI
 	&& (int)DESK_CC_BT == (int)CC_BT
 	&& (int)DESK_CC_VOL == (int)CC_VOL
@@ -25826,6 +30778,8 @@ _Static_assert((int)DESK_CC_COUNT == (int)CC_COUNT
 	&& (int)DESK_CC_SLEEP == (int)CC_SLEEP && (int)DESK_CC_PW_SUSPEND == (int)CC_PW_SUSPEND
 	&& (int)DESK_CC_AIR == (int)CC_AIR && (int)DESK_CC_SAVE == (int)CC_SAVE
 	&& (int)DESK_CC_NIGHT == (int)CC_NIGHT && (int)DESK_CC_DISPLAY == (int)CC_DISPLAY
+	&& (int)DESK_CC_CUSTOM1 == (int)CC_CUSTOM1 && (int)DESK_CC_CUSTOM4 == (int)CC_CUSTOM4
+	&& (int)DESK_CC_CUSTOM_SW1 == (int)CC_CUSTOM_SW1 && (int)DESK_CC_CUSTOM_SW2 == (int)CC_CUSTOM_SW2
 	&& (int)DESK_CC_LID == (int)CC_LID,
 	"console controls out of step");
 
@@ -25857,16 +30811,33 @@ static bool cc_in_quad(const double qx[4], const double qy[4], double x, double 
 bool desk_console_guard_hit(int screen_w, int screen_h, double px, double py,
 	double open)
 {
+	py -= g_cc_pan;
 	struct room_render *rr;
 	double ox, oy, scale;
 	if (!console_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
 		return false;
 	}
 	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+	if (CC_CLASSIC) {
+		/* the glass of the set as v0.1 had it */
+		vec3 q[4];
+		cc_guard_quad_v01(open, 1.0, aspect, q);
+		double x[4], y[4];
+		for (int k = 0; k < 4; k++) {
+			double u, v;
+			if (!room_project(&rr->console_eye, q[k], &u, &v)) {
+				return false;
+			}
+			x[k] = ox + u * rr->w * scale;
+			y[k] = oy + v * rr->h * scale;
+		}
+		/* (in the order the quad has them: cc_in_quad goes round them itself) */
+		return cc_in_quad(x, y, px, py);
+	}
 	/* its top, and its free edge's thickness -- up, the edge is most of what shows */
 	double tx[4], ty[4], bx[4], by[4];
-	if (!cc_lid_points(&rr->console_cam, open, CC_LID_N1, aspect, ox, oy, rr->w * scale,
-		rr->h * scale, tx, ty) || !cc_lid_points(&rr->console_cam, open, CC_LID_N0, aspect, ox,
+	if (!cc_lid_points(&rr->console_eye, open, CC_LID_N1, aspect, ox, oy, rr->w * scale,
+		rr->h * scale, tx, ty) || !cc_lid_points(&rr->console_eye, open, CC_LID_N0, aspect, ox,
 		oy, rr->w * scale, rr->h * scale, bx, by)) {
 		return false;
 	}
@@ -25889,10 +30860,14 @@ bool desk_console_lid_point(int screen_w, int screen_h, double open, double alon
 	}
 	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
 	vec3 q[4];
-	cc_lid_corners(open, CC_LID_N1, 1.0, aspect, q);
+	if (CC_CLASSIC) {
+		cc_guard_quad_v01(open, 1.0, aspect, q);   /* (the glass of the set as v0.1 had it) */
+	} else {
+		cc_lid_corners(open, CC_LID_N1, 1.0, aspect, q);
+	}
 	vec3 hinge = vmul(vadd(q[0], q[1]), 0.5), edge = vmul(vadd(q[2], q[3]), 0.5);
 	double u, v;
-	if (!room_project(&rr->console_cam, vmix(hinge, edge, along), &u, &v)) {
+	if (!room_project(&rr->console_eye, vmix(hinge, edge, along), &u, &v)) {
 		return false;
 	}
 	*x = ox + u * rr->w * scale;
@@ -25905,12 +30880,22 @@ bool desk_console_lid_point(int screen_w, int screen_h, double open, double alon
  * which is the only one of the three you can see at all when it is stowed,
  * and so the only one worth clicking. Returns how many came out in front
  * of the lens. */
-enum { CC_QUADS = 3 };
-static int cc_desk_quads(struct room_render *rr, const struct room_cam *cam,
+static int cc_desk_quads(struct room_render *rr, const struct room_cam *cam_room,
 	double ox, double oy, double sw, double sh, double slide,
 	double qx[CC_QUADS][4], double qy[CC_QUADS][4])
 {
+	/* (in the bookcase's view, gone into the desk's far edge out of the lower board's way, unless
+	 * it is only the post box that steps forward: front_set) */
+	if (cam_room == &rr->shelf_cam && atomic_load(&g_front_bake) != DESK_SHELF_FRONT_FORWARD) {
+		memset(qx, 0, sizeof(double) * CC_QUADS * 4);
+		memset(qy, 0, sizeof(double) * CC_QUADS * 4);
+		return 0;
+	}
 	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+	/* (the set at its size, through whichever camera: cc_cam_made) */
+	struct room_cam made;
+	cc_cam_made(cam_room, slide, aspect, &made);
+	const struct room_cam *cam = &made;
 	struct cc_face f[2];
 	cc_faces(&f[0], &f[1]);
 	double hx = (RM_CC_X1 - RM_CC_X0) * 0.5 - RM_CC_CHEEK * 0.5;
@@ -26026,6 +31011,7 @@ bool desk_console_shelf_hit(int screen_w, int screen_h, double px, double py)
 
 bool desk_console_view_hit(int screen_w, int screen_h, double px, double py)
 {
+	py -= g_cc_pan;
 	struct room_render *rr;
 	double ox, oy, scale;
 	if (!console_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
@@ -26043,7 +31029,11 @@ bool desk_console_view_hit(int screen_w, int screen_h, double px, double py)
 bool desk_console_value_at(int screen_w, int screen_h, int idx,
 	double px, double py, double *out)
 {
-	if (idx != CC_VOL && idx != CC_BRIGHT && idx != CC_SCREEN) {
+	py -= g_cc_pan;
+	if (idx != CC_VOL && idx != CC_BRIGHT && idx != CC_SCREEN && idx != CC_PERF && idx != CC_BOARD) {
+		return false;
+	}
+	if (CC[idx].on == CC_ON_NONE) {
 		return false;
 	}
 	struct room_render *rr;
@@ -26058,13 +31048,21 @@ bool desk_console_value_at(int screen_w, int screen_h, int idx,
 	 * pasted onto those (cc_paste) */
 	struct cc_deck d[CC_DECKS];
 	double ground = 0.0;
-	if (cc_decks(idx, d, &ground) < 1) {
+	int nd = cc_decks(idx, d, &ground);
+	if (nd < 1) {
 		return false;
 	}
 	double lx, ly;
-	if (!cc_face_point(&rr->console_cam, aspect, ox, oy, rr->w * scale, rr->h * scale, idx,
-		fw, fh, d[0].top, px, py, &lx, &ly)) {
+	/* (the PERFORMANCE lever, the switchboard's plate: on the sub-panel, the last deck, across
+	 * it) */
+	double top = idx == CC_PERF || idx == CC_BOARD ? d[nd - 1].top : d[0].top;
+	if (!cc_face_point(&rr->console_eye, aspect, ox, oy, rr->w * scale, rr->h * scale, idx,
+		fw, fh, top, px, py, &lx, &ly)) {
 		return false;
+	}
+	if (idx == CC_PERF || idx == CC_BOARD) {
+		*out = clampf(lx / fw, 0.0, 1.0);
+		return true;
 	}
 	if (idx == CC_BRIGHT || idx == CC_SCREEN) {
 		/* the slot is as long as the trace cut it, not some fraction of
@@ -26640,7 +31638,10 @@ static void cc_net_card(cairo_t *cr, double w, double h, const void *arg)
 	paper_age(cr, w, h, 733, 0.58);
 	double cx = w * 0.5, cy = h * 1.00, rad = h * 0.70;
 	cc_scale_arc(cr, cx, cy, rad, 20);
-	show_text_fit_as(cr, DESK_FONT_ENGRAVE, m->net_if[0] ? m->net_if : TR("NO LINE"),
+	/* what the line is, in words: not the machine's name for its port (ens33, wlp2s0), which says
+	 * nothing to most (2026-12-20) */
+	show_text_fit_as(cr, DESK_FONT_ENGRAVE,
+		!m->net_if[0] ? TR("NO LINE") : m->net_wireless ? TR("WI-FI") : TR("WIRED"),
 		w * 0.5, h * 0.26,
 		h * 0.150, true, 0.20, 0.17, 0.13, 0.9, 0, w * 0.82);
 }
@@ -26648,10 +31649,8 @@ static void cc_net_card(cairo_t *cr, double w, double h, const void *arg)
 static void cc_face_net(cairo_t *cr, double w, double h,
 	const struct desk_meters *m, double warm)
 {
-	uint64_t sig = 1469598103934665603ull;
-	for (const char *c = m->net_if; *c && c < m->net_if + sizeof m->net_if; c++) {
-		sig = (sig ^ (unsigned char)*c) * 1099511628211ull;
-	}
+	/* the card's words: none, a radio or a cable (cc_card keeps the language apart) */
+	uint64_t sig = !m->net_if[0] ? 0 : m->net_wireless ? 1 : 2;
 	cc_card(cr, 1, w, h, sig, cc_net_card, m);
 	double cx = w * 0.5, cy = h * 1.00, rad = h * 0.70;
 	cc_needle(cr, cx, cy, rad * 0.86, m->net_rate * warm, 0.16, 0.14, 0.12);
@@ -26802,6 +31801,55 @@ static void cc_face_switch(cairo_t *cr, double w, double h, double sx, double sy
 	cc_legend(cr, w, h, sy, hs * 0.82 + 0.20, legend, lamp_on * 0.5 + 0.5);
 }
 
+/* The PERFORMANCE lever's face (#45): the three it can be thrown to, engraved under its pivot --
+ * power saving at the left, balanced in the middle, performance at the right -- the one it is at
+ * the brightest; the lamp, and the legend. */
+static void cc_face_lever_three(cairo_t *cr, double w, double h, double sx, double sy,
+	double hu, double hs, int at, double lamp_on, const char *legend)
+{
+	double cx = w * 0.5, cy = h * 0.5;
+	const char *word[3] = { TR("ECO"), TR("BAL"), TR("PERF") };
+	for (int k = 0; k < 3; k++) {
+		show_text_fit_as(cr, DESK_FONT_ENGRAVE, word[k], cx + (k - 1) * hu * 0.62 * sx,
+			cy + hs * 0.46 * sy, 0.118 * sy, true, 0.88, 0.84, 0.72, k == at ? 0.95 : 0.40, 0,
+			hu * 0.58 * sx);
+	}
+	cc_lamp(cr, cx, cy - hs * 0.86 * sy, 0.155 * sy, 0.34, 1.0, 0.46, lamp_on);
+	cc_legend(cr, w, h, sy, hs * 0.82 + 0.20, legend, lamp_on * 0.5 + 0.5);
+}
+
+/* The switchboard's plate (#71): what it puts through, under the lamp. (Its card stands up out
+ * of the slot along the top of the set.) */
+static void cc_face_board(cairo_t *cr, double w, double h, double sx, double sy,
+	double hu, double hs, double warm, int open, int down)
+{
+	double cx = w * 0.5, cy = h * 0.5;
+	/* three jacks in a row: networks, Bluetooth, sound; each brings its card up (#71), the one
+	 * whose card is up with a ring of light round it */
+	static const int BAND[3] = { CC_WIFI, CC_BT, CC_VOL };
+	for (int k = 0; k < 3; k++) {
+		double x = cx + (k - 1) * hu * 0.55 * sx, y = cy + hs * 0.10 * sy, r = 0.085 * sy;
+		bool pushed = BAND[k] == down;
+		cairo_new_path(cr);
+		cairo_arc(cr, x, y, r * 1.55, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 0.70, 0.56, 0.28, pushed ? 0.60 : 0.85);
+		cairo_fill(cr);
+		cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 0.03, 0.025, 0.02, 0.95);
+		cairo_fill(cr);
+		if (BAND[k] == open) {
+			cc_lamp(cr, x, y, r * 1.2, 1.0, 0.70, 0.28, 0.85 * fmax(warm, 0.4));
+		}
+	}
+	const char *word[3] = { TR("NET"), TR("BT"), TR("SOUND") };
+	for (int k = 0; k < 3; k++) {
+		show_text_fit_as(cr, DESK_FONT_ENGRAVE, word[k], cx + (k - 1) * hu * 0.55 * sx,
+			cy + hs * 0.50 * sy, 0.10 * sy, true, 0.88, 0.84, 0.72, 0.80, 0, hu * 0.52 * sx);
+	}
+	cc_lamp(cr, cx, cy - hs * 0.86 * sy, 0.155 * sy, 0.34, 1.0, 0.46, warm);
+	cc_legend(cr, w, h, sy, hs * 0.82 + 0.20, TR("SWITCHBOARD"), warm * 0.5 + 0.5);
+}
+
 /* A fader: a milled handle in a slot 0.82 of the plate long and 0.11
  * high, which is what the trace cut into the brass. One with nothing to
  * turn (ok false: the screen's, on a machine with no backlight) has no
@@ -26890,7 +31938,7 @@ static void arc_text(cairo_t *fc, const char *text, double cx, double cy,
 	for (const char *p = text; *p;) {
 		p += cal_letter(p, c);
 		cairo_text_extents_t e;
-		cairo_text_extents(fc, c, &e);
+		desk_text_extents(fc, c, &e);
 		total += e.x_advance;
 	}
 	/* Down the angles, not up them: y runs down the face, so going the
@@ -26901,14 +31949,14 @@ static void arc_text(cairo_t *fc, const char *text, double cx, double cy,
 	for (const char *p = text; *p;) {
 		p += cal_letter(p, c);
 		cairo_text_extents_t e;
-		cairo_text_extents(fc, c, &e);
+		desk_text_extents(fc, c, &e);
 		double step = e.x_advance / fmax(r, 1.0);
 		double a0 = ang - step * 0.5;
 		cairo_save(fc);
 		cairo_translate(fc, cx + cos(a0) * r, cy + sin(a0) * r);
 		cairo_rotate(fc, a0 - M_PI * 0.5);
 		cairo_move_to(fc, -e.x_advance * 0.5 - e.x_bearing, 0.0);
-		cairo_show_text(fc, c);
+		desk_text_show(fc, c);
 		cairo_restore(fc);
 		ang -= step;
 	}
@@ -26918,12 +31966,30 @@ static void arc_text(cairo_t *fc, const char *text, double cx, double cy,
 /* A button's face. The cap is already there in the bake, cold; this is the
  * word round it and the filament behind it. Its ring and cap, in the
  * room's units. */
-/* What a button does, as a sign etched into its cap (2026-11-10, the owner: lightly): a
+/* What a button does, as a sign etched into its cap (2026-11-10: lightly): a
  * path in a box two across, about (x, y), r to half of it. */
 enum {
 	CC_ICON_NONE = 0, CC_ICON_POWER, CC_ICON_RESTART, CC_ICON_LOGOUT, CC_ICON_SUSPEND,
 	CC_ICON_LOCK, CC_ICON_SLEEP, CC_ICON_AIR, CC_ICON_SAVE, CC_ICON_NIGHT, CC_ICON_DISPLAY,
+	/* (2026-12-13) and for the user's own (desk.h DESK_CCI_*, in its order) */
+	CC_ICON_PLAY, CC_ICON_NOTE, CC_ICON_STAR, CC_ICON_HEART, CC_ICON_HOME, CC_ICON_MAIL,
+	CC_ICON_GLOBE, CC_ICON_TERMINAL, CC_ICON_CAMERA, CC_ICON_MIC, CC_ICON_BELL, CC_ICON_GEAR,
+	CC_ICON_FOLDER, CC_ICON_GAME, CC_ICON_ONE, CC_ICON_TWO, CC_ICON_THREE, CC_ICON_FOUR,
+	CC_ICON_COUNT,
 };
+_Static_assert((int)CC_ICON_COUNT == (int)DESK_CCI_COUNT && (int)CC_ICON_DISPLAY == (int)DESK_CCI_DISPLAY
+	&& (int)CC_ICON_GAME == (int)DESK_CCI_GAME, "the signs out of step with desk.h's");
+
+/* an ellipse about (x, y), for a path */
+static void cc_icon_oval(cairo_t *cr, double x, double y, double rx, double ry)
+{
+	cairo_save(cr);
+	cairo_translate(cr, x, y);
+	cairo_scale(cr, rx, ry);
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, 0.0, 0.0, 1.0, 0.0, 2.0 * M_PI);
+	cairo_restore(cr);
+}
 
 static void cc_icon_path(cairo_t *cr, int icon, double x, double y, double r)
 {
@@ -27033,11 +32099,194 @@ static void cc_icon_path(cairo_t *cr, int icon, double x, double y, double r)
 		cairo_move_to(cr, IX(-0.62), IY(0.68));
 		cairo_line_to(cr, IX(-0.06), IY(0.68));
 		break;
+	case CC_ICON_PLAY:
+		cairo_move_to(cr, IX(-0.50), IY(-0.78));
+		cairo_line_to(cr, IX(0.80), IY(0.0));
+		cairo_line_to(cr, IX(-0.50), IY(0.78));
+		cairo_close_path(cr);
+		break;
+	case CC_ICON_NOTE:
+		/* a quaver: its head, its stem, its flag */
+		cc_icon_oval(cr, IX(-0.18), IY(0.56), 0.36 * r, 0.27 * r);
+		cairo_move_to(cr, IX(0.16), IY(0.52));
+		cairo_line_to(cr, IX(0.16), IY(-0.88));
+		cairo_curve_to(cr, IX(0.30), IY(-0.50), IX(0.82), IY(-0.48), IX(0.64), IY(0.02));
+		break;
+	case CC_ICON_STAR:
+		for (int k = 0; k < 10; k++) {
+			double a = -M_PI * 0.5 + k * M_PI / 5.0, rr = (k & 1) ? 0.40 : 0.92;
+			if (k == 0) {
+				cairo_move_to(cr, x + cos(a) * rr * r, y + 0.06 * r + sin(a) * rr * r);
+			} else {
+				cairo_line_to(cr, x + cos(a) * rr * r, y + 0.06 * r + sin(a) * rr * r);
+			}
+		}
+		cairo_close_path(cr);
+		break;
+	case CC_ICON_HEART:
+		cairo_move_to(cr, IX(0.0), IY(0.84));
+		cairo_curve_to(cr, IX(-1.00), IY(0.10), IX(-0.70), IY(-0.92), IX(0.0), IY(-0.36));
+		cairo_curve_to(cr, IX(0.70), IY(-0.92), IX(1.00), IY(0.10), IX(0.0), IY(0.84));
+		cairo_close_path(cr);
+		break;
+	case CC_ICON_HOME:
+		cairo_move_to(cr, IX(-0.90), IY(0.02));
+		cairo_line_to(cr, IX(0.0), IY(-0.82));
+		cairo_line_to(cr, IX(0.90), IY(0.02));
+		cairo_move_to(cr, IX(-0.62), IY(-0.22));
+		cairo_line_to(cr, IX(-0.62), IY(0.80));
+		cairo_line_to(cr, IX(0.62), IY(0.80));
+		cairo_line_to(cr, IX(0.62), IY(-0.22));
+		cairo_move_to(cr, IX(-0.18), IY(0.80));
+		cairo_line_to(cr, IX(-0.18), IY(0.30));
+		cairo_line_to(cr, IX(0.18), IY(0.30));
+		cairo_line_to(cr, IX(0.18), IY(0.80));
+		break;
+	case CC_ICON_MAIL:
+		cairo_rectangle(cr, IX(-0.88), IY(-0.58), 1.76 * r, 1.16 * r);
+		cairo_move_to(cr, IX(-0.88), IY(-0.58));
+		cairo_line_to(cr, IX(0.0), IY(0.10));
+		cairo_line_to(cr, IX(0.88), IY(-0.58));
+		break;
+	case CC_ICON_GLOBE:
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y, 0.86 * r, 0.0, 2.0 * M_PI);
+		cc_icon_oval(cr, x, y, 0.38 * r, 0.86 * r);
+		cairo_move_to(cr, IX(-0.86), IY(0.0));
+		cairo_line_to(cr, IX(0.86), IY(0.0));
+		cairo_move_to(cr, IX(-0.70), IY(-0.46));
+		cairo_line_to(cr, IX(0.70), IY(-0.46));
+		cairo_move_to(cr, IX(-0.70), IY(0.46));
+		cairo_line_to(cr, IX(0.70), IY(0.46));
+		break;
+	case CC_ICON_TERMINAL:
+		cairo_rectangle(cr, IX(-0.90), IY(-0.68), 1.80 * r, 1.36 * r);
+		cairo_move_to(cr, IX(-0.52), IY(-0.28));
+		cairo_line_to(cr, IX(-0.14), IY(0.02));
+		cairo_line_to(cr, IX(-0.52), IY(0.32));
+		cairo_move_to(cr, IX(0.02), IY(0.34));
+		cairo_line_to(cr, IX(0.50), IY(0.34));
+		break;
+	case CC_ICON_CAMERA:
+		cairo_move_to(cr, IX(-0.88), IY(-0.40));
+		cairo_line_to(cr, IX(-0.36), IY(-0.40));
+		cairo_line_to(cr, IX(-0.22), IY(-0.64));
+		cairo_line_to(cr, IX(0.22), IY(-0.64));
+		cairo_line_to(cr, IX(0.36), IY(-0.40));
+		cairo_line_to(cr, IX(0.88), IY(-0.40));
+		cairo_line_to(cr, IX(0.88), IY(0.66));
+		cairo_line_to(cr, IX(-0.88), IY(0.66));
+		cairo_close_path(cr);
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y + 0.12 * r, 0.32 * r, 0.0, 2.0 * M_PI);
+		break;
+	case CC_ICON_MIC:
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y - 0.58 * r, 0.27 * r, M_PI, 2.0 * M_PI);
+		cairo_line_to(cr, IX(0.27), IY(0.06));
+		cairo_arc(cr, x, y + 0.06 * r, 0.27 * r, 0.0, M_PI);
+		cairo_close_path(cr);
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y + 0.02 * r, 0.50 * r, 0.0, M_PI);
+		cairo_move_to(cr, IX(0.0), IY(0.52));
+		cairo_line_to(cr, IX(0.0), IY(0.82));
+		cairo_move_to(cr, IX(-0.32), IY(0.84));
+		cairo_line_to(cr, IX(0.32), IY(0.84));
+		break;
+	case CC_ICON_BELL:
+		cairo_move_to(cr, IX(-0.70), IY(0.52));
+		cairo_curve_to(cr, IX(-0.46), IY(0.28), IX(-0.62), IY(-0.68), IX(0.0), IY(-0.68));
+		cairo_curve_to(cr, IX(0.62), IY(-0.68), IX(0.46), IY(0.28), IX(0.70), IY(0.52));
+		cairo_close_path(cr);
+		cairo_move_to(cr, IX(0.0), IY(-0.68));
+		cairo_line_to(cr, IX(0.0), IY(-0.86));
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y + 0.70 * r, 0.14 * r, 0.0, 2.0 * M_PI);
+		break;
+	case CC_ICON_GEAR:
+		for (int j = 0; j < 8; j++) {
+			double a = j * M_PI / 4.0;
+			const double A[4] = { -0.26, -0.15, 0.15, 0.26 }, R[4] = { 0.60, 0.88, 0.88, 0.60 };
+			for (int q = 0; q < 4; q++) {
+				double px = x + cos(a + A[q]) * R[q] * r, py = y + sin(a + A[q]) * R[q] * r;
+				if (j == 0 && q == 0) {
+					cairo_move_to(cr, px, py);
+				} else {
+					cairo_line_to(cr, px, py);
+				}
+			}
+		}
+		cairo_close_path(cr);
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y, 0.26 * r, 0.0, 2.0 * M_PI);
+		break;
+	case CC_ICON_FOLDER:
+		cairo_move_to(cr, IX(-0.88), IY(-0.58));
+		cairo_line_to(cr, IX(-0.30), IY(-0.58));
+		cairo_line_to(cr, IX(-0.16), IY(-0.40));
+		cairo_line_to(cr, IX(0.88), IY(-0.40));
+		cairo_line_to(cr, IX(0.88), IY(0.66));
+		cairo_line_to(cr, IX(-0.88), IY(0.66));
+		cairo_close_path(cr);
+		cairo_move_to(cr, IX(-0.88), IY(-0.22));
+		cairo_line_to(cr, IX(0.88), IY(-0.22));
+		break;
+	case CC_ICON_GAME:
+		/* a game pad: its body, the cross and two buttons */
+		cairo_move_to(cr, IX(-0.52), IY(-0.40));
+		cairo_line_to(cr, IX(0.52), IY(-0.40));
+		cairo_curve_to(cr, IX(0.98), IY(-0.40), IX(1.02), IY(0.62), IX(0.70), IY(0.62));
+		cairo_curve_to(cr, IX(0.46), IY(0.62), IX(0.40), IY(0.26), IX(0.0), IY(0.26));
+		cairo_curve_to(cr, IX(-0.40), IY(0.26), IX(-0.46), IY(0.62), IX(-0.70), IY(0.62));
+		cairo_curve_to(cr, IX(-1.02), IY(0.62), IX(-0.98), IY(-0.40), IX(-0.52), IY(-0.40));
+		cairo_close_path(cr);
+		cairo_move_to(cr, IX(-0.62), IY(-0.04));
+		cairo_line_to(cr, IX(-0.30), IY(-0.04));
+		cairo_move_to(cr, IX(-0.46), IY(-0.20));
+		cairo_line_to(cr, IX(-0.46), IY(0.12));
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x + 0.36 * r, y - 0.10 * r, 0.07 * r, 0.0, 2.0 * M_PI);
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x + 0.56 * r, y + 0.06 * r, 0.07 * r, 0.0, 2.0 * M_PI);
+		break;
+	case CC_ICON_ONE:
+		cairo_move_to(cr, IX(-0.30), IY(-0.52));
+		cairo_line_to(cr, IX(0.06), IY(-0.86));
+		cairo_line_to(cr, IX(0.06), IY(0.86));
+		cairo_move_to(cr, IX(-0.32), IY(0.86));
+		cairo_line_to(cr, IX(0.44), IY(0.86));
+		break;
+	case CC_ICON_TWO:
+		cairo_move_to(cr, IX(-0.54), IY(-0.44));
+		cairo_curve_to(cr, IX(-0.48), IY(-1.00), IX(0.60), IY(-1.00), IX(0.54), IY(-0.36));
+		cairo_curve_to(cr, IX(0.48), IY(0.06), IX(-0.30), IY(0.36), IX(-0.56), IY(0.86));
+		cairo_line_to(cr, IX(0.60), IY(0.86));
+		break;
+	case CC_ICON_THREE:
+		cairo_move_to(cr, IX(-0.52), IY(-0.66));
+		cairo_curve_to(cr, IX(-0.20), IY(-1.00), IX(0.62), IY(-0.94), IX(0.50), IY(-0.44));
+		cairo_curve_to(cr, IX(0.42), IY(-0.08), IX(0.08), IY(-0.04), IX(-0.08), IY(-0.04));
+		cairo_curve_to(cr, IX(0.34), IY(-0.04), IX(0.66), IY(0.20), IX(0.56), IY(0.52));
+		cairo_curve_to(cr, IX(0.46), IY(0.96), IX(-0.30), IY(0.98), IX(-0.56), IY(0.66));
+		break;
+	case CC_ICON_FOUR:
+		cairo_move_to(cr, IX(0.30), IY(0.86));
+		cairo_line_to(cr, IX(0.30), IY(-0.86));
+		cairo_line_to(cr, IX(-0.62), IY(0.34));
+		cairo_line_to(cr, IX(0.66), IY(0.34));
+		break;
 	default:
 		break;
 	}
 #undef IX
 #undef IY
+}
+
+void desk_console_sign_path(cairo_t *cr, int sign, double cx, double cy, double r)
+{
+	if (sign > CC_ICON_NONE && sign < CC_ICON_COUNT) {
+		cc_icon_path(cr, sign, cx, cy, r);
+	}
 }
 
 /* Etched lightly into the cap's glass: unlit, a groove a little darker than the glass with the
@@ -27391,24 +32640,28 @@ static void cc_view_rod_shadow(cairo_t *cr, const struct cc_view *v, vec3 a, vec
 /* A switch's lever, standing out of its boss, thrown towards ON (across to
  * the left) or OFF. The wireless one is a bakelite bat, the Bluetooth one a
  * chromed toggle with a ball on its end. */
-static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, bool on, bool toggle)
+static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, double dir, bool toggle)
 {
 	static const double STEEL[3] = { 0.78, 0.78, 0.80 };
 	static const double BAKELITE[3] = { 0.13, 0.11, 0.10 };
-	double u0 = CC[i].u, s0 = CC[i].s, n0 = RM_CC_SKIN + 0.16;
-	double th = 0.72, dir = on ? -1.0 : 1.0;
-	double L = toggle ? 0.44 : 0.50;
+	/* (as big as it is made: cc_build) */
+	double z = CC_ZF(i);
+	double u0 = CC[i].u, s0 = CC[i].s, n0 = RM_CC_SKIN + 0.16 * z;
+	/* thrown to the left (dir -1: on), the right (1: off), or -- the PERFORMANCE lever's middle
+	 * of three -- upright (0) */
+	double th = 0.72 * dir;
+	double L = (toggle ? 0.44 : 0.50) * z;
 	vec3 a = cc_view_at(v, u0, n0, s0);
-	vec3 b = cc_view_at(v, u0 + dir * L * sin(th), n0 + L * cos(th), s0);
-	double at = RM_CC_SKIN + 0.06;
-	cc_view_rod_shadow(cr, v, a, b, toggle ? 0.05 : 0.08, at, 0.55);
+	vec3 b = cc_view_at(v, u0 + L * sin(th), n0 + L * cos(th), s0);
+	double at = RM_CC_SKIN + 0.06 * z;
+	cc_view_rod_shadow(cr, v, a, b, (toggle ? 0.05 : 0.08) * z, at, 0.55);
 	if (toggle) {
-		cc_view_rod(cr, v, a, b, 0.045, 0.034, STEEL, 0.9);
-		cc_view_ball(cr, v, b, 0.072, STEEL, 0.35);
+		cc_view_rod(cr, v, a, b, 0.045 * z, 0.034 * z, STEEL, 0.9);
+		cc_view_ball(cr, v, b, 0.072 * z, STEEL, 0.35);
 	} else {
 		/* a bat: wider towards its end, the end rounded */
-		cc_view_rod(cr, v, a, b, 0.060, 0.095, BAKELITE, 0.5);
-		cc_view_ball(cr, v, b, 0.095, BAKELITE, 0.18);
+		cc_view_rod(cr, v, a, b, 0.060 * z, 0.095 * z, BAKELITE, 0.5);
+		cc_view_ball(cr, v, b, 0.095 * z, BAKELITE, 0.18);
 	}
 }
 
@@ -27417,10 +32670,12 @@ static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, bool on, bool
 static void cc_fader3(cairo_t *cr, const struct cc_view *v, int i, double val, double warm)
 {
 	static const double BAKELITE[3] = { 0.15, 0.13, 0.12 };
-	double run = CC[i].hu * 0.82;
+	/* (as big as it is made: cc_build) */
+	double z = CC_ZF(i);
+	double run = CC[i].hu * 0.82 * z;
 	double u = CC[i].u - run + 2.0 * run * clampf(val, 0.0, 1.0);
-	double s0 = CC[i].s, nb = RM_CC_SKIN + 0.04, nt = nb + 0.24;
-	double hu = 0.085, hs = 0.23;
+	double s0 = CC[i].s, nb = RM_CC_SKIN + 0.04 * z, nt = nb + 0.24 * z;
+	double hu = 0.085 * z, hs = 0.23 * z;
 	vec3 c[8];
 	for (int k = 0; k < 8; k++) {
 		c[k] = cc_view_at(v, u + ((k & 1) ? hu : -hu), (k & 4) ? nt : nb,
@@ -27474,14 +32729,17 @@ static void cc_key3(cairo_t *cr, const struct cc_view *v, double t)
 {
 	static const double BRASS[3] = { 0.82, 0.66, 0.33 };
 	const double Lb = 0.36, bw = 0.052, kt = 0.040, br = 0.190, bh = 0.060, bt = 0.075;
-	double bs = CC_PW_KEY_S;
+	/* (the set as v0.1 had it: the lock on the row of the three, the key lying beside it) */
+	bool v01 = CC_CLASSIC;
+	double bs = v01 ? CC[CC_PW_OFF].s : CC_PW_KEY_S;
 	double top = RM_CC_SKIN + 0.11;            /* the barrel's face */
 	t = clampf(t, 0.0, 1.0);
 	double up = smoothstepf(0.00, 0.40, t);
 	double in = smoothstepf(0.40, 0.58, t);
 	double turn = smoothstepf(0.62, 1.00, t) * M_PI * 0.5;
-	/* its tip: under the lock, then over the slot, then in it */
-	double ts = CC_PW_KEY_REST + (bs - CC_PW_KEY_REST) * up;
+	/* its tip: under the lock (beside it, v0.1), then over the slot, then in it */
+	double tu = v01 ? 3.14 + (CC_PW_LOCK_U - 3.14) * up : CC_PW_LOCK_U;
+	double ts = v01 ? bs : CC_PW_KEY_REST + (bs - CC_PW_KEY_REST) * up;
 	double tn = (RM_CC_SKIN + kt * 0.5) + (top - RM_CC_SKIN - kt * 0.5) * up
 		+ 0.24 * sin(M_PI * up) - in * Lb * 0.78;
 	double phi = up * M_PI * 0.5, twist = up * M_PI * 0.5;
@@ -27491,9 +32749,15 @@ static void cc_key3(cairo_t *cr, const struct cc_view *v, double t)
 	vec3 P1 = cc_view_dir(v, 1.0, 0.0, 0.0), P2 = cc_view_dir(v, 0.0, cos(phi), sin(phi));
 	vec3 W0 = vadd(vmul(P1, cos(twist)), vmul(P2, sin(twist)));
 	vec3 T0 = vsub(vmul(P2, cos(twist)), vmul(P1, sin(twist)));
+	if (v01) {
+		/* lying along the panel, its blade across the slot as it is */
+		A = cc_view_dir(v, -cos(phi), -sin(phi), 0.0);
+		W0 = cc_view_dir(v, 0.0, 0.0, 1.0);
+		T0 = cc_view_dir(v, -sin(phi), cos(phi), 0.0);
+	}
 	vec3 W = vadd(vmul(W0, cos(turn)), vmul(T0, sin(turn)));
 	vec3 T = vsub(vmul(T0, cos(turn)), vmul(W0, sin(turn)));
-	vec3 tip = cc_view_at(v, CC_PW_LOCK_U, tn, ts);
+	vec3 tip = cc_view_at(v, tu, tn, ts);
 	vec3 root = vsub(tip, vmul(A, Lb));
 	/* what of the blade is out of the barrel */
 	double rootn = tn + Lb * sin(phi);
@@ -27641,12 +32905,179 @@ static void cc_key3(cairo_t *cr, const struct cc_view *v, double t)
 	}
 }
 
-/* The glass over the three.
- *
- * Not baked and not a face: it swings, so it is four corners projected and
- * filled. Colourless, so everything it is made of is edges -- the bright
- * line down its thickness, the one band of the room it reflects, and the
- * shadow it drops on the plate when it is up. */
+/* The glass over the three, as v0.1 had it (cc_build_classic): its four corners at a point in its
+ * swing. It is hinged along its top edge, so opening it lifts the near edge out of the panel and
+ * towards whoever is looking. */
+static void cc_guard_quad_v01(double open, double slide, double aspect, vec3 out[4])
+{
+	struct cc_face panel, tower;
+	cc_faces(&panel, &tower);
+	double th = clampf(open, 0.0, 1.0) * CC_PW_G_SWING;
+	double d = CC_PW_G_S1 - CC_PW_G_S0;          /* negative: down the face */
+	double s1 = CC_PW_G_S0 + d * cos(th);
+	double n1 = CC_PW_G_N - d * sin(th);
+	const double U[4] = { -CC_PW_G_U, CC_PW_G_U, -CC_PW_G_U, CC_PW_G_U };
+	const double S[4] = { CC_PW_G_S0, CC_PW_G_S0, s1, s1 };
+	const double N[4] = { CC_PW_G_N, CC_PW_G_N, n1, n1 };
+	for (int k = 0; k < 4; k++) {
+		out[k] = cc_world(&panel, U[k], N[k], S[k], slide, aspect);
+	}
+}
+
+/* Not baked and not a face: it swings, so it is four corners projected and filled. Colourless,
+ * so everything it is made of is edges -- the bright line down its thickness, the one band of the
+ * room it reflects, and the shadow it drops on the plate when it is up. */
+static void cc_guard_v01(cairo_t *cr, const struct room_cam *cam,
+	double ox, double oy, double sw, double sh, double slide, double aspect,
+	double open)
+{
+	vec3 q[4];
+	cc_guard_quad_v01(open, slide, aspect, q);
+	double x[4], y[4];
+	for (int k = 0; k < 4; k++) {
+		double u, v;
+		if (!room_project(cam, q[k], &u, &v)) {
+			return;
+		}
+		x[k] = ox + u * sw;
+		y[k] = oy + v * sh;
+	}
+	const int ORD[4] = { 0, 1, 3, 2 };   /* hinge, hinge, free, free */
+
+	/* What it drops on the plate. Colourless glass is nearly all edges and
+	 * nothing else, and without the shadow a raised one read as a flat one
+	 * that had somehow got shorter. */
+	{
+		struct cc_face panel, tower;
+		cc_faces(&panel, &tower);
+		double th = clampf(open, 0.0, 1.0) * CC_PW_G_SWING;
+		double d = CC_PW_G_S1 - CC_PW_G_S0;
+		double s1 = CC_PW_G_S0 + d * cos(th);
+		const double U[4] = { -CC_PW_G_U, CC_PW_G_U, CC_PW_G_U, -CC_PW_G_U };
+		const double S[4] = { CC_PW_G_S0, CC_PW_G_S0, s1, s1 };
+		cairo_save(cr);
+		bool ok = true;
+		for (int k = 0; k < 4 && ok; k++) {
+			/* thrown a little down the panel and to the right, the way the
+			 * desk lamp throws everything else in this room */
+			vec3 p = cc_world(&panel, U[k] + 0.10, 0.185, S[k] - 0.10,
+				slide, aspect);
+			double u, v;
+			ok = room_project(cam, p, &u, &v);
+			if (!ok) {
+				break;
+			}
+			double px = ox + u * sw, py = oy + v * sh;
+			if (k == 0) {
+				cairo_move_to(cr, px, py);
+			} else {
+				cairo_line_to(cr, px, py);
+			}
+		}
+		if (ok) {
+			cairo_close_path(cr);
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.34);
+			cairo_fill(cr);
+		}
+		cairo_restore(cr);
+	}
+
+	cairo_save(cr);
+	cairo_move_to(cr, x[ORD[0]], y[ORD[0]]);
+	for (int k = 1; k < 4; k++) {
+		cairo_line_to(cr, x[ORD[k]], y[ORD[k]]);
+	}
+	cairo_close_path(cr);
+	cairo_path_t *outline = cairo_copy_path(cr);
+
+	/* what the glass takes out of what is behind it */
+	cairo_set_source_rgba(cr, 0.56, 0.60, 0.64, 0.028);
+	cairo_fill_preserve(cr);
+
+	/* and the one band of the room it hands back. A sheet of glass at an
+	 * angle shows the window as a stripe, not as a wash. */
+	cairo_clip(cr);
+	double mx = (x[0] + x[3]) * 0.5, my = (y[0] + y[3]) * 0.5;
+	double dx = x[1] - x[2], dy = y[1] - y[2];
+	double len = sqrt(dx * dx + dy * dy);
+	if (len > 1.0) {
+		cairo_pattern_t *g = cairo_pattern_create_linear(
+			mx - dy / len * len * 0.5, my + dx / len * len * 0.5,
+			mx + dy / len * len * 0.5, my - dx / len * len * 0.5);
+		cairo_pattern_add_color_stop_rgba(g, 0.00, 1, 1, 1, 0.00);
+		cairo_pattern_add_color_stop_rgba(g, 0.38, 1, 1, 1, 0.01);
+		cairo_pattern_add_color_stop_rgba(g, 0.47, 1, 1, 1, 0.15);
+		cairo_pattern_add_color_stop_rgba(g, 0.53, 1, 1, 1, 0.14);
+		cairo_pattern_add_color_stop_rgba(g, 0.62, 1, 1, 1, 0.01);
+		cairo_pattern_add_color_stop_rgba(g, 1.00, 1, 1, 1, 0.00);
+		cairo_set_source(cr, g);
+		cairo_paint(cr);
+		cairo_pattern_destroy(g);
+	}
+	cairo_restore(cr);
+
+	/* the edges: a hairline all round, and the free edge thicker, because
+	 * that is the one you are looking at the cut face of */
+	cairo_save(cr);
+	cairo_append_path(cr, outline);
+	cairo_set_line_width(cr, fmax(1.0, sh * 0.0016));
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.26);
+	cairo_stroke(cr);
+	cairo_move_to(cr, x[2], y[2]);
+	cairo_line_to(cr, x[3], y[3]);
+	cairo_set_line_width(cr, fmax(1.4, sh * 0.0034));
+	cairo_set_source_rgba(cr, 0.92, 0.96, 1.00, 0.52 + 0.30 * clampf(open, 0, 1));
+	cairo_stroke(cr);
+	cairo_restore(cr);
+	cairo_path_destroy(outline);
+
+	/* The brass channel along its free edge, which is what the glass is
+	 * held in and what you hook a finger under. It used to be a tab in the
+	 * middle, and the middle of this glass is the word RESTART. */
+	{
+		struct cc_face panel, tower;
+		cc_faces(&panel, &tower);
+		double th = clampf(open, 0.0, 1.0) * CC_PW_G_SWING;
+		double d = CC_PW_G_S1 - CC_PW_G_S0;
+		double s1 = CC_PW_G_S0 + d * cos(th);
+		double n1 = CC_PW_G_N - d * sin(th);
+		double s2 = s1 + 0.070 * cos(th), n2 = n1 - 0.070 * sin(th);
+		const double U[4] = { -CC_PW_G_U, CC_PW_G_U, CC_PW_G_U, -CC_PW_G_U };
+		const double S[4] = { s1, s1, s2, s2 };
+		const double N[4] = { n1, n1, n2, n2 };
+		double tx[4], ty[4];
+		bool ok = true;
+		for (int k = 0; k < 4 && ok; k++) {
+			double u, v;
+			ok = room_project(cam, cc_world(&panel, U[k], N[k] + 0.022, S[k],
+				slide, aspect), &u, &v);
+			tx[k] = ox + u * sw;
+			ty[k] = oy + v * sh;
+		}
+		if (ok) {
+			cairo_save(cr);
+			cairo_move_to(cr, tx[0], ty[0]);
+			for (int k = 1; k < 4; k++) {
+				cairo_line_to(cr, tx[k], ty[k]);
+			}
+			cairo_close_path(cr);
+			cairo_pattern_t *g = cairo_pattern_create_linear(
+				(tx[0] + tx[1]) * 0.5, (ty[0] + ty[1]) * 0.5,
+				(tx[2] + tx[3]) * 0.5, (ty[2] + ty[3]) * 0.5);
+			cairo_pattern_add_color_stop_rgb(g, 0.00, 0.470, 0.372, 0.180);
+			cairo_pattern_add_color_stop_rgb(g, 0.45, 0.812, 0.672, 0.372);
+			cairo_pattern_add_color_stop_rgb(g, 1.00, 0.616, 0.492, 0.250);
+			cairo_set_source(cr, g);
+			cairo_fill_preserve(cr);
+			cairo_pattern_destroy(g);
+			cairo_set_line_width(cr, fmax(1.0, sh * 0.0014));
+			cairo_set_source_rgba(cr, 0.16, 0.12, 0.05, 0.60);
+			cairo_stroke(cr);
+			cairo_restore(cr);
+		}
+	}
+}
+
 static void cc_nameplate(cairo_t *cr, const struct room_cam *cam,
 	double ox, double oy, double sw, double sh, double slide, double aspect,
 	double lit);
@@ -27663,6 +33094,28 @@ static double cc_lit(double warm, int i)
 }
 
 /* One control's face, printed on the quad it has on the panel. */
+/* The light a lamp behind glass of a colour gives (MID_CC_LENS_*): as the set's own are lit. */
+static void cc_glow(int mid, double c[3])
+{
+	static const double AMBER[3] = { 1.00, 0.62, 0.18 }, GREEN[3] = { 0.34, 1.00, 0.46 },
+		BLUE[3] = { 0.40, 0.56, 1.00 }, WHITE[3] = { 1.00, 0.95, 0.84 },
+		RED[3] = { 1.00, 0.24, 0.15 };
+	const double *g = mid == MID_CC_LENS_AMBER ? AMBER : mid == MID_CC_LENS_GREEN ? GREEN
+		: mid == MID_CC_LENS_BLUE ? BLUE : mid == MID_CC_LENS_RED ? RED : WHITE;
+	memcpy(c, g, sizeof g[0] * 3);
+}
+
+/* a word as it is cut in brass: in capitals, as the set's own are (the letters that have them in
+ * plain ASCII; anything else as it was written) */
+static void cc_upper_ascii(const char *in, char *out, size_t n)
+{
+	size_t i = 0;
+	for (; in[i] && i + 1 < n; i++) {
+		out[i] = in[i] >= 'a' && in[i] <= 'z' ? (char)(in[i] - 'a' + 'A') : in[i];
+	}
+	out[i] = '\0';
+}
+
 static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, double oy,
 	double scale, double aspect, int i, const struct desk_console_state *st,
 	int hover, const struct desk_meters *mp, double warm)
@@ -27674,7 +33127,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	cairo_matrix_t mt;
 	double fw = 0, fh = 0;
 	cc_face_size(i, &fw, &fh);
-	if (!quad_matrix(&rr->console_cam, q, fw, fh, ox, oy,
+	if (!quad_matrix(&rr->console_eye, q, fw, fh, ox, oy,
 		rr->w * scale, rr->h * scale, &mt)) {
 		return;
 	}
@@ -27751,8 +33204,11 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 		}
 		static const int ICON[4] = { CC_ICON_POWER, CC_ICON_RESTART, CC_ICON_LOGOUT,
 			CC_ICON_SUSPEND };
-		cc_face_power_button(fc, fw, fh, sx, sy, CC_LB_RING, CC_LB_R, TR(WORD[k]), lamp,
-			COL[k][0], COL[k][1], COL[k][2], push, ICON[k]);
+		/* (as v0.1 had them: the small ones, out on the panel under the glass, nothing etched) */
+		bool v01 = CC_CLASSIC;
+		cc_face_power_button(fc, fw, fh, sx, sy, v01 ? CC_PW_RING : CC_LB_RING,
+			v01 ? CC_PW_R : CC_LB_R, TR(WORD[k]), lamp, COL[k][0], COL[k][1], COL[k][2], push,
+			v01 ? CC_ICON_NONE : ICON[k]);
 		break;
 	}
 	case CC_PW_KEY:
@@ -27762,7 +33218,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 		/* always ready, a low blue light, brighter pushed */
 		cc_face_power_button(fc, fw, fh, sx, sy, CC_PW_RING, CC_PW_R, TR("LOCK"),
 			lit * (0.55 + 0.45 * (st ? clampf(st->lock_push, 0.0, 1.0) : 0.0)),
-			0.36, 0.62, 1.00, st ? st->lock_push : 0.0, CC_ICON_LOCK);
+			0.36, 0.62, 1.00, st ? st->lock_push : 0.0, CC_CLASSIC ? CC_ICON_NONE : CC_ICON_LOCK);
 		break;
 	case CC_SLEEP: {
 		/* the same, in opal: a low white light, brighter pushed */
@@ -27812,12 +33268,65 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 			c[0], c[1], c[2], push, ICON[k]);
 		break;
 	}
-	case CC_LID:
-		break;
-	default:
+	case CC_BT:
 		cc_face_switch(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs,
 			st && st->bt_on, true,
 			(st && st->bt_on) ? lit : 0.0, 0.32, 0.56, 1.0, TR("BLUETOOTH"));
+		break;
+	case CC_AWAKE:
+		/* (#35) a toggle like Bluetooth's, its lamp white while the machine is kept awake */
+		cc_face_switch(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs,
+			st && st->awake_on, true,
+			(st && st->awake_on) ? lit : 0.0, 1.0, 0.95, 0.84, TR("KEEP AWAKE"));
+		break;
+	case CC_PERF:
+		/* (#45) a lever three ways, its lamp lit while there is a daemon to work it */
+		cc_face_lever_three(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs, st ? st->perf : 1,
+			(st && st->perf_ok) ? lit : 0.0, TR("PERFORMANCE"));
+		break;
+	case CC_BOARD:
+		cc_face_board(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs, lit, st ? st->choose_open : -1,
+			st ? st->choose_down : -1);
+		break;
+	case CC_CUSTOM1:
+	case CC_CUSTOM2:
+	case CC_CUSTOM3:
+	case CC_CUSTOM4: {
+		/* (2026-12-13) the user's own: the word and the sign its tag has, lit low the
+		 * colour of its glass and bright as it goes down; under the lid, alight with the key
+		 * home, as the ones made to be there are */
+		int k = i - CC_CUSTOM1;
+		struct desk_console_words w;
+		cc_words_get(&w);
+		char word[DESK_CC_WORD];
+		cc_upper_ascii(w.button[k], word, sizeof word);
+		double push = st && st->push_which == i ? clampf(st->push, 0.0, 1.0) : 0.0;
+		double lamp = lit * (0.40 + 0.60 * push);
+		if (CC[i].on == CC_ON_UNDER) {
+			lamp *= smoothstepf(0.66, 1.00, st ? clampf(st->key, 0.0, 1.0) : 0.0);
+		}
+		double c[3];
+		cc_glow(CCB.cap[k], c);
+		cc_face_power_button(fc, fw, fh, sx, sy, CC_LB_RING, CC_LB_R, word, lamp, c[0], c[1], c[2],
+			push, w.sign[k]);
+		break;
+	}
+	case CC_CUSTOM_SW1:
+	case CC_CUSTOM_SW2: {
+		/* and their toggles: Bluetooth's, the lamp their colour while thrown on */
+		int k = i - CC_CUSTOM_SW1;
+		struct desk_console_words w;
+		cc_words_get(&w);
+		char word[DESK_CC_WORD];
+		cc_upper_ascii(w.toggle[k], word, sizeof word);
+		bool on = st && st->custom_on[k];
+		double c[3];
+		cc_glow(CCB.lens[k], c);
+		cc_face_switch(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs, on, true, on ? lit : 0.0, c[0], c[1],
+			c[2], word);
+		break;
+	}
+	default:
 		break;
 	}
 	if (hover == i) {
@@ -27837,7 +33346,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	cairo_destroy(fc);
 	cairo_surface_flush(face);
 
-	if (cc_paste(cr, &rr->console_cam, aspect, ox, oy, rr->w * scale, rr->h * scale, i, face,
+	if (cc_paste(cr, &rr->console_eye, aspect, ox, oy, rr->w * scale, rr->h * scale, i, face,
 		0.97)) {
 		cairo_surface_destroy(face);
 		goto stands;
@@ -27868,10 +33377,11 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 
 stands:
 	/* and what stands up off it */
-	if (i == CC_WIFI || i == CC_BT || i == CC_PW_KEY || i == CC_BRIGHT || i == CC_SCREEN) {
+	if (i == CC_WIFI || i == CC_BT || i == CC_AWAKE || i == CC_PERF || i == CC_PW_KEY
+		|| i == CC_BRIGHT || i == CC_SCREEN || i == CC_CUSTOM_SW1 || i == CC_CUSTOM_SW2) {
 		struct cc_face panel, tower;
 		cc_faces(&panel, &tower);
-		struct cc_view v = { &rr->console_cam, ox, oy, rr->w * scale, rr->h * scale,
+		struct cc_view v = { &rr->console_eye, ox, oy, rr->w * scale, rr->h * scale,
 			CC[i].tower ? tower : panel, aspect };
 		if (i == CC_PW_KEY) {
 			cc_key3(cr, &v, st ? st->key : 0.0);
@@ -27880,9 +33390,15 @@ stands:
 		} else if (i == CC_SCREEN) {
 			/* with nothing to turn it stays at the top of its slot */
 			cc_fader3(cr, &v, i, st && st->screen_ok ? st->screen : 1.0, lit);
+		} else if (i == CC_PERF) {
+			/* power saving to the left, performance to the right, balanced upright */
+			int pf = st ? st->perf : 1;
+			cc_lever3(cr, &v, i, pf <= 0 ? -1.0 : pf >= 2 ? 1.0 : 0.0, false);
 		} else {
-			cc_lever3(cr, &v, i, i == CC_WIFI ? (st && st->wifi_on) : (st && st->bt_on),
-				i == CC_BT);
+			bool on = i == CC_WIFI ? (st && st->wifi_on) : i == CC_BT ? (st && st->bt_on)
+				: i == CC_AWAKE ? (st && st->awake_on)
+				: (st && st->custom_on[i - CC_CUSTOM_SW1]);
+			cc_lever3(cr, &v, i, on ? -1.0 : 1.0, i != CC_WIFI);
 		}
 	}
 }
@@ -27893,8 +33409,7 @@ stands:
  * and 1 all the way up: the thinnest section comes out first and each
  * thicker one is drawn out after it. Most of it goes up out of the view;
  * what shows is the foot of it at work. */
-#define CC_ANT_U 4.10
-#define CC_ANT_S 1.22
+/* (CC_ANT_U and CC_ANT_S: where the set is put together, cc_build) */
 static void cc_antenna(cairo_t *cr, struct room_render *rr, double ox, double oy, double scale,
 	double aspect, double ext)
 {
@@ -27902,7 +33417,7 @@ static void cc_antenna(cairo_t *cr, struct room_render *rr, double ox, double oy
 	static const double DARK[3] = { 0.10, 0.095, 0.09 };
 	struct cc_face panel, tower;
 	cc_faces(&panel, &tower);
-	struct cc_view v = { &rr->console_cam, ox, oy, rr->w * scale, rr->h * scale, panel,
+	struct cc_view v = { &rr->console_eye, ox, oy, rr->w * scale, rr->h * scale, panel,
 		aspect };
 	vec3 up = v3(0, 1, 0);
 	vec3 foot = cc_world(&tower, CC_ANT_U, RM_CC_SKIN + 0.02, CC_ANT_S, 1.0, aspect);
@@ -27944,7 +33459,7 @@ static void cc_lenses_paint(cairo_t *cr, struct room_render *rr, double ox, doub
 		/* where the machine is when it is out, like everything else on it */
 		vec3 p = cc_world(&panel, u, 0.17, -panel.half + 0.136, 1.0, aspect);
 		double pu, pv;
-		if (!room_project(&rr->console_cam, p, &pu, &pv)) {
+		if (!room_project(&rr->console_eye, p, &pu, &pv)) {
 			continue;
 		}
 		double lit = clampf((warm - i * 0.11) / 0.22, 0.0, 1.0);
@@ -27957,11 +33472,12 @@ static void cc_lenses_paint(cairo_t *cr, struct room_render *rr, double ox, doub
 	}
 	/* and the guarded set's own, under the key's barrel: green, lit with the key home, and
 	 * out with the set when one of the four is pushed */
-	double key = st ? smoothstepf(0.66, 1.0, clampf(st->key, 0.0, 1.0)) : 0.0;
+	double key = st && !CC_CLASSIC ? smoothstepf(0.66, 1.0, clampf(st->key, 0.0, 1.0)) : 0.0;
 	double dying = st ? clampf(st->dying, 0.0, 1.0) : 0.0;
+	/* (the set as v0.1 had it has none: its three were the lamps that came on with the key) */
 	vec3 lp = cc_world(&panel, CC_PW_LOCK_U, RM_CC_SKIN + 0.20, CC_PW_LAMP_S, 1.0, aspect);
 	double pu, pv;
-	if (key > 0.004 && room_project(&rr->console_cam, lp, &pu, &pv)) {
+	if (key > 0.004 && room_project(&rr->console_eye, lp, &pu, &pv)) {
 		cc_lamp(cr, ox + pu * rr->w * scale, oy + pv * rr->h * scale, screen_h * 0.014,
 			0.30, 1.0, 0.40, key * (1.0 - smoothstepf(0.0, 0.30, dying)) * clampf(warm, 0, 1));
 	}
@@ -28049,8 +33565,11 @@ static cairo_surface_t *cc_lid_pic(struct room_render *rr, double aspect,
 	}
 	uint64_t key = 14695981039346656037ull;
 	KEY_ADD(key, rr->serial);
-	for (int i = CC_AIR; i <= CC_DISPLAY; i++) {
-		KEY_ADD(key, desk_console_piece_key(i, st, -1, m));
+	for (int i = 0; i < CC_COUNT; i++) {
+		if (i != CC_LID && CC[i].on == CC_ON_LID) {
+			KEY_ADD(key, i);
+			KEY_ADD(key, desk_console_piece_key(i, st, -1, m));
+		}
 	}
 	if (g_lid.pic && g_lid.key == key) {
 		return g_lid.pic;
@@ -28074,10 +33593,12 @@ static cairo_surface_t *cc_lid_pic(struct room_render *rr, double aspect,
 	cairo_t *cr = cairo_create(g_lid.pic);
 	cairo_set_source_surface(cr, rr->console, -g_lid.x0, -g_lid.y0);
 	cairo_mask_surface(cr, mask, 0, 0);
-	/* and the faces of the four on it, as they are printed on the panel */
+	/* and the faces of the ones on it, as they are printed on the panel */
 	cairo_push_group(cr);
-	for (int i = CC_AIR; i <= CC_DISPLAY; i++) {
-		cc_control_paint(cr, rr, -g_lid.x0, -g_lid.y0, 1.0, aspect, i, st, -1, m, warm);
+	for (int i = 0; i < CC_COUNT; i++) {
+		if (i != CC_LID && CC[i].on == CC_ON_LID) {
+			cc_control_paint(cr, rr, -g_lid.x0, -g_lid.y0, 1.0, aspect, i, st, -1, m, warm);
+		}
 	}
 	cairo_pop_group_to_source(cr);
 	cairo_mask_surface(cr, mask, 0, 0);
@@ -28242,8 +33763,7 @@ static bool cc_lid_up(struct room_render *rr)
 	 * outline besides. The end grain of its free edge lies on the very edge of the box that says
 	 * what is the lid, and near its foot the knob's and the fader's boxes, asked before the
 	 * lid's, reach out over it: a strip along its top and lines across its foot were left out of
-	 * it, and the knob showed through them under the lid's shadow (2026-11-20, the owner:
-	 * 開けたときに上のほうが描画切れ). The sheet itself has the lid there; it is only which
+	 * it, and the knob showed through them under the lid's shadow (2026-11-20). The sheet itself has the lid there; it is only which
 	 * pixels are the lid's that was wrong. */
 	unsigned char *in = calloc((size_t)w * h, 1);
 	if (!in) {
@@ -28252,8 +33772,8 @@ static bool cc_lid_up(struct room_render *rr)
 	}
 	double aspect = (double)w / (double)(h > 0 ? h : 1);
 	double tx[4], ty[4], bx[4], by[4];
-	if (cc_lid_points(&rr->console_cam, 1.0, CC_LID_N1, aspect, 0.0, 0.0, w, h, tx, ty)
-		&& cc_lid_points(&rr->console_cam, 1.0, CC_LID_N0, aspect, 0.0, 0.0, w, h, bx, by)) {
+	if (cc_lid_points(&rr->console_eye, 1.0, CC_LID_N1, aspect, 0.0, 0.0, w, h, tx, ty)
+		&& cc_lid_points(&rr->console_eye, 1.0, CC_LID_N0, aspect, 0.0, 0.0, w, h, bx, by)) {
 		double hx0 = 1e9, hy0 = 1e9, hx1 = -1e9, hy1 = -1e9;
 		for (int k = 0; k < 4; k++) {
 			hx0 = fmin(hx0, fmin(tx[k], bx[k]));
@@ -28404,13 +33924,14 @@ static void cc_lid_paint(cairo_t *cr, struct room_render *rr, double ox, double 
 		return;
 	}
 	double sw = rr->w * scale, sh = rr->h * scale;
-	const struct room_cam *cam = &rr->console_cam;
-	static const int UNDER[4] = { CC_PW_OFF, CC_PW_BOOT, CC_PW_OUT, CC_PW_SUSPEND };
+	const struct room_cam *cam = &rr->console_eye;
 
-	/* what is under it, where it lay, and the faces of the four there */
+	/* what is under it, where it lay, and the faces of the ones there */
 	cc_lid_layer(cr, ox, oy, scale, g_lidup.foot, g_lidup.fx0, g_lidup.fy0, 1.0);
-	for (int k = 0; k < 4; k++) {
-		cc_control_paint(cr, rr, ox, oy, scale, aspect, UNDER[k], st, hover, m, warm);
+	for (int i = 0; i < CC_COUNT; i++) {
+		if (CC[i].on == CC_ON_UNDER) {
+			cc_control_paint(cr, rr, ox, oy, scale, aspect, i, st, hover, m, warm);
+		}
 	}
 	if (open >= 0.999) {
 		/* all the way up: as the second sheet has it, its shadow and all */
@@ -28538,7 +34059,7 @@ static void cc_lid_box_screen(struct room_render *rr, double ox, double oy, doub
 	for (int t = 0; t <= 8; t++) {
 		for (int nn = 0; nn < 2; nn++) {
 			double x[4], y[4];
-			if (!cc_lid_points(&rr->console_cam, t / 8.0, nn ? CC_LID_N1 : CC_LID_N0, aspect, ox,
+			if (!cc_lid_points(&rr->console_eye, t / 8.0, nn ? CC_LID_N1 : CC_LID_N0, aspect, ox,
 				oy, rr->w * scale, rr->h * scale, x, y)) {
 				continue;
 			}
@@ -28556,6 +34077,7 @@ static void cc_lid_box_screen(struct room_render *rr, double ox, double oy, doub
 	box[3] = ceil(y1) + 4.0 - box[1];
 }
 
+
 /* One piece of the set's live half: a control, the nameplate, the row of
  * lenses, or the lid as it swings. The compositor keeps each as a sprite of its own
  * and redraws it only when its key moves; the preview paints them all. */
@@ -28565,6 +34087,9 @@ static void console_piece_paint(cairo_t *cr, int screen_h, struct room_render *r
 	double warm)
 {
 	if (p < CC_COUNT) {
+		if (CC[p].on == CC_ON_NONE) {
+			return;   /* (not on the set as it is put together) */
+		}
 		/* what is under the lid is drawn with it, as it is up (cc_lid_paint), and what is on
 		 * it, as it swings; the lid itself is in the sheet */
 		double open = st ? st->guard : 0.0;
@@ -28573,16 +34098,21 @@ static void console_piece_paint(cairo_t *cr, int screen_h, struct room_render *r
 		}
 		cc_control_paint(cr, rr, ox, oy, scale, aspect, p, st, hover, m, warm);
 	} else if (p == DESK_CCP_PLATE) {
-		cc_nameplate(cr, &rr->console_cam, ox, oy, rr->w * scale, rr->h * scale,
+		cc_nameplate(cr, &rr->console_eye, ox, oy, rr->w * scale, rr->h * scale,
 			1.0, aspect, 1.0);
 	} else if (p == DESK_CCP_LENSES) {
 		cc_lenses_paint(cr, rr, ox, oy, scale, warm, screen_h, st);
+	} else if (p == DESK_CCP_GUARD && CC_CLASSIC) {
+		cc_guard_v01(cr, &rr->console_eye, ox, oy, rr->w * scale, rr->h * scale, 1.0, aspect,
+			st ? st->guard : 0.0);
 	} else if (p == DESK_CCP_GUARD) {
 		cc_lid_paint(cr, rr, ox, oy, scale, aspect, st, hover, m, warm);
 	} else if (p == DESK_CCP_ANTENNA) {
 		cc_antenna(cr, rr, ox, oy, scale, aspect, st ? st->antenna : 1.0);
 	}
 }
+
+static void cc_slot_paint(cairo_t *cr, int w, int h);
 
 static void console_paint(cairo_t *cr, int screen_w, int screen_h,
 	const struct desk_console_state *st, int hover, bool live)
@@ -28608,6 +34138,7 @@ static void console_paint(cairo_t *cr, int screen_w, int screen_h,
 	/* Grain belongs to the sheet, not to the needles: over the live half
 	 * it was a tiled paint across the machine on every frame. */
 	overlay_grain(cr, gx0, gy0, gx1 - gx0, gy1 - gy0, 0.55);
+	cc_slot_paint(cr, screen_w, screen_h);
 	if (!live) {
 		g_light = lamp_was;
 		return;
@@ -28687,6 +34218,17 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 	case CC_BT:
 		KEY_ADD(h, st && st->bt_on);
 		break;
+	case CC_AWAKE:
+		KEY_ADD(h, st && st->awake_on);
+		break;
+	case CC_PERF:
+		KEY_ADD(h, st ? st->perf : 1);
+		KEY_ADD(h, st && st->perf_ok);
+		break;
+	case CC_BOARD:
+		KEY_ADD(h, st ? st->choose_open : -1);
+		KEY_ADD(h, st ? st->choose_down : -1);
+		break;
 	case CC_PW_OFF:
 	case CC_PW_BOOT:
 	case CC_PW_OUT:
@@ -28705,6 +34247,33 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 	case CC_SLEEP:
 		KEY_ADD(h, st && st->push_which == p ? st->push : 0.0);
 		break;
+	case CC_CUSTOM1:
+	case CC_CUSTOM2:
+	case CC_CUSTOM3:
+	case CC_CUSTOM4: {
+		/* the user's own: as their tags have them, and as the ones made beside them */
+		struct desk_console_words w;
+		cc_words_get(&w);
+		int k = p - CC_CUSTOM1;
+		h = key_mix(h, w.button[k], strnlen(w.button[k], sizeof w.button[k]));
+		KEY_ADD(h, w.sign[k]);
+		KEY_ADD(h, CCB.cap[k]);
+		KEY_ADD(h, CC[p].on);
+		KEY_ADD(h, st && st->push_which == p ? st->push : 0.0);
+		KEY_ADD(h, st ? st->key : 0.0);
+		KEY_ADD(h, st && st->guard > 0.0005);
+		break;
+	}
+	case CC_CUSTOM_SW1:
+	case CC_CUSTOM_SW2: {
+		struct desk_console_words w;
+		cc_words_get(&w);
+		int k = p - CC_CUSTOM_SW1;
+		h = key_mix(h, w.toggle[k], strnlen(w.toggle[k], sizeof w.toggle[k]));
+		KEY_ADD(h, CCB.lens[k]);
+		KEY_ADD(h, st && st->custom_on[k]);
+		break;
+	}
 	case CC_AIR:
 	case CC_SAVE:
 	case CC_NIGHT:
@@ -28729,10 +34298,11 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 		KEY_ADD(h, st ? st->guard : 0.0);
 		KEY_ADD(h, hover);
 		KEY_ADD(h, warm);
-		static const int WITH[8] = { CC_PW_OFF, CC_PW_BOOT, CC_PW_OUT, CC_PW_SUSPEND,
-			CC_AIR, CC_SAVE, CC_NIGHT, CC_DISPLAY };
-		for (int k = 0; k < 8 && st && st->guard > 0.0005; k++) {
-			KEY_ADD(h, desk_console_piece_key(WITH[k], st, hover, m));
+		for (int i = 0; i < CC_COUNT && st && st->guard > 0.0005; i++) {
+			if (i != CC_LID && (CC[i].on == CC_ON_LID || CC[i].on == CC_ON_UNDER)) {
+				KEY_ADD(h, i);
+				KEY_ADD(h, desk_console_piece_key(i, st, hover, m));
+			}
 		}
 		break;
 	}
@@ -28786,13 +34356,13 @@ static void cc_extra_box(struct room_render *rr, double ox, double oy, double sc
 	}
 	for (int k = 0; k < n; k++) {
 		double u, v;
-		if (!room_project(&rr->console_cam, pts[k], &u, &v)) {
+		if (!room_project(&rr->console_eye, pts[k], &u, &v)) {
 			continue;
 		}
 		double x = ox + u * sw, y = oy + v * sh, g = grow[k];
 		if (g < 0.0) {
 			double u2, v2;
-			g = room_project(&rr->console_cam, vadd(pts[k], v3(0.20, 0.0, 0.0)), &u2, &v2)
+			g = room_project(&rr->console_eye, vadd(pts[k], v3(0.20, 0.0, 0.0)), &u2, &v2)
 				? hypot((u2 - u) * sw, (v2 - v) * sh) + 6.0 : 24.0;
 		}
 		x0 = fmin(x0, x - g);
@@ -28810,10 +34380,58 @@ static void cc_extra_box(struct room_render *rr, double ox, double oy, double sc
 	box[3] = y1 > y0 ? ceil(y1) - box[1] : 0.0;
 }
 
+bool desk_console_piece_here(int p)
+{
+	return p < 0 || p >= CC_COUNT || CC[p].on != CC_ON_NONE;
+}
+
+bool desk_console_piece_on_lid(int p)
+{
+	return p >= 0 && p < CC_COUNT && p != CC_LID && CC[p].on == CC_ON_LID;
+}
+
+bool desk_console_piece_under_lid(int p)
+{
+	return p >= 0 && p < CC_COUNT && CC[p].on == CC_ON_UNDER;
+}
+
+bool desk_console_piece_with_lid(int p)
+{
+	return p == DESK_CCP_GUARD || desk_console_piece_on_lid(p) || desk_console_piece_under_lid(p);
+}
+
 bool desk_console_piece_box(int w, int h, int p, double box[4])
 {
 	struct room_render *rr;
 	double ox, oy, scale;
+	if (p == DESK_CCP_GUARD && CC_CLASSIC && console_xform(w, h, &rr, &ox, &oy, &scale)) {
+		/* the glass, all the way through its swing, and the shadow it drops (cc_guard_v01) */
+		double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+		struct cc_face panel, tower;
+		cc_faces(&panel, &tower);
+		double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+		for (int t = 0; t <= 8; t++) {
+			vec3 q[6];
+			cc_guard_quad_v01(t / 8.0, 1.0, aspect, q);
+			q[4] = cc_world(&panel, -CC_PW_G_U + 0.10, 0.185, CC_PW_G_S1 - 0.10, 1.0, aspect);
+			q[5] = cc_world(&panel, CC_PW_G_U + 0.10, 0.185, CC_PW_G_S1 - 0.10, 1.0, aspect);
+			for (int k = 0; k < 6; k++) {
+				double u, v;
+				if (room_project(&rr->console_eye, q[k], &u, &v)) {
+					double x = ox + u * rr->w * scale, y = oy + v * rr->h * scale;
+					x0 = fmin(x0, x);
+					y0 = fmin(y0, y);
+					x1 = fmax(x1, x);
+					y1 = fmax(y1, y);
+				}
+			}
+		}
+		box[0] = floor(x0) - 8.0;
+		box[1] = floor(y0) - 8.0;
+		box[2] = ceil(x1) + 8.0 - box[0];
+		box[3] = ceil(y1) + 8.0 - box[1];
+		return box[2] > 0.0 && box[3] > 0.0;
+	}
 	if (p == DESK_CCP_GUARD && console_xform(w, h, &rr, &ox, &oy, &scale)) {
 		cc_lid_box_screen(rr, ox, oy, scale, (double)rr->w / (double)(rr->h > 0 ? rr->h : 1),
 			box);
@@ -28838,7 +34456,7 @@ bool desk_console_piece_box(int w, int h, int p, double box[4])
 	double fw = 0, fh = 0;
 	cc_face_size(p, &fw, &fh);
 	cairo_matrix_t mt;
-	if (!quad_matrix(&rr->console_cam, q, fw, fh, ox, oy, rr->w * scale, rr->h * scale, &mt)) {
+	if (!quad_matrix(&rr->console_eye, q, fw, fh, ox, oy, rr->w * scale, rr->h * scale, &mt)) {
 		return false;
 	}
 	double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
@@ -28852,25 +34470,27 @@ bool desk_console_piece_box(int w, int h, int p, double box[4])
 	}
 	/* (pasted onto its decks, it reaches as far as the top of the tallest) */
 	double px0, py0, px1, py1;
-	if (cc_paste_bounds(&rr->console_cam, aspect, ox, oy, rr->w * scale, rr->h * scale, p,
+	if (cc_paste_bounds(&rr->console_eye, aspect, ox, oy, rr->w * scale, rr->h * scale, p,
 		&px0, &py0, &px1, &py1)) {
 		x0 = fmin(x0, px0 - 1.0);
 		y0 = fmin(y0, py0 - 1.0);
 		x1 = fmax(x1, px1 + 1.0);
 		y1 = fmax(y1, py1 + 1.0);
 	}
-	if (p == CC_WIFI || p == CC_BT || p == CC_PW_KEY || p == CC_BRIGHT || p == CC_SCREEN) {
+	if (p == CC_WIFI || p == CC_BT || p == CC_AWAKE || p == CC_PERF || p == CC_PW_KEY
+		|| p == CC_BRIGHT || p == CC_SCREEN || p == CC_CUSTOM_SW1 || p == CC_CUSTOM_SW2) {
 		/* what stands up off the face, wherever it is in its travel,
 		 * and its shadow */
 		struct cc_face panel, tower;
 		cc_faces(&panel, &tower);
-		double hu = p == CC_PW_KEY ? CC[p].hu + 0.30 : CC[p].hu, hs = CC[p].hs;
+		double z = CC_ZF(p);
+		double hu = p == CC_PW_KEY ? CC[p].hu + 0.30 : CC[p].hu * z, hs = CC[p].hs * z;
 		for (int k = 0; k < 8; k++) {
 			vec3 c = cc_world(CC[p].tower ? &tower : &panel, CC[p].u + ((k & 1) ? hu : -hu),
-				RM_CC_SKIN + ((k & 4) ? 0.75 : 0.0), CC[p].s + ((k & 2) ? hs : -hs), 1.0,
+				RM_CC_SKIN + ((k & 4) ? 0.75 * z : 0.0), CC[p].s + ((k & 2) ? hs : -hs), 1.0,
 				aspect);
 			double u, v;
-			if (room_project(&rr->console_cam, c, &u, &v)) {
+			if (room_project(&rr->console_eye, c, &u, &v)) {
 				double x = ox + u * rr->w * scale, y = oy + v * rr->h * scale;
 				x0 = fmin(x0, x);
 				y0 = fmin(y0, y);
@@ -28885,6 +34505,781 @@ bool desk_console_piece_box(int w, int h, int p, double box[4])
 	box[2] = ceil(x1) + 2.0 - box[0];
 	box[3] = ceil(y1) + 2.0 - box[1];
 	return true;
+}
+
+/* ---- the tuner ----------------------------------------------------
+ *
+ * Laid out at 1200 x 320, the shape of the lid's window, and scaled by k.
+ * A switchboard: a row of jacks across the middle, each with its lamp over
+ * it and its name on a strip of ivory under it, the way an operator's
+ * board is labelled. Across the top, the readout -- the one the keys are
+ * on, and what is in use now; across the shelf at the bottom, the buttons,
+ * the stops a row too long is slid along by, the hole the plug is put in
+ * to let go, and the one the cord comes up through. */
+
+#define TUNER_W 1200.0
+#define TUNER_H 320.0
+#define TUNER_LX 150.0
+#define TUNER_RX 1050.0
+#define TUNER_BY 262.0
+#define TUNER_BTN 19.0
+#define TUNER_JX0 100.0       /* the row of jacks, from here */
+#define TUNER_JSTEP 100.0     /* a jack apart */
+#define TUNER_JY 140.0        /* their sockets */
+#define TUNER_JR 15.0
+#define TUNER_STOPW 84.0
+#define TUNER_STOPY 252.0
+#define TUNER_RESTX 900.0
+#define TUNER_CORDX 600.0
+#define TUNER_CORDY 304.0
+#define TUNER_SUNK 12.0       /* how far its foot goes down into the slot */
+
+/* A name on a jack's strip, centred on the origin: a little smaller if it
+ * must, and then cut short, since a name shrunk to fit a strip is a name
+ * nobody can read -- the readout has it whole. */
+static void tuner_name(cairo_t *cr, const char *s, double size, bool bold, double a,
+	double max_w)
+{
+	char buf[256];
+	s = utf8_clean(s, buf, sizeof buf);
+	char cut[256];
+	snprintf(cut, sizeof cut, "%s", s);
+	cairo_save(cr);
+	desk_font_select(cr, DESK_FONT_UI, cut, bold, false);
+	double use = size;
+	cairo_text_extents_t ext;
+	for (;;) {
+		cairo_set_font_size(cr, use);
+		cairo_text_extents(cr, cut, &ext);
+		if (ext.width <= max_w || use <= size * 0.86) {
+			break;
+		}
+		use *= 0.95;
+	}
+	size_t len = strlen(cut);
+	while (ext.width > max_w && len > 1) {
+		do {
+			len--;
+		} while (len > 1 && ((unsigned char)cut[len] & 0xc0) == 0x80);
+		snprintf(cut + len, sizeof cut - len, "..");
+		cairo_text_extents(cr, cut, &ext);
+	}
+	cairo_set_source_rgba(cr, 0.12, 0.09, 0.06, a);
+	cairo_move_to(cr, -ext.width * 0.5 - ext.x_bearing, 4.0);
+	cairo_show_text(cr, cut);
+	cairo_restore(cr);
+}
+
+/* A brass push button at x, y (the tuner's own units), its word under it. */
+static void tuner_button(cairo_t *cr, double x, double y, const char *word, bool hot)
+{
+	cairo_pattern_t *g = cairo_pattern_create_radial(x - 5, y - 6, 2, x, y, TUNER_BTN);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.96, 0.84, 0.52);
+	cairo_pattern_add_color_stop_rgb(g, 0.6, 0.72, 0.56, 0.26);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.42, 0.31, 0.12);
+	cairo_arc(cr, x, y + 2.0, TUNER_BTN + 2.0, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+	cairo_fill(cr);
+	cairo_arc(cr, x, y, TUNER_BTN, 0, 2 * M_PI);
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	cairo_set_line_width(cr, 1.2);
+	cairo_set_source_rgba(cr, 0.20, 0.14, 0.05, 0.8);
+	cairo_stroke(cr);
+	if (hot) {
+		cairo_arc(cr, x, y, TUNER_BTN - 3.0, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 0.95, 0.80, 0.30);
+		cairo_fill(cr);
+	}
+	show_text_fit_as(cr, DESK_FONT_ENGRAVE, word, x, y + TUNER_BTN + 19.0, 16.0, true,
+		0.84, 0.79, 0.66, 0.85, 0, 170.0);
+}
+
+/* The stops a row too long is slid along by: how many, and where the
+ * middle of stop s is. */
+static int tuner_stops(const struct desk_tuner *t)
+{
+	return t->n > DESK_TUNER_ROW ? (t->n + DESK_TUNER_ROW - 1) / DESK_TUNER_ROW : 0;
+}
+
+static double tuner_stop_x(const struct desk_tuner *t, int s)
+{
+	return TUNER_CORDX + (s - (tuner_stops(t) - 1) * 0.5) * (TUNER_STOPW + 10.0);
+}
+
+bool desk_tuner_spot(const struct desk_tuner *t, int what, int i, double *x, double *y)
+{
+	switch (what) {
+	case DESK_TUNER_JACK:
+		*x = TUNER_JX0 + (i - t->pos + 0.5) * TUNER_JSTEP;
+		*y = TUNER_JY;
+		if (i >= 0 && i < t->n && *x > TUNER_JX0 + 10.0
+			&& *x < TUNER_JX0 + DESK_TUNER_ROW * TUNER_JSTEP - 10.0) {
+			return true;
+		}
+		/* slid off the board: under the end of the row it went off */
+		*x = *x < TUNER_CORDX ? 55.0 : TUNER_W - 55.0;
+		*y = TUNER_JY + 82.0;
+		return false;
+	case DESK_TUNER_REST:
+		*x = TUNER_RESTX;
+		*y = TUNER_BY;
+		return true;
+	default:
+		*x = TUNER_CORDX;
+		*y = TUNER_CORDY;
+		return true;
+	}
+}
+
+/* A hole in the board with a brass ring round it, at x, y. */
+static void tuner_socket(cairo_t *cr, double x, double y, double r)
+{
+	cairo_arc(cr, x, y + 1.5, r + 7.0, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+	cairo_fill(cr);
+	cairo_pattern_t *g = cairo_pattern_create_radial(x - 4, y - 5, 2, x, y, r + 6.0);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.96, 0.84, 0.52);
+	cairo_pattern_add_color_stop_rgb(g, 0.6, 0.72, 0.56, 0.26);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.42, 0.31, 0.12);
+	cairo_arc(cr, x, y, r + 6.0, 0, 2 * M_PI);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	cairo_arc(cr, x, y, r - 5.0, 0, 2 * M_PI);
+	cairo_set_source_rgb(cr, 0.02, 0.015, 0.01);
+	cairo_fill(cr);
+}
+
+/* Jack i, at x along the row: its lamp, its socket, its name, and for a
+ * network how strong it is and whether it is locked. */
+static void tuner_jack(cairo_t *cr, const struct desk_tuner *t, int i, double x)
+{
+	double y = TUNER_JY;
+	/* the lamp: green in use, amber saved, blinking while it is being
+	 * put through, red when it did not go */
+	cairo_set_source_rgba(cr, 0.10, 0.09, 0.08, 0.70);
+	cairo_arc(cr, x, y - 40.0, 6.5, 0, 2 * M_PI);
+	cairo_fill(cr);
+	bool blink = ((long)t->clock & 1) != 0;
+	if (i == t->failed) {
+		cc_lamp(cr, x, y - 40.0, 5.5, 1.0, 0.20, 0.10, 1.0);
+	} else if (i == t->want) {
+		cc_lamp(cr, x, y - 40.0, 5.5, 1.0, 0.64, 0.18, blink ? 1.0 : 0.12);
+	} else if (t->lit[i]) {
+		cc_lamp(cr, x, y - 40.0, 5.5, 0.26, 1.0, 0.36, 1.0);
+	} else if (t->known[i]) {
+		cc_lamp(cr, x, y - 40.0, 5.5, 1.0, 0.64, 0.18, 0.35);
+	}
+	tuner_socket(cr, x, y, TUNER_JR);
+	if (i == t->sel) {
+		cairo_arc(cr, x, y, TUNER_JR + 11.0, 0, 2 * M_PI);
+		cairo_set_line_width(cr, 2.0);
+		cairo_set_source_rgba(cr, 0.96, 0.91, 0.74, 0.55);
+		cairo_stroke(cr);
+	}
+	if (t->hot == DESK_TUNER_JACK && t->hot_at == i) {
+		cairo_arc(cr, x, y, TUNER_JR + 6.0, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 0.95, 0.80, 0.18);
+		cairo_fill(cr);
+	}
+	/* its name, on ivory */
+	desk_rounded_path(cr, x - 46.0, y + 27.0, 92.0, 23.0, 3.0);
+	cairo_set_source_rgb(cr, 0.88, 0.84, 0.72);
+	cairo_fill_preserve(cr);
+	cairo_set_line_width(cr, 1.2);
+	cairo_set_source_rgba(cr, 0.42, 0.31, 0.12, 0.9);
+	cairo_stroke(cr);
+	cairo_save(cr);
+	cairo_translate(cr, x, y + 38.5);
+	tuner_name(cr, t->name[i], 15.0, i == t->sel, 0.92, 86.0);
+	cairo_restore(cr);
+	if (t->signal[i] >= 0) {
+		int bars = t->signal[i] > 75 ? 4 : t->signal[i] > 50 ? 3 : t->signal[i] > 25 ? 2 : 1;
+		for (int b = 0; b < 4; b++) {
+			double h = 3.0 + b * 2.5;
+			cairo_rectangle(cr, x - 14.0 + b * 6.0, y + 66.0 - h, 4.0, h);
+			cairo_set_source_rgba(cr, 0.84, 0.79, 0.66, b < bars ? 0.85 : 0.22);
+			cairo_fill(cr);
+		}
+		if (t->secure[i]) {
+			cairo_set_source_rgba(cr, 0.84, 0.79, 0.66, 0.7);
+			cairo_rectangle(cr, x + 14.0, y + 59.0, 9.0, 7.0);
+			cairo_fill(cr);
+			cairo_set_line_width(cr, 1.6);
+			cairo_arc(cr, x + 18.5, y + 59.0, 3.0, M_PI, 2 * M_PI);
+			cairo_stroke(cr);
+		}
+	}
+}
+
+/* A brass arrow at an end of the row, pointing along it (dir -1 or 1). */
+static void tuner_arrow(cairo_t *cr, double x, int dir, bool hot)
+{
+	cairo_move_to(cr, x + dir * 11.0, TUNER_JY);
+	cairo_line_to(cr, x - dir * 7.0, TUNER_JY - 13.0);
+	cairo_line_to(cr, x - dir * 7.0, TUNER_JY + 13.0);
+	cairo_close_path(cr);
+	cairo_set_source_rgba(cr, 0.78, 0.62, 0.30, hot ? 1.0 : 0.75);
+	cairo_fill(cr);
+}
+
+void desk_draw_tuner(cairo_t *cr, const struct desk_tuner *t, const struct desk_tuner_place *pl,
+	double pull)
+{
+	pull = clampf(pull, 0.0, 1.0);
+	double k = pl->k;
+	cairo_save(cr);
+	cairo_translate(cr, pl->x, pl->y - (1.0 - pull) * pl->travel);
+	cairo_scale(cr, k, k);
+	cairo_push_group(cr);
+
+	{
+		/* what it throws on the wall behind it: the lamp is in front and
+		 * to the left, and the wall some way back, so it is soft */
+		for (int i = 6; i >= 1; i--) {
+			double g = i * 4.0;
+			cairo_set_source_rgba(cr, 0.02, 0.01, 0.0, 0.045);
+			desk_rounded_path(cr, -g + 16.0, -g - 12.0, TUNER_W + 2 * g, TUNER_H + 2 * g,
+				14.0 + g);
+			cairo_fill(cr);
+		}
+		/* its top edge, seen from a little above: a board as thick as a
+		 * finger, lit by the lamp, narrowing away from the eye */
+		cairo_move_to(cr, 10.0, 2.0);
+		cairo_line_to(cr, 18.0, -14.0);
+		cairo_line_to(cr, TUNER_W - 18.0, -14.0);
+		cairo_line_to(cr, TUNER_W - 10.0, 2.0);
+		cairo_close_path(cr);
+		cairo_pattern_t *top = cairo_pattern_create_linear(0, -14.0, TUNER_W, 0);
+		cairo_pattern_add_color_stop_rgb(top, 0.0, 0.52, 0.33, 0.17);
+		cairo_pattern_add_color_stop_rgb(top, 1.0, 0.40, 0.24, 0.12);
+		cairo_set_source(cr, top);
+		cairo_fill(cr);
+		cairo_pattern_destroy(top);
+		cairo_move_to(cr, 18.0, -13.0);
+		cairo_line_to(cr, TUNER_W - 18.0, -13.0);
+		cairo_set_line_width(cr, 1.5);
+		cairo_set_source_rgba(cr, 1.0, 0.86, 0.62, 0.35);
+		cairo_stroke(cr);
+		/* the case: walnut, lighter where the lamp reaches its top */
+		cairo_pattern_t *wood = cairo_pattern_create_linear(0, 0, 0, TUNER_H);
+		cairo_pattern_add_color_stop_rgb(wood, 0.0, 0.36, 0.21, 0.10);
+		cairo_pattern_add_color_stop_rgb(wood, 0.5, 0.26, 0.15, 0.07);
+		cairo_pattern_add_color_stop_rgb(wood, 1.0, 0.16, 0.09, 0.04);
+		desk_rounded_path(cr, 0, 0, TUNER_W, TUNER_H, 14.0);
+		cairo_set_source(cr, wood);
+		cairo_fill(cr);
+		cairo_pattern_destroy(wood);
+		/* its front edge catching the light */
+		desk_rounded_path(cr, 1.0, 1.0, TUNER_W - 2.0, TUNER_H - 2.0, 13.0);
+		cairo_set_line_width(cr, 2.0);
+		cairo_set_source_rgba(cr, 1.0, 0.80, 0.55, 0.16);
+		cairo_stroke(cr);
+		/* the face, let into the case */
+		cairo_pattern_t *face = cairo_pattern_create_linear(0, 12, 0, TUNER_H - 12);
+		cairo_pattern_add_color_stop_rgb(face, 0.0, 0.145, 0.128, 0.110);
+		cairo_pattern_add_color_stop_rgb(face, 1.0, 0.080, 0.070, 0.060);
+		desk_rounded_path(cr, 12, 12, TUNER_W - 24, TUNER_H - 24, 9.0);
+		cairo_set_source(cr, face);
+		cairo_fill(cr);
+		cairo_pattern_destroy(face);
+		overlay_grain(cr, 12, 12, TUNER_W - 24, TUNER_H - 24, 0.6);
+		/* and the case's lip throwing a shadow down onto it */
+		cairo_save(cr);
+		desk_rounded_path(cr, 12, 12, TUNER_W - 24, TUNER_H - 24, 9.0);
+		cairo_clip(cr);
+		cairo_pattern_t *in = cairo_pattern_create_linear(0, 12, 0, 34);
+		cairo_pattern_add_color_stop_rgba(in, 0.0, 0.0, 0.0, 0.0, 0.55);
+		cairo_pattern_add_color_stop_rgba(in, 1.0, 0.0, 0.0, 0.0, 0.0);
+		cairo_set_source(cr, in);
+		cairo_paint(cr);
+		cairo_pattern_destroy(in);
+		cairo_pattern_t *inl = cairo_pattern_create_linear(12, 0, 28, 0);
+		cairo_pattern_add_color_stop_rgba(inl, 0.0, 0.0, 0.0, 0.0, 0.35);
+		cairo_pattern_add_color_stop_rgba(inl, 1.0, 0.0, 0.0, 0.0, 0.0);
+		cairo_set_source(cr, inl);
+		cairo_paint(cr);
+		cairo_pattern_destroy(inl);
+		cairo_restore(cr);
+		/* the brass trim, bevelled: dark outside, lit inside */
+		desk_rounded_path(cr, 11, 11, TUNER_W - 22, TUNER_H - 22, 10.0);
+		cairo_set_line_width(cr, 3.5);
+		cairo_set_source_rgba(cr, 0.28, 0.19, 0.07, 0.95);
+		cairo_stroke(cr);
+		desk_rounded_path(cr, 12.5, 12.5, TUNER_W - 25, TUNER_H - 25, 8.5);
+		cairo_set_line_width(cr, 1.6);
+		cairo_set_source_rgba(cr, 0.95, 0.80, 0.46, 0.85);
+		cairo_stroke(cr);
+	}
+
+	show_text_fit_as(cr, DESK_FONT_ENGRAVE, t->title, 40.0, 52.0, 22.0, true,
+		0.84, 0.79, 0.66, 0.85, -1, 260.0);
+	/* a lamp at the corner, which blinks while something is being done */
+	double busy = t->busy && ((long)t->clock & 1) ? 1.0 : 0.0;
+	cairo_set_source_rgba(cr, 0.10, 0.09, 0.08, 0.60);
+	cairo_arc(cr, TUNER_W - 36.0, 34.0, 8.0, 0, 2 * M_PI);
+	cairo_fill(cr);
+	cc_lamp(cr, TUNER_W - 36.0, 34.0, 7.0, 1.0, 0.64, 0.18, busy);
+
+	/* ---- the readouts: lit amber behind windows -- the one the keys
+	 * are on, and what is in use now, wherever the row has slid ---- */
+	double rw = 320.0, rh = 54.0, ry = 18.0;
+	for (int r = 0; r < 2; r++) {
+		double rx = r ? 660.0 : 320.0;
+		desk_rounded_path(cr, rx - 3, ry - 3, rw + 6, rh + 6, 6.0);
+		cairo_set_source_rgb(cr, 0.62, 0.48, 0.22);
+		cairo_fill(cr);
+		desk_rounded_path(cr, rx, ry, rw, rh, 4.0);
+		cairo_set_source_rgb(cr, 0.06, 0.035, 0.015);
+		cairo_fill(cr);
+		show_text_fit(cr, r ? t->read3 : t->read1, rx + rw * 0.5, ry + 26.0, 21.0, true,
+			1.0, 0.70, 0.28, 0.96, 0, rw - 20.0);
+		show_text_fit(cr, r ? t->read4 : t->read2, rx + rw * 0.5, ry + 46.0, 15.0, false,
+			1.0, 0.70, 0.28, 0.75, 0, rw - 20.0);
+	}
+
+	/* ---- the row of jacks, slid along to pos ---- */
+	double x0 = TUNER_JX0, x1 = TUNER_JX0 + DESK_TUNER_ROW * TUNER_JSTEP;
+	cairo_save(cr);
+	cairo_rectangle(cr, x0, TUNER_JY - 56.0, x1 - x0, 140.0);
+	cairo_clip(cr);
+	int first = (int)floor(t->pos), last = (int)ceil(t->pos) + DESK_TUNER_ROW;
+	for (int i = first < 0 ? 0 : first; i < t->n && i <= last; i++) {
+		tuner_jack(cr, t, i, x0 + (i - t->pos + 0.5) * TUNER_JSTEP);
+	}
+	if (t->n == 0) {
+		/* nothing to put through: an empty board, its one lamp dark */
+		tuner_socket(cr, TUNER_CORDX, TUNER_JY, TUNER_JR);
+		show_text_as(cr, DESK_FONT_ENGRAVE, "- - -", TUNER_CORDX, TUNER_JY + 50.0, 16.0, true,
+			0.84, 0.79, 0.66, 0.5, 0);
+	}
+	cairo_restore(cr);
+	bool more_l = t->pos > 0.01, more_r = t->pos < t->n - DESK_TUNER_ROW - 0.01;
+	if (more_l) {
+		tuner_arrow(cr, 55.0, -1, t->hot == DESK_TUNER_PREV);
+	}
+	if (more_r) {
+		tuner_arrow(cr, TUNER_W - 55.0, 1, t->hot == DESK_TUNER_NEXT);
+	}
+
+	/* ---- the stops: a board along at once, the one the row is at lit,
+	 * and a green dot by the one with what is in use ---- */
+	for (int s = 0; s < tuner_stops(t); s++) {
+		double sx = tuner_stop_x(t, s);
+		bool here = (int)lround(t->pos / DESK_TUNER_ROW) == s
+			|| (s == tuner_stops(t) - 1 && !more_r);
+		desk_rounded_path(cr, sx - TUNER_STOPW * 0.5, TUNER_STOPY - 13.0, TUNER_STOPW, 26.0,
+			5.0);
+		cairo_set_source_rgb(cr, here ? 0.78 : 0.20, here ? 0.62 : 0.16, here ? 0.30 : 0.10);
+		cairo_fill_preserve(cr);
+		cairo_set_line_width(cr, 1.2);
+		cairo_set_source_rgba(cr, 0.78, 0.62, 0.30, t->hot == DESK_TUNER_STOP
+			&& t->hot_at == s ? 1.0 : 0.6);
+		cairo_stroke(cr);
+		char word[32];
+		int lo = s * DESK_TUNER_ROW + 1;
+		int hi = lo + DESK_TUNER_ROW - 1 < t->n ? lo + DESK_TUNER_ROW - 1 : t->n;
+		snprintf(word, sizeof word, "%d\xe2\x80\x93%d", lo, hi);
+		show_text_as(cr, DESK_FONT_ENGRAVE, word, sx, TUNER_STOPY + 5.5, 14.0, true,
+			here ? 0.10 : 0.84, here ? 0.08 : 0.79, here ? 0.04 : 0.66, 0.9, 0);
+		for (int i = lo - 1; i < hi; i++) {
+			if (t->lit[i]) {
+				cc_lamp(cr, sx + TUNER_STOPW * 0.5 - 9.0, TUNER_STOPY - 6.0, 2.5, 0.26, 1.0, 0.36,
+					1.0);
+				break;
+			}
+		}
+	}
+	/* the hole the plug is put in to let go, and the one the cord comes
+	 * up through */
+	tuner_socket(cr, TUNER_RESTX, TUNER_BY, TUNER_JR);
+	if (t->hot == DESK_TUNER_REST) {
+		cairo_arc(cr, TUNER_RESTX, TUNER_BY, TUNER_JR + 6.0, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 0.95, 0.80, 0.18);
+		cairo_fill(cr);
+	}
+	cairo_arc(cr, TUNER_CORDX, TUNER_CORDY, 9.0, 0, 2 * M_PI);
+	cairo_set_source_rgb(cr, 0.62, 0.48, 0.22);
+	cairo_fill(cr);
+	cairo_arc(cr, TUNER_CORDX, TUNER_CORDY, 5.0, 0, 2 * M_PI);
+	cairo_set_source_rgb(cr, 0.02, 0.015, 0.01);
+	cairo_fill(cr);
+
+	/* ---- the buttons ---- */
+	if (t->band >= 0) {
+		/* a band switch: a slide between two words */
+		double x0 = TUNER_LX - 40.0, x1 = TUNER_LX + 40.0, y = TUNER_BY;
+		desk_rounded_path(cr, x0 - 6, y - 9, x1 - x0 + 12, 18, 9);
+		cairo_set_source_rgb(cr, 0.03, 0.025, 0.02);
+		cairo_fill(cr);
+		double kx = t->band ? x1 - 6.0 : x0 + 6.0;
+		cairo_pattern_t *g = cairo_pattern_create_linear(0, y - 10, 0, y + 10);
+		cairo_pattern_add_color_stop_rgb(g, 0.0, 0.94, 0.80, 0.48);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, 0.50, 0.37, 0.15);
+		desk_rounded_path(cr, kx - 14, y - 11, 28, 22, 5);
+		cairo_set_source(cr, g);
+		cairo_fill(cr);
+		cairo_pattern_destroy(g);
+		for (int b = 0; b < 2; b++) {
+			show_text_fit_as(cr, DESK_FONT_ENGRAVE, t->band_word[b], b ? x1 + 10.0 : x0 - 10.0,
+				y + 34.0, 15.0, true, 0.84, 0.79, 0.66, t->band == b ? 0.95 : 0.45, 0, 110.0);
+		}
+		if (t->hot == DESK_TUNER_BAND) {
+			desk_rounded_path(cr, x0 - 6, y - 9, x1 - x0 + 12, 18, 9);
+			cairo_set_source_rgba(cr, 1.0, 0.95, 0.80, 0.12);
+			cairo_fill(cr);
+		}
+	} else if (t->left) {
+		tuner_button(cr, TUNER_LX, TUNER_BY - 8.0, t->left, t->hot == DESK_TUNER_LEFT);
+	}
+	if (t->right) {
+		tuner_button(cr, TUNER_RX, TUNER_BY - 8.0, t->right, t->hot == DESK_TUNER_RIGHT);
+	}
+
+	/* over all of it, the light: the lamp's sheen from the upper left,
+	 * and the slot's shadow climbing the foot of the card */
+	cairo_save(cr);
+	desk_rounded_path(cr, 0, 0, TUNER_W, TUNER_H, 14.0);
+	cairo_clip(cr);
+	cairo_pattern_t *sheen = cairo_pattern_create_linear(0, 0, TUNER_W * 0.6, TUNER_H);
+	cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 0.92, 0.78, 0.07);
+	cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 0.92, 0.78, 0.0);
+	cairo_set_source(cr, sheen);
+	cairo_paint(cr);
+	cairo_pattern_destroy(sheen);
+	cairo_pattern_t *foot = cairo_pattern_create_linear(0, TUNER_H - 70.0, 0, TUNER_H);
+	cairo_pattern_add_color_stop_rgba(foot, 0.0, 0.0, 0.0, 0.0, 0.0);
+	cairo_pattern_add_color_stop_rgba(foot, 1.0, 0.0, 0.0, 0.0, 0.55);
+	cairo_set_source(cr, foot);
+	cairo_paint(cr);
+	cairo_pattern_destroy(foot);
+	cairo_restore(cr);
+
+	cairo_pop_group_to_source(cr);
+	cairo_paint_with_alpha(cr, pull);
+	cairo_restore(cr);
+}
+
+int desk_tuner_hit(const struct desk_tuner *t, const struct desk_tuner_place *pl, double px,
+	double py, double *at)
+{
+	double x = (px - pl->x) / pl->k, y = (py - pl->y) / pl->k;
+	if (x < 0.0 || y < 0.0 || x > TUNER_W || y > TUNER_H) {
+		return DESK_TUNER_OUT;
+	}
+	if (hypot(x - t->plug_x, y - t->plug_y) <= TUNER_JR + 8.0) {
+		return DESK_TUNER_PLUG;
+	}
+	for (int s = 0; s < tuner_stops(t); s++) {
+		if (fabs(x - tuner_stop_x(t, s)) <= TUNER_STOPW * 0.5 && fabs(y - TUNER_STOPY) <= 15.0) {
+			if (at) {
+				*at = s;
+			}
+			return DESK_TUNER_STOP;
+		}
+	}
+	if (hypot(x - TUNER_RESTX, y - TUNER_BY) <= TUNER_JR + 8.0) {
+		return DESK_TUNER_REST;
+	}
+	if (t->band >= 0 && fabs(x - TUNER_LX) <= 52.0 && fabs(y - TUNER_BY) <= 22.0) {
+		return DESK_TUNER_BAND;
+	}
+	if (t->left && hypot(x - TUNER_LX, y - (TUNER_BY - 8.0)) <= TUNER_BTN + 6.0) {
+		return DESK_TUNER_LEFT;
+	}
+	if (t->right && hypot(x - TUNER_RX, y - (TUNER_BY - 8.0)) <= TUNER_BTN + 6.0) {
+		return DESK_TUNER_RIGHT;
+	}
+	if (fabs(y - TUNER_JY) > 60.0 && !(y > TUNER_JY && y < TUNER_JY + 75.0)) {
+		return DESK_TUNER_PLATE;
+	}
+	if (x < TUNER_JX0) {
+		return DESK_TUNER_PREV;
+	}
+	if (x > TUNER_JX0 + DESK_TUNER_ROW * TUNER_JSTEP) {
+		return DESK_TUNER_NEXT;
+	}
+	int i = (int)floor((x - TUNER_JX0) / TUNER_JSTEP + t->pos);
+	if (i < 0 || i >= t->n) {
+		return DESK_TUNER_PLATE;
+	}
+	if (at) {
+		*at = i;
+	}
+	return DESK_TUNER_JACK;
+}
+
+void desk_draw_cord(cairo_t *cr, const struct desk_tuner_place *pl, const double *x,
+	const double *y, int n, double ring_x, double ring_y, bool held)
+{
+	if (n < 2) {
+		return;
+	}
+	cairo_save(cr);
+	cairo_translate(cr, pl->x, pl->y);
+	cairo_scale(cr, pl->k, pl->k);
+	if (ring_x >= 0.0) {
+		cairo_arc(cr, ring_x, ring_y, TUNER_JR + 11.0, 0, 2 * M_PI);
+		cairo_set_line_width(cr, 3.0);
+		cairo_set_source_rgba(cr, 1.0, 0.95, 0.80, 0.75);
+		cairo_stroke(cr);
+	}
+	/* the cord: one path, eased through its points, and stroked twice --
+	 * dark, then the braid over it */
+	cairo_move_to(cr, x[0], y[0]);
+	double cx = x[0], cy = y[0];
+	for (int i = 1; i < n - 1; i++) {
+		double ex = (x[i] + x[i + 1]) * 0.5, ey = (y[i] + y[i + 1]) * 0.5;
+		cairo_curve_to(cr, cx + (x[i] - cx) * 2.0 / 3.0, cy + (y[i] - cy) * 2.0 / 3.0,
+			ex + (x[i] - ex) * 2.0 / 3.0, ey + (y[i] - ey) * 2.0 / 3.0, ex, ey);
+		cx = ex;
+		cy = ey;
+	}
+	cairo_line_to(cr, x[n - 1], y[n - 1]);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_set_line_width(cr, 9.0);
+	cairo_set_source_rgb(cr, 0.07, 0.05, 0.03);
+	cairo_stroke_preserve(cr);
+	static const double braid[] = { 5.0, 3.0 };
+	cairo_set_dash(cr, braid, 2, 0.0);
+	cairo_set_line_width(cr, 5.5);
+	cairo_set_source_rgb(cr, 0.50, 0.34, 0.17);
+	cairo_stroke(cr);
+	cairo_set_dash(cr, NULL, 0, 0.0);
+	/* the plug: a brass sleeve where the cord goes in, and its cap; off
+	 * the board, its shadow under it */
+	double dx = x[1] - x[0], dy = y[1] - y[0], d = hypot(dx, dy);
+	dx = d > 0.01 ? dx / d : 0.0;
+	dy = d > 0.01 ? dy / d : 1.0;
+	double r = held ? 14.5 : 13.0;
+	if (held) {
+		cairo_arc(cr, x[0] + 5.0, y[0] + 8.0, r + 1.0, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.35);
+		cairo_fill(cr);
+	}
+	cairo_move_to(cr, x[0], y[0]);
+	cairo_line_to(cr, x[0] + dx * 20.0, y[0] + dy * 20.0);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+	cairo_set_line_width(cr, 13.0);
+	cairo_set_source_rgb(cr, 0.30, 0.22, 0.08);
+	cairo_stroke_preserve(cr);
+	cairo_set_line_width(cr, 10.0);
+	cairo_set_source_rgb(cr, 0.74, 0.58, 0.28);
+	cairo_stroke(cr);
+	cairo_pattern_t *g = cairo_pattern_create_radial(x[0] - 4, y[0] - 5, 1, x[0], y[0], r);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 1.0, 0.94, 0.72);
+	cairo_pattern_add_color_stop_rgb(g, 0.5, 0.80, 0.63, 0.30);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.40, 0.29, 0.10);
+	cairo_arc(cr, x[0], y[0], r, 0, 2 * M_PI);
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	cairo_set_line_width(cr, 1.4);
+	cairo_set_source_rgba(cr, 0.20, 0.14, 0.05, 0.9);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+/* The tube's brass bezel on the screen, as an ellipse (cx, cy, rx, ry):
+ * it stands proud of the tower and comes up past its top edge, so it is in
+ * front of the slot along that edge, and of the card coming up out of it.
+ * The sizes are the traced torus's (1.18 round, 0.17 thick). */
+static bool cc_bezel_px(int w, int h, double *cx, double *cy, double *rx, double *ry)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!console_xform(w, h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+	struct cc_face panel, tower;
+	cc_faces(&panel, &tower);
+	/* (as big as it is made: cc_build) */
+	const double z = CC_ZF(CC_CRT), R = (1.18 + 0.17) * z, N = RM_CC_SKIN + (0.02 + 0.17) * z;
+	double u0, v0, u1, v1, u2, v2;
+	if (!room_project(&rr->console_eye, cc_world(&tower, CC[CC_CRT].u, N, CC[CC_CRT].s, 1.0,
+			aspect), &u0, &v0)
+		|| !room_project(&rr->console_eye, cc_world(&tower, CC[CC_CRT].u + R, N,
+			CC[CC_CRT].s, 1.0, aspect), &u1, &v1)
+		|| !room_project(&rr->console_eye, cc_world(&tower, CC[CC_CRT].u, N,
+			CC[CC_CRT].s + R, 1.0, aspect), &u2, &v2)) {
+		return false;
+	}
+	double sw = rr->w * scale, sh = rr->h * scale;
+	*cx = ox + u0 * sw;
+	*cy = oy + v0 * sh;
+	*rx = fabs(u1 - u0) * sw + 1.5;
+	*ry = fabs(v2 - v0) * sh + 1.5;
+	return true;
+}
+
+static void cc_bezel_path(cairo_t *cr, double cx, double cy, double rx, double ry)
+{
+	cairo_save(cr);
+	cairo_translate(cr, cx, cy);
+	cairo_scale(cr, rx, ry);
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, 0, 0, 1.0, 0, 2 * M_PI);
+	cairo_restore(cr);
+}
+
+/* The slot the tuner's card stands up out of: along the top of the
+ * instrument tower, just behind its front edge. Its line on the screen. */
+static bool cc_slot_y(int w, int h, double *y)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!console_xform(w, h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+	struct cc_face panel, tower;
+	cc_faces(&panel, &tower);
+	vec3 c = cc_world(&tower, 0.0, 0.0, tower.half - 0.04, 1.0, aspect);
+	double u, v;
+	if (!room_project(&rr->console_eye, c, &u, &v)) {
+		return false;
+	}
+	*y = oy + v * rr->h * scale;
+	return true;
+}
+
+/* Where the tuner's card rests: standing in the slot along the top of the
+ * instrument tower, above the set rather than over any of it. There is
+ * seldom room for it there, so the set is drawn lower while it is out --
+ * pl->pan, never so far that the bottom row of controls goes off the
+ * screen -- and the card is made smaller only if even that is not enough.
+ * Everything here is where it is on the set before it is moved down:
+ * pl->y is the card's top, clip_y the slot's line, which the card goes
+ * down into; margin is the room round the card for its shadow. */
+bool desk_console_card_place(int w, int h, struct desk_tuner_place *pl, double *clip_y,
+	int *margin)
+{
+	double low = 0.0;
+	for (int p = 0; p < DESK_CC_COUNT; p++) {
+		double box[4];
+		if (desk_console_piece_box(w, h, p, box)) {
+			low = fmax(low, box[1] + box[3]);
+		}
+	}
+	double slot, bx, by, brx, bry;
+	if (low <= 0.0 || !cc_slot_y(w, h, &slot)) {
+		return false;
+	}
+	/* the tube's bezel comes up past the tower's top edge: the slot is
+	 * in a rail on top of the tower that stands clear of it, so the card
+	 * never comes up out of the bezel */
+	if (cc_bezel_px(w, h, &bx, &by, &brx, &bry)) {
+		slot = fmin(slot, by - bry - 3.0);
+	}
+	slot = floor(slot);
+	/* as far as the set may go down: the bottom row of controls, and the
+	 * lamps under it, still on the screen */
+	double most = fmax(0.0, h - 0.045 * h - low);
+	double k = fmin(w * 0.62 / TUNER_W, h * 0.30 / TUNER_H);
+	double above = 0.02 * h;                         /* clear of the top of the screen */
+	k = fmin(k, (slot + most - above) / (TUNER_H + 26.0));
+	if (k <= 0.05) {
+		return false;
+	}
+	int m = (int)ceil(30.0 * k) + 2;
+	pl->k = k;
+	pl->w = TUNER_W * k;
+	pl->h = TUNER_H * k;
+	pl->x = floor((w - pl->w) * 0.5);
+	/* its foot a little way down in the slot */
+	pl->y = slot - pl->h + floor(TUNER_SUNK * k);
+	pl->pan = ceil(fmax(0.0, above + 16.0 * k - pl->y));
+	pl->travel = pl->h;
+	*clip_y = slot;
+	*margin = m;
+	return true;
+}
+
+/* The slot itself, drawn on the sheet with the set, whether the card is
+ * out of it or not: a dark mouth in the top of the tower, a little longer
+ * than the card, with a brass lip along its front that the card goes
+ * down behind (the card is cut at the lip's top, clip_y). */
+static void cc_slot_paint(cairo_t *cr, int w, int h)
+{
+	/* (only on a set with the switchboard on it: 2026-12-13, a part a switch's place may hold) */
+	if (CC[CC_BOARD].on == CC_ON_NONE) {
+		return;
+	}
+	struct desk_tuner_place pl;
+	double clip;
+	int m;
+	if (!desk_console_card_place(w, h, &pl, &clip, &m)) {
+		return;
+	}
+	double k = pl.k, x = pl.x - 16.0 * k, sw = pl.w + 32.0 * k;
+	/* the tube's bezel stands in front of it: none of it drawn there */
+	cairo_save(cr);
+	double bx, by, brx, bry;
+	if (cc_bezel_px(w, h, &bx, &by, &brx, &bry)) {
+		cairo_rectangle(cr, 0, 0, w, h);
+		cc_bezel_path(cr, bx, by, brx, bry);
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+		cairo_clip(cr);
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+	}
+	/* the rail the slot is cut in, standing on the tower's top, from the
+	 * slot's line down to the tower's edge (behind the bezel, which is
+	 * left out of it above) */
+	double edge;
+	if (cc_slot_y(w, h, &edge) && edge > clip + 1.0) {
+		double rx = x - 6.0 * k, rw = sw + 12.0 * k, rh = edge + 1.0 - clip;
+		cairo_rectangle(cr, rx, clip, rw, rh);
+		cairo_pattern_t *wf = cairo_pattern_create_linear(0, clip, 0, clip + rh);
+		cairo_pattern_add_color_stop_rgb(wf, 0.0, 0.30, 0.18, 0.09);
+		cairo_pattern_add_color_stop_rgb(wf, 1.0, 0.14, 0.08, 0.04);
+		cairo_set_source(cr, wf);
+		cairo_fill(cr);
+		cairo_pattern_destroy(wf);
+		overlay_grain(cr, rx, clip, rw, rh, 0.6);
+		/* its ends, turned away from the light, and where it sits down */
+		for (int i = 0; i < 2; i++) {
+			cairo_rectangle(cr, i ? rx + rw - 4.0 * k : rx, clip, 4.0 * k, rh);
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.30);
+			cairo_fill(cr);
+		}
+		cairo_rectangle(cr, rx, edge - 2.0 * k, rw, 3.0 * k);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+		cairo_fill(cr);
+	}
+	/* the mouth, seen from a little above: its far side, in shadow */
+	double mh = 9.0 * k;
+	desk_rounded_path(cr, x + 4.0 * k, clip - mh, sw - 8.0 * k, mh + 2.0 * k, 3.0 * k);
+	cairo_pattern_t *d = cairo_pattern_create_linear(0, clip - mh, 0, clip);
+	cairo_pattern_add_color_stop_rgb(d, 0.0, 0.16, 0.12, 0.08);
+	cairo_pattern_add_color_stop_rgb(d, 0.45, 0.03, 0.02, 0.015);
+	cairo_pattern_add_color_stop_rgb(d, 1.0, 0.0, 0.0, 0.0);
+	cairo_set_source(cr, d);
+	cairo_fill(cr);
+	cairo_pattern_destroy(d);
+	/* the lip: a rounded brass rail, lit from above, its shadow under it */
+	double lh = 10.0 * k, y = clip;
+	desk_rounded_path(cr, x, y + 2.0 * k, sw, lh, lh * 0.5);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+	cairo_fill(cr);
+	desk_rounded_path(cr, x, y, sw, lh, lh * 0.5);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + lh);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.98, 0.86, 0.56);
+	cairo_pattern_add_color_stop_rgb(g, 0.30, 0.80, 0.63, 0.30);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.30, 0.21, 0.08);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	for (int i = 0; i < 2; i++) {
+		double sx = i ? x + sw - lh : x + lh;
+		cairo_arc(cr, sx, y + lh * 0.5, 2.4 * k, 0, 2 * M_PI);
+		cairo_set_source_rgb(cr, 0.34, 0.25, 0.10);
+		cairo_fill(cr);
+	}
+	cairo_restore(cr);
 }
 
 void desk_draw_console_piece(cairo_t *cr, int w, int h, int p,
@@ -29027,7 +35422,10 @@ static void console_idle(cairo_t *cr, int screen_w, int screen_h, double drawer_
 	(void)tower;   /* stowed, the tower is behind the desk's far edge */
 
 	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
-	cc_nameplate(cr, &rr->cam, xf.ox, xf.oy, sw, sh, 0.0, aspect,
+	/* (the set at its size, stowed: cc_cam_made) */
+	struct room_cam eye;
+	cc_cam_made(&rr->cam, 0.0, aspect, &eye);
+	cc_nameplate(cr, &eye, xf.ox, xf.oy, sw, sh, 0.0, aspect,
 		clampf(0.58 + 0.42 * room_lamp_at(v3((RM_CC_PLATE_X0 + RM_CC_LEDGE_X1) * 0.5,
 			RM_CC_PLINTH, RM_CC_PZ0 + cc_dz(0.0, aspect))), 0.50, 1.0));
 
@@ -29038,7 +35436,7 @@ static void console_idle(cairo_t *cr, int screen_w, int screen_h, double drawer_
 		double u = -inner + 0.70 + i * (2.0 * (inner - 0.70) / 5.0);
 		vec3 p = cc_world(&panel, u, 0.17, -panel.half + 0.136, 0.0, aspect);
 		double pu, pv;
-		if (!room_project(&rr->cam, p, &pu, &pv)) {
+		if (!room_project(&eye, p, &pu, &pv)) {
 			continue;
 		}
 		double x = xf.ox + pu * sw, y = xf.oy + pv * sh;
@@ -29144,9 +35542,12 @@ static bool slip_room(int w, int h, double open, struct slip_room *r)
 		v3(RM_CC_X0 + 1.10, 0.0, RM_CC_PLINTH_Z0 + dz),
 	};
 	double x[4], y[4];
+	/* (the set at its size, stowed: cc_cam_made) */
+	struct room_cam eye;
+	cc_cam_made(&rr->cam, 0.0, aspect, &eye);
 	for (int k = 0; k < 4; k++) {
 		double u, v;
-		if (!room_project(&rr->cam, pt[k], &u, &v)) {
+		if (!room_project(&eye, pt[k], &u, &v)) {
 			return false;
 		}
 		x[k] = xf.ox + u * sw;
@@ -29523,7 +35924,7 @@ static double text_width(const char *s, double size, bool bold)
 	desk_font_select(mcr, DESK_FONT_UI, s, bold, false);
 	cairo_set_font_size(mcr, size);
 	cairo_text_extents_t ext;
-	cairo_text_extents(mcr, s, &ext);
+	desk_text_extents(mcr, s, &ext);
 	return ext.x_advance;
 }
 
@@ -30174,7 +36575,7 @@ static int wrap_lines(cairo_t *cr, const char *s, double w, char out[][256], int
 			memcpy(buf, p, len);
 			buf[len] = '\0';
 			cairo_text_extents_t ext;
-			cairo_text_extents(cr, buf, &ext);
+			desk_text_extents(cr, buf, &ext);
 			if (ext.x_advance > w && q > p) {
 				break;
 			}
@@ -30202,7 +36603,7 @@ static int wrap_lines(cairo_t *cr, const char *s, double w, char out[][256], int
 			memcpy(buf, best + 1, (size_t)(we - best - 1));
 			buf[we - best - 1] = '\0';
 			cairo_text_extents_t ext;
-			cairo_text_extents(cr, buf, &ext);
+			desk_text_extents(cr, buf, &ext);
 			in_word = ext.x_advance <= w;
 		}
 		if (*q && *q != '\n' && best && best > p
@@ -30409,11 +36810,11 @@ static void post_card_face(cairo_t *cr, double w, double h, const struct desk_no
 	cairo_set_source_rgba(cr, 0.40, 0.34, 0.28, 0.90);
 	cairo_move_to(cr, tx, l2);
 	const char *from = TR("From");
-	cairo_show_text(cr, from);
+	desk_text_show(cr, from);
 	cairo_text_extents_t fe;
 	char from_sp[48];
 	snprintf(from_sp, sizeof from_sp, "%s ", from);
-	cairo_text_extents(cr, from_sp, &fe);
+	desk_text_extents(cr, from_sp, &fe);
 	cairo_restore(cr);
 	note_line(cr, note->app[0] ? note->app : "\xe2\x80\x94",
 		tx + fe.x_advance, l2,
@@ -30504,8 +36905,10 @@ const char *desk_post_letter_action(const struct desk_note *note, const char **l
 }
 
 /* The instructions on the back of a letter's corner, top to bottom. */
-static int post_corner_items(const struct desk_note *note, const char *words[3], int glyphs[3],
-	bool warns[3], int codes[3])
+static int g_post_n;   /* how many letters the box holds, as last drawn (Discard all) */
+
+static int post_corner_items(const struct desk_note *note, const char *words[4], int glyphs[4],
+	bool warns[4], int codes[4])
 {
 	int n = 0;
 	const char *label = NULL;
@@ -30526,8 +36929,14 @@ static int post_corner_items(const struct desk_note *note, const char *words[3],
 	words[n] = TR("Discard");
 	glyphs[n] = DESK_CURL_DISCARD;
 	codes[n++] = DESK_LETTER_DISCARD;
+	if (g_post_n >= 2) {
+		/* the lot, when screenshots and the like have piled up (Darkhawk, 2026-12-07) */
+		words[n] = TR("Discard all");
+		glyphs[n] = DESK_CURL_DISCARD;
+		codes[n++] = DESK_LETTER_DISCARD_ALL;
+	}
 	for (int i = 0; i < n; i++) {
-		warns[i] = codes[i] == DESK_LETTER_DISCARD;
+		warns[i] = codes[i] == DESK_LETTER_DISCARD || codes[i] == DESK_LETTER_DISCARD_ALL;
 	}
 	return n;
 }
@@ -30549,9 +36958,9 @@ static void post_corner_paint(cairo_surface_t *face, const struct desk_note *not
 	cairo_close_path(cr);
 	cairo_fill(cr);
 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-	const char *words[3];
-	int glyphs[3], codes[3];
-	bool warns[3];
+	const char *words[4];
+	int glyphs[4], codes[4];
+	bool warns[4];
 	int n = post_corner_items(note, words, glyphs, warns, codes);
 	int hi = -1;
 	for (int i = 0; i < n; i++) {
@@ -30559,7 +36968,7 @@ static void post_corner_paint(cairo_surface_t *face, const struct desk_note *not
 			hi = i;
 		}
 	}
-	curl_draw(cr, w, cs, open, lift, hi, note->id * 2654435761u, n, words, glyphs, warns);
+	curl_draw(cr, w, cs, open, lift, hi, note->id * 2654435761u, n, words, glyphs, warns, NULL);
 	cairo_destroy(cr);
 	cairo_surface_flush(face);
 }
@@ -30679,10 +37088,16 @@ static double post_fade(int n, double t)
 	return clampf((t + 1.6) / 0.6, 0.0, 1.0) * clampf((RM_PB_FAN - 0.4 - t) / 0.6, 0.0, 1.0);
 }
 
+/* do not disturb (2026-12-16, below at the plate) */
+static bool g_post_quiet, g_post_hung, g_post_shared;
+static void pb_tag_paint(cairo_t *cr, struct room_render *rr, double ox, double oy, double sw, double sh,
+	double warm);
+
 void desk_draw_post(cairo_t *cr, int screen_w, int screen_h,
 	const struct desk_note *notes, int n, int hover, double warm, double pos,
 	const struct desk_post_curl *curl)
 {
+	g_post_n = n;
 	struct room_render *rr;
 	double ox, oy, scale;
 	if (!post_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
@@ -30753,6 +37168,24 @@ void desk_draw_post(cairo_t *cr, int screen_w, int screen_h,
 		cairo_restore(cr);
 	}
 
+	/* (do not disturb's card is a picture of its own: desk_draw_post_tag) */
+	if (g_post_shared && !g_post_hung && warm > 0.0) {
+		/* as wide as the opening at most, under it */
+		double clip[4], size = screen_h * 0.019;
+		if (post_opening(rr, ox, oy, sw, sh, clip)) {
+			const char *say = TR("quiet|Letters come in quietly while the screen is shared");
+			desk_font_select(cr, DESK_FONT_TYPE, say, false, false);
+			cairo_set_font_size(cr, size);
+			cairo_text_extents_t e;
+			desk_text_extents(cr, say, &e);
+			double room = clip[2] - clip[0] - 16.0;
+			if (e.x_advance > room && room > 0.0) {
+				size *= room / e.x_advance;
+			}
+			show_text_as(cr, DESK_FONT_TYPE, say, (clip[0] + clip[2]) * 0.5, screen_h * 0.905, size, false,
+				0.74, 0.70, 0.62, 0.55 * warm, 0);
+		}
+	}
 	if (last < n - 1) {
 		/* the rest are down in the box */
 		char more[48];
@@ -30827,11 +37260,11 @@ int desk_post_curl_hit(const struct desk_note *note, double fw, double fh, doubl
 {
 	double rest, open;
 	post_curl_sizes(fw, fh, &rest, &open);
-	const char *words[3];
-	int glyphs[3], codes[3];
-	bool warns[3];
+	const char *words[4];
+	int glyphs[4], codes[4];
+	bool warns[4];
 	int n = post_corner_items(note, words, glyphs, warns, codes);
-	int i = curl_hit_n(fw, s, open, n, fx, fy);
+	int i = curl_hit_n(fw, s, open, n, NULL, fx, fy);
 	return i >= 0 ? codes[i] : -1;
 }
 
@@ -30849,6 +37282,58 @@ bool desk_post_letters_area(int screen_w, int screen_h, double box[4])
 	box[2] = ceil(clip[2]) - box[0] + 4.0;
 	box[3] = screen_h - box[1];
 	return true;
+}
+
+/* Do not disturb's card at the open box (2026-12-16): a picture of its own, drawn again only when the
+ * card is hung or taken down -- not with the letters, which are drawn again on every step of turning
+ * them over. Where it is, hung or lying (its string and shadow round it), and drawn. */
+static void pb_tag_world(bool hung, vec3 q[4]);
+/* (where the card is now: on its way -- desk_post_tag_go -- or still, hung or lying; and whether its
+ * string is over the tack) */
+static void pb_tag_quad(vec3 q[4]);
+static bool pb_tag_strung(void);
+
+bool desk_post_tag_area(int screen_w, int screen_h, double box[4])
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!post_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	vec3 q[4];
+	pb_tag_quad(q);
+	double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+	/* (the tack only while the string is over it: on its way, or lying, the card alone) */
+	int corners = pb_tag_strung() ? 5 : 4;
+	for (int k = 0; k < corners; k++) {
+		/* the four corners, and the tack the string goes up to */
+		vec3 p = k < 4 ? q[k] : v3(RM_PB_CX + RM_PB_HX + 0.02, RM_PB_SHOULDER + 0.20, RM_PB_CZ + RM_PB_HZ - 0.36);
+		double u, v;
+		if (!room_project(&rr->post_cam, p, &u, &v)) {
+			return false;
+		}
+		double x = ox + u * rr->w * scale, y = oy + v * rr->h * scale;
+		x0 = fmin(x0, x);
+		y0 = fmin(y0, y);
+		x1 = fmax(x1, x);
+		y1 = fmax(y1, y);
+	}
+	/* (round it its shadow: further off it on its way, the card being up off the desk) */
+	double lo = desk_post_tag_moving() ? 24.0 : 12.0, hi = desk_post_tag_moving() ? 48.0 : 28.0;
+	box[0] = fmax(floor(x0) - lo, 0.0);
+	box[1] = fmax(floor(y0) - lo, 0.0);
+	box[2] = fmin(ceil(x1) + hi, (double)screen_w) - box[0];
+	box[3] = fmin(ceil(y1) + hi, (double)screen_h) - box[1];
+	return box[2] > 0.0 && box[3] > 0.0;
+}
+
+void desk_draw_post_tag(cairo_t *cr, int screen_w, int screen_h)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (post_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		pb_tag_paint(cr, rr, ox, oy, rr->w * scale, rr->h * scale, 1.0);
+	}
 }
 
 bool desk_post_letter_box(int screen_w, int screen_h, int i, int n, double pos,
@@ -31089,7 +37574,20 @@ int desk_post_hit(int screen_w, int screen_h, int n, double pos, double px, doub
 static int pb_quads(struct room_render *rr, const struct room_cam *cam,
 	double ox, double oy, double sw, double sh, double qx[2][4], double qy[2][4])
 {
-	(void)rr;
+	/* (in the bookcase's view, where it has stepped to out of the lower board's way: front_set --
+	 * gone into the desk's far edge, or along the desk towards you, which is the camera as far
+	 * the other way) */
+	struct room_cam stepped;
+	if (rr && cam == &rr->shelf_cam) {
+		if (atomic_load(&g_front_bake) != DESK_SHELF_FRONT_FORWARD) {
+			memset(qx, 0, sizeof(double) * 2 * 4);
+			memset(qy, 0, sizeof(double) * 2 * 4);
+			return 0;
+		}
+		stepped = *cam;
+		stepped.eye.z -= FRONT_FORWARD;
+		cam = &stepped;
+	}
 	int n = 0;
 	for (int i = 0; i < 2; i++) {
 		bool ok = true;
@@ -31174,6 +37672,605 @@ bool desk_post_view_hit(int screen_w, int screen_h, double px, double py)
 		return true;
 	}
 	return rr->post_ids[(size_t)sy * rr->w + sx] != 0;
+}
+
+/* ---- do not disturb (2026-12-16) ----
+ *
+ * Letters coming in quietly: so by hand -- a card hung on the box's side, DO NOT DISTURB with a moon on it,
+ * as on a hotel room's door; taken down it lies on the desk by the box, to be hung again -- or of itself
+ * while the screen is shared or recorded (wm.c). While they are, a moon is stamped on the plate on the
+ * cap, after its words. */
+void desk_post_set_quiet(bool quiet, bool hung, bool shared)
+{
+	g_post_quiet = quiet;
+	g_post_hung = hung;
+	g_post_shared = shared;
+}
+
+/* a crescent moon: the round of it less a round a little up and to the right */
+static void pb_moon_path(cairo_t *cr, double cx, double cy, double r)
+{
+	cairo_new_path(cr);
+	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
+	cairo_new_sub_path(cr);
+	cairo_arc_negative(cr, cx + r * 0.46, cy - r * 0.22, r * 0.84, 2 * M_PI, 0);
+	cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+}
+
+/* The card, hung on the box's side by a string from its cap, or lying on the desk by its foot, in the
+ * world (the open box's camera): its four corners, top left first, the hole at the top middle. */
+#define PB_TAG_W 200.0
+#define PB_TAG_H 330.0
+static void pb_tag_world(bool hung, vec3 q[4])
+{
+	if (hung) {
+		double x0 = RM_PB_CX + RM_PB_HX + 0.10, x1 = x0 + 1.02;
+		double y1 = RM_PB_SHOULDER - 0.40, y0 = y1 - 1.68;
+		double z = RM_PB_CZ + RM_PB_HZ - 0.30;
+		q[0] = v3(x0, y1, z);
+		q[1] = v3(x1, y1, z + 0.06);
+		q[2] = v3(x0, y0, z + 0.04);
+		q[3] = v3(x1, y0, z + 0.10);
+	} else {
+		/* lying on the desk, by the box's foot, a little askew */
+		double cx = RM_PB_CX + RM_PB_HX + 0.92, cz = RM_PB_CZ + RM_PB_HZ + 0.45, a = 0.32;
+		double hw = 0.51, hl = 0.84;
+		for (int k = 0; k < 4; k++) {
+			double u = (k & 1) ? hw : -hw, w = (k & 2) ? hl : -hl;
+			q[k] = v3(cx + u * cos(a) + w * sin(a), 0.012, cz + w * cos(a) - u * sin(a));
+		}
+	}
+}
+
+/* the words on it, as large as will go across: one line, or two at a space */
+static void pb_tag_words(cairo_t *cr, const char *text, double cx, double y, double width, double size)
+{
+	char line[2][96];
+	int lines = 1;
+	snprintf(line[0], sizeof line[0], "%s", text);
+	desk_font_select(cr, DESK_FONT_DISPLAY, text, true, false);
+	cairo_set_font_size(cr, size);
+	cairo_text_extents_t e;
+	desk_text_extents(cr, text, &e);
+	if (e.x_advance > width) {
+		/* at the space nearest the middle */
+		const char *best = NULL;
+		size_t len = strlen(text);
+		for (const char *p = strchr(text, ' '); p; p = strchr(p + 1, ' ')) {
+			if (!best || labs((long)(p - text) - (long)len / 2) < labs((long)(best - text) - (long)len / 2)) {
+				best = p;
+			}
+		}
+		if (best) {
+			snprintf(line[0], sizeof line[0], "%.*s", (int)(best - text), text);
+			snprintf(line[1], sizeof line[1], "%s", best + 1);
+			lines = 2;
+		}
+	}
+	double widest = 0.0;
+	for (int i = 0; i < lines; i++) {
+		desk_text_extents(cr, line[i], &e);
+		widest = fmax(widest, e.x_advance);
+	}
+	if (widest > width) {
+		size *= width / widest;
+		cairo_set_font_size(cr, size);
+	}
+	for (int i = 0; i < lines; i++) {
+		desk_text_extents(cr, line[i], &e);
+		cairo_move_to(cr, cx - e.x_advance * 0.5, y + i * size * 1.18);
+		desk_text_show(cr, line[i]);
+	}
+}
+
+static void pb_tag_face(cairo_t *fc, bool hung)
+{
+	double W = PB_TAG_W, H = PB_TAG_H;
+	/* navy card, the corners a little round, the hole for the string punched at the top */
+	cairo_new_path(fc);
+	desk_rounded_path(fc, 0, 0, W, H, 16.0);
+	cairo_new_sub_path(fc);
+	cairo_arc_negative(fc, W * 0.5, 40.0, 15.0, 2 * M_PI, 0);
+	cairo_set_fill_rule(fc, CAIRO_FILL_RULE_EVEN_ODD);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, W * 0.3, H);
+	double k = hung ? 1.0 : 0.86;
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.150 * k, 0.190 * k, 0.330 * k);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.105 * k, 0.135 * k, 0.250 * k);
+	cairo_set_source(fc, g);
+	cairo_fill_preserve(fc);
+	cairo_pattern_destroy(g);
+	cairo_save(fc);
+	cairo_clip(fc);
+	paper_age(fc, W, H, 41u, 0.22);
+	cairo_restore(fc);
+	cairo_set_fill_rule(fc, CAIRO_FILL_RULE_WINDING);
+	/* a printed rule round it, in cream */
+	cairo_set_source_rgba(fc, 0.93, 0.88, 0.74, 0.55);
+	cairo_set_line_width(fc, 2.0);
+	desk_rounded_path(fc, 11.0, 11.0, W - 22.0, H - 22.0, 10.0);
+	cairo_stroke(fc);
+	/* the moon, and the words */
+	pb_moon_path(fc, W * 0.5 - 6.0, 128.0, 44.0);
+	cairo_set_source_rgb(fc, 0.94, 0.89, 0.74);
+	cairo_fill(fc);
+	cairo_set_fill_rule(fc, CAIRO_FILL_RULE_WINDING);
+	cairo_set_source_rgb(fc, 0.94, 0.89, 0.74);
+	pb_tag_words(fc, TR("quiet|DO NOT DISTURB"), W * 0.5, 222.0, W - 36.0, 27.0);
+	desk_font_select(fc, DESK_FONT_PRINT, NULL, false, false);
+	cairo_set_font_size(fc, 13.0);
+	const char *sub = TR("quiet|Letters come in quietly");
+	cairo_text_extents_t e;
+	desk_text_extents(fc, sub, &e);
+	double sz = e.x_advance > W - 30.0 ? 13.0 * (W - 30.0) / e.x_advance : 13.0;
+	cairo_set_font_size(fc, sz);
+	desk_text_extents(fc, sub, &e);
+	cairo_move_to(fc, W * 0.5 - e.x_advance * 0.5, H - 30.0);
+	cairo_set_source_rgba(fc, 0.94, 0.89, 0.74, 0.80);
+	desk_text_show(fc, sub);
+}
+
+/* the card at the open box: its string and shadow, then the card */
+static bool tag_paint_moving(cairo_t *cr, struct room_render *rr, double ox, double oy, double sw,
+	double sh);
+
+static void pb_tag_paint(cairo_t *cr, struct room_render *rr, double ox, double oy, double sw, double sh,
+	double warm)
+{
+	if (tag_paint_moving(cr, rr, ox, oy, sw, sh)) {
+		return;
+	}
+	bool hung = g_post_hung;
+	vec3 q[4];
+	pb_tag_world(hung, q);
+	cairo_matrix_t mt;
+	if (!quad_matrix(&rr->post_cam, q, PB_TAG_W, PB_TAG_H, ox, oy, sw, sh, &mt)) {
+		return;
+	}
+	if (hung) {
+		/* the string, from a tack in the side of the cap down to the hole, and back up */
+		double hu, hv, ax, ay, bx, by;
+		vec3 tack = v3(RM_PB_CX + RM_PB_HX + 0.02, RM_PB_SHOULDER + 0.20, RM_PB_CZ + RM_PB_HZ - 0.36);
+		if (room_project(&rr->post_cam, tack, &hu, &hv)) {
+			double tx = ox + hu * sw, ty = oy + hv * sh;
+			ax = PB_TAG_W * 0.5 - 6.0;
+			ay = 40.0;
+			bx = PB_TAG_W * 0.5 + 6.0;
+			by = 40.0;
+			cairo_matrix_transform_point(&mt, &ax, &ay);
+			cairo_matrix_transform_point(&mt, &bx, &by);
+			cairo_move_to(cr, ax, ay);
+			cairo_line_to(cr, tx, ty);
+			cairo_line_to(cr, bx, by);
+			cairo_set_source_rgba(cr, 0.86, 0.80, 0.66, 0.90);
+			cairo_set_line_width(cr, fmax(1.0, sw * 0.0011));
+			cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+			cairo_stroke(cr);
+			cairo_arc(cr, tx, ty, fmax(1.6, sw * 0.0022), 0, 2 * M_PI);
+			cairo_set_source_rgb(cr, 0.62, 0.55, 0.38);
+			cairo_fill(cr);
+		}
+	}
+	/* its shadow: on the box's side, hung; on the desk, lying */
+	cairo_save(cr);
+	cairo_transform(cr, &mt);
+	for (int b = 3; b >= 1; b--) {
+		desk_rounded_path(cr, hung ? 10.0 + 4.0 * b : 4.0 * b, hung ? 8.0 + 3.0 * b : 6.0 + 3.0 * b,
+			PB_TAG_W, PB_TAG_H, 16.0 + 2.0 * b);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, hung ? 0.07 : 0.10);
+		cairo_fill(cr);
+	}
+	cairo_restore(cr);
+	struct face_print fp;
+	if (!face_begin(&fp, cr, &mt, PB_TAG_W, PB_TAG_H)) {
+		return;
+	}
+	pb_tag_face(fp.fc, hung);
+	face_end(&fp, cr, fmin(fmax(warm, 0.0), 1.0));
+}
+
+bool desk_post_quiet_hit(int screen_w, int screen_h, double px, double py)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!post_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	vec3 q[4];
+	pb_tag_quad(q);
+	/* (as the card is drawn: its corners in its own order, top left, top right, bottom left, bottom right,
+	 * the last where the other three put it -- quad_matrix's) */
+	double qx[4], qy[4];
+	for (int k = 0; k < 3; k++) {
+		double u, v;
+		if (!room_project(&rr->post_cam, q[k], &u, &v)) {
+			return false;
+		}
+		qx[k] = ox + u * rr->w * scale;
+		qy[k] = oy + v * rr->h * scale;
+	}
+	qx[3] = qx[1] + qx[2] - qx[0];
+	qy[3] = qy[1] + qy[2] - qy[0];
+	return cc_in_quad(qx, qy, px, py);
+}
+
+/* ---- do not disturb's card on its way (2026-12-16) ----
+ *
+ * Pressed lying by the box's foot, the card is
+ * taken up in the hand -- turned upright as it comes up and over to the box, held a little out in front
+ * -- its string put over the tack and let go: it drops the little the string lets it, and swings on it
+ * till it is still. Pressed hung, it is lifted off the tack, brought down and laid flat by the foot,
+ * sliding a hair as it is put down. Pressed again on the way, it goes back from wherever it has got to.
+ * Still, it is drawn as it always was (pb_tag_world): the way only joins the two.
+ *
+ * A pose is where the card's middle is, which way its top edge runs (u) and which way down it (v), unit
+ * both, and half its width and height; its corners are worked out of that as pb_tag_world writes them. */
+
+struct tag_pose {
+	vec3 c, u, v;
+	double hw, hh;
+	double string;   /* the string over the tack: 0 not, 1 */
+	double lit;      /* printed as hung (1), or as lying in the box's shade (0) */
+};
+
+#define TAG_CARRY_S 0.55      /* taken from where it was to the tack */
+#define TAG_HOOK_UP 0.07      /* held this far over where it will hang, and this far in front */
+#define TAG_HOOK_OUT 0.10
+#define TAG_SWING 0.15        /* the swing the string gives it, at first (radians) */
+#define TAG_SWING_TAU 0.34    /* and how soon that dies away (s) */
+#define TAG_SWING_HZ 1.7
+#define TAG_DROP_TAU 0.045    /* the string taking its weight: how soon that is over */
+#define TAG_UNHOOK_S 0.14     /* lifted off the tack */
+#define TAG_DOWN_S 0.46       /* brought down to the desk */
+#define TAG_SLIDE_S 0.18      /* and the hair it slides as it is laid down */
+#define TAG_HOLE (40.0 / PB_TAG_H)   /* the hole, down from the card's top, to its height */
+
+static struct {
+	bool moving, hang;
+	struct tag_pose from, now;
+	double e;
+	int heard, said;   /* the last moment reached, and the last told (desk_post_tag_heard) */
+} g_tag;
+
+static struct tag_pose tag_still(bool hung)
+{
+	vec3 q[4];
+	pb_tag_world(hung, q);
+	struct tag_pose p;
+	p.c = vmul(vadd(vadd(q[0], q[1]), vadd(q[2], q[3])), 0.25);
+	vec3 du = vsub(q[1], q[0]), dv = vsub(q[2], q[0]);
+	p.hw = sqrt(vdot(du, du)) * 0.5;
+	p.hh = sqrt(vdot(dv, dv)) * 0.5;
+	p.u = vnorm(du);
+	p.v = vnorm(dv);
+	p.string = hung ? 1.0 : 0.0;
+	p.lit = hung ? 1.0 : 0.0;
+	return p;
+}
+
+static void tag_corners(const struct tag_pose *p, vec3 q[4])
+{
+	vec3 a = vmul(p->u, p->hw), b = vmul(p->v, p->hh);
+	q[0] = vsub(vsub(p->c, a), b);
+	q[1] = vsub(vadd(p->c, a), b);
+	q[2] = vadd(vsub(p->c, a), b);
+	q[3] = vadd(vadd(p->c, a), b);
+}
+
+static void pb_tag_quad(vec3 q[4])
+{
+	if (g_tag.moving) {
+		tag_corners(&g_tag.now, q);
+	} else {
+		pb_tag_world(g_post_hung, q);
+	}
+}
+
+static bool pb_tag_strung(void)
+{
+	return g_tag.moving ? g_tag.now.string > 0.01 : g_post_hung;
+}
+
+/* v turned by ang about the unit axis k */
+static vec3 tag_turn(vec3 v, vec3 k, double ang)
+{
+	double c = cos(ang), s = sin(ang);
+	return vadd(vadd(vmul(v, c), vmul(vcross(k, v), s)), vmul(k, vdot(k, v) * (1.0 - c)));
+}
+
+/* The way the card faces, t of the way from a's to b's: the one turn that takes the one to the other,
+ * t of it given to a. (Each made square first: hung, the card leans back a hair.) */
+static void tag_face_mix(const struct tag_pose *a, const struct tag_pose *b, double t, vec3 *u, vec3 *v)
+{
+	vec3 au = vnorm(a->u), av = vnorm(vsub(a->v, vmul(au, vdot(a->v, au)))), an = vcross(au, av);
+	vec3 bu = vnorm(b->u), bv = vnorm(vsub(b->v, vmul(bu, vdot(b->v, bu)))), bn = vcross(bu, bv);
+	/* the turn, R = B A^T: column j is where axis j goes */
+	double r[3][3];
+	const vec3 e[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+	for (int j = 0; j < 3; j++) {
+		vec3 col = vadd(vadd(vmul(bu, vdot(au, e[j])), vmul(bv, vdot(av, e[j]))),
+			vmul(bn, vdot(an, e[j])));
+		r[0][j] = col.x;
+		r[1][j] = col.y;
+		r[2][j] = col.z;
+	}
+	double ang = acos(clampf((r[0][0] + r[1][1] + r[2][2] - 1.0) * 0.5, -1.0, 1.0));
+	vec3 k = v3(r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]);
+	double kl = sqrt(vdot(k, k));
+	if (ang < 1e-6 || kl < 1e-9) {
+		/* (the same way already -- or, never here, turned right round) */
+		*u = vnorm(vmix(au, bu, t));
+		*v = vnorm(vmix(av, bv, t));
+		return;
+	}
+	k = vmul(k, 1.0 / kl);
+	*u = tag_turn(au, k, ang * t);
+	*v = tag_turn(av, k, ang * t);
+}
+
+static vec3 tag_bezier(vec3 p0, vec3 p1, vec3 p2, vec3 p3, double t)
+{
+	double m = 1.0 - t;
+	return vadd(vadd(vmul(p0, m * m * m), vmul(p1, 3.0 * m * m * t)),
+		vadd(vmul(p2, 3.0 * m * t * t), vmul(p3, t * t * t)));
+}
+
+/* as a hand moves a thing: away slowly, quickest half way, and slowly to where it goes */
+static double tag_ease(double t)
+{
+	t = clampf(t, 0.0, 1.0);
+	return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+/* Swung by ang on the string: turned about the hole, in the card's own face. */
+static void tag_swing(struct tag_pose *p, double ang)
+{
+	if (ang == 0.0) {
+		return;
+	}
+	vec3 n = vnorm(vcross(p->u, p->v));
+	vec3 hole = vadd(p->c, vmul(p->v, -p->hh + 2.0 * p->hh * TAG_HOLE));
+	p->c = vadd(hole, tag_turn(vsub(p->c, hole), n, ang));
+	p->u = tag_turn(p->u, n, ang);
+	p->v = tag_turn(p->v, n, ang);
+}
+
+/* Where it is e seconds into its way, from g_tag.from; false once it is there and still. */
+static bool tag_way_at(double e, struct tag_pose *out, int *heard)
+{
+	const struct tag_pose *a = &g_tag.from;
+	struct tag_pose hung = tag_still(true), lying = tag_still(false);
+	struct tag_pose p = *a;
+	*heard = 0;
+	if (g_tag.hang) {
+		/* over to the tack, held a little over it and out in front */
+		vec3 hook = vadd(hung.c, v3(0.0, TAG_HOOK_UP, TAG_HOOK_OUT));
+		if (e < TAG_CARRY_S) {
+			double t = tag_ease(e / TAG_CARRY_S);
+			/* up off the desk and towards you first, then round to the box from in front of it */
+			double far = sqrt(vdot(vsub(hook, a->c), vsub(hook, a->c)));
+			vec3 p1 = vadd(a->c, v3(0.0, 0.32 + 0.30 * far, 0.18 * far));
+			vec3 p2 = vadd(hook, v3(0.14 * far, 0.10 * far, 0.30 * far));
+			p.c = tag_bezier(a->c, p1, p2, hook, t);
+			tag_face_mix(a, &hung, t, &p.u, &p.v);
+			p.hw = a->hw + (hung.hw - a->hw) * t;
+			p.hh = a->hh + (hung.hh - a->hh) * t;
+			p.lit = a->lit + (1.0 - a->lit) * t;
+			/* the string over the tack, at the last of it */
+			p.string = smoothstepf(0.84, 1.0, e / TAG_CARRY_S);
+			*out = p;
+			return true;
+		}
+		/* let go: the string takes it -- the little drop, a bounce on it -- and it swings */
+		double h = e - TAG_CARRY_S;
+		*heard = 1;
+		p = hung;
+		double drop = exp(-h / TAG_DROP_TAU) * cos(2.0 * M_PI * 6.0 * h);
+		p.c = vadd(hung.c, vmul(v3(0.0, TAG_HOOK_UP, TAG_HOOK_OUT), drop));
+		double amp = TAG_SWING * exp(-h / TAG_SWING_TAU);
+		tag_swing(&p, amp * sin(2.0 * M_PI * TAG_SWING_HZ * h));
+		*out = p;
+		return h < 0.30 || amp > 0.0025;
+	}
+	/* off the tack: lifted, the string coming off it */
+	if (e < TAG_UNHOOK_S) {
+		double t = tag_ease(e / TAG_UNHOOK_S);
+		p.c = vadd(a->c, vmul(v3(0.0, 0.09, 0.08), t));
+		p.string = a->string * (1.0 - smoothstepf(0.0, 0.7, e / TAG_UNHOOK_S));
+		*out = p;
+		return true;
+	}
+	struct tag_pose up = *a;
+	up.c = vadd(a->c, v3(0.0, 0.09, 0.08));
+	up.string = 0.0;
+	/* down to the desk by the foot, a hair past where it lies, turning flat as it goes */
+	vec3 slide = v3(0.05, 0.0, 0.04);
+	vec3 land = vadd(lying.c, slide);
+	double d = e - TAG_UNHOOK_S;
+	*heard = 0;
+	if (d < TAG_DOWN_S) {
+		double t = tag_ease(d / TAG_DOWN_S);
+		double far = sqrt(vdot(vsub(land, up.c), vsub(land, up.c)));
+		vec3 p1 = vadd(up.c, v3(0.10 * far, 0.05 * far, 0.30 * far));
+		vec3 p2 = vadd(land, v3(0.0, 0.28 + 0.12 * far, 0.10 * far));
+		p.c = tag_bezier(up.c, p1, p2, land, t);
+		tag_face_mix(&up, &lying, t, &p.u, &p.v);
+		p.hw = up.hw + (lying.hw - up.hw) * t;
+		p.hh = up.hh + (lying.hh - up.hh) * t;
+		p.lit = up.lit * (1.0 - t);
+		p.string = 0.0;
+		*out = p;
+		return true;
+	}
+	/* laid down: the slide into where it lies */
+	*heard = 2;
+	double t = clampf((d - TAG_DOWN_S) / TAG_SLIDE_S, 0.0, 1.0);
+	p = lying;
+	p.c = vadd(lying.c, vmul(slide, 1.0 - (1.0 - (1.0 - t) * (1.0 - t))));
+	*out = p;
+	return t < 1.0;
+}
+
+void desk_post_tag_begin(bool hang)
+{
+	/* from where it is: on its way, or still where it was */
+	g_tag.from = g_tag.moving ? g_tag.now : tag_still(!hang);
+	g_tag.hang = hang;
+	g_tag.moving = true;
+	g_tag.now = g_tag.from;
+	g_tag.e = 0.0;
+	/* (taken in the hand is heard where it is pressed: what is told is the tack and the desk) */
+	g_tag.heard = g_tag.said = 0;
+}
+
+bool desk_post_tag_go(double e)
+{
+	if (!g_tag.moving) {
+		return false;
+	}
+	g_tag.e = e;
+	int heard;
+	struct tag_pose p;
+	bool more = tag_way_at(e, &p, &heard);
+	g_tag.now = p;
+	if (heard > g_tag.heard) {
+		g_tag.heard = heard;
+	}
+	if (!more) {
+		g_tag.moving = false;
+	}
+	return more;
+}
+
+bool desk_post_tag_moving(void)
+{
+	return g_tag.moving;
+}
+
+int desk_post_tag_heard(void)
+{
+	if (g_tag.heard == g_tag.said) {
+		return -1;
+	}
+	g_tag.said = g_tag.heard;
+	return g_tag.heard;
+}
+
+/* The card's face, printed once for the way at the size it is seen hung (and as lying, darker), and
+ * laid on each step of it through that step's matrix: printing it again on every step is the slow part
+ * (its paper, its words). Kept for a screen and a language. */
+static cairo_surface_t *g_tag_face[2];
+static double g_tag_face_k;
+static int g_tag_face_w = -1, g_tag_face_h = -1, g_tag_face_lang = -1;
+
+static cairo_surface_t *tag_face_for(bool hung, double k, int screen_w, int screen_h)
+{
+	int lang = (int)desk_lang_get();
+	if (g_tag_face_w != screen_w || g_tag_face_h != screen_h || g_tag_face_lang != lang) {
+		for (int i = 0; i < 2; i++) {
+			if (g_tag_face[i]) {
+				cairo_surface_destroy(g_tag_face[i]);
+				g_tag_face[i] = NULL;
+			}
+		}
+		g_tag_face_w = screen_w;
+		g_tag_face_h = screen_h;
+		g_tag_face_lang = lang;
+		g_tag_face_k = clampf(k, 0.5, 4.0);
+	}
+	cairo_surface_t **f = &g_tag_face[hung ? 1 : 0];
+	if (!*f) {
+		double kk = g_tag_face_k;
+		*f = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(PB_TAG_W * kk),
+			(int)ceil(PB_TAG_H * kk));
+		cairo_t *fc = cairo_create(*f);
+		cairo_scale(fc, kk, kk);
+		pb_tag_face(fc, hung);
+		cairo_destroy(fc);
+		cairo_surface_flush(*f);
+	}
+	return *f;
+}
+
+/* On its way: its shadow (on whatever it is nearest: the desk, the box's side; fainter and softer the
+ * further it is off both), the string where it is over the tack, the card. True if it drew it. */
+static bool tag_paint_moving(cairo_t *cr, struct room_render *rr, double ox, double oy, double sw,
+	double sh)
+{
+	if (!g_tag.moving) {
+		return false;
+	}
+	const struct tag_pose *p = &g_tag.now;
+	vec3 q[4];
+	tag_corners(p, q);
+	cairo_matrix_t mt;
+	if (!quad_matrix(&rr->post_cam, q, PB_TAG_W, PB_TAG_H, ox, oy, sw, sh, &mt)) {
+		return true;
+	}
+	/* how near it is to lying or to hanging: its shadow is so much the one or the other's */
+	struct tag_pose hung = tag_still(true), lying = tag_still(false);
+	double dh = sqrt(vdot(vsub(p->c, hung.c), vsub(p->c, hung.c)));
+	double dl = sqrt(vdot(vsub(p->c, lying.c), vsub(p->c, lying.c)));
+	double near = fmax(clampf(1.0 - dh / 0.35, 0.0, 1.0), clampf(1.0 - dl / 0.35, 0.0, 1.0));
+	bool by_box = dh < dl;
+	if (p->string > 0.01) {
+		double hu, hv;
+		vec3 tack = v3(RM_PB_CX + RM_PB_HX + 0.02, RM_PB_SHOULDER + 0.20, RM_PB_CZ + RM_PB_HZ - 0.36);
+		if (room_project(&rr->post_cam, tack, &hu, &hv)) {
+			double tx = ox + hu * sw, ty = oy + hv * sh;
+			double ax = PB_TAG_W * 0.5 - 6.0, ay = 40.0, bx = PB_TAG_W * 0.5 + 6.0, by = 40.0;
+			cairo_matrix_transform_point(&mt, &ax, &ay);
+			cairo_matrix_transform_point(&mt, &bx, &by);
+			cairo_move_to(cr, ax, ay);
+			cairo_line_to(cr, tx, ty);
+			cairo_line_to(cr, bx, by);
+			cairo_set_source_rgba(cr, 0.86, 0.80, 0.66, 0.90 * p->string);
+			cairo_set_line_width(cr, fmax(1.0, sw * 0.0011));
+			cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+			cairo_stroke(cr);
+		}
+	}
+	cairo_save(cr);
+	cairo_transform(cr, &mt);
+	for (int b = 3; b >= 1; b--) {
+		double spread = 1.0 + 2.0 * (1.0 - near);
+		desk_rounded_path(cr, (by_box ? 10.0 + 4.0 * b : 4.0 * b) * spread,
+			(by_box ? 8.0 + 3.0 * b : 6.0 + 3.0 * b) * spread, PB_TAG_W, PB_TAG_H, 16.0 + 2.0 * b * spread);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, (by_box ? 0.07 : 0.10) * (0.35 + 0.65 * near));
+		cairo_fill(cr);
+	}
+	cairo_restore(cr);
+	/* the face: as lying under, as hung over it, as much as it is lit now -- printed at the larger of
+	 * the sizes it is seen still, and a little over */
+	double k = 0.0;
+	for (int i = 0; i < 2; i++) {
+		vec3 qs[4];
+		cairo_matrix_t ms;
+		pb_tag_world(i == 1, qs);
+		if (quad_matrix(&rr->post_cam, qs, PB_TAG_W, PB_TAG_H, ox, oy, sw, sh, &ms)) {
+			k = fmax(k, fmax(hypot(ms.xx, ms.yx), hypot(ms.xy, ms.yy)));
+		}
+	}
+	cairo_matrix_t ctm;
+	cairo_get_matrix(cr, &ctm);
+	k *= 1.15 * fmax(hypot(ctm.xx, ctm.yx), 1e-6);
+	for (int i = 0; i < 2; i++) {
+		double a = i == 0 ? 1.0 : clampf(p->lit, 0.0, 1.0);
+		if (i == 0 && p->lit >= 0.999) {
+			continue;   /* (hung all through: the lit one alone) */
+		}
+		if (a <= 0.001) {
+			continue;
+		}
+		cairo_surface_t *img = tag_face_for(i == 1, k, (int)lround(sw), (int)lround(sh));
+		cairo_save(cr);
+		cairo_transform(cr, &mt);
+		cairo_scale(cr, 1.0 / g_tag_face_k, 1.0 / g_tag_face_k);
+		cairo_set_source_surface(cr, img, 0, 0);
+		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+		cairo_paint_with_alpha(cr, i == 1 && p->lit < 0.999 ? a : 1.0);
+		cairo_restore(cr);
+	}
+	return true;
 }
 
 /* What the desk sees of it: the nameplate on the cap, and -- when there is
@@ -31404,6 +38501,17 @@ void desk_draw_post_idle(cairo_t *cr, int screen_w, int screen_h,
 		0.92, 0.84, 0.62, 0.32, 0);
 	show_text_as(fc, DESK_FONT_TYPE, lab, PW * 0.5, PH * 0.665, PH * 0.40, true,
 		0.116, 0.084, 0.040, 0.92, 0);
+	if (g_post_quiet) {
+		/* quiet: a moon stamped at the plate's end, lit along its lower edge as the letters are */
+		double mx = px + pw - PH * 0.30, my = PH * 0.48, mr = PH * 0.17;
+		pb_moon_path(fc, mx + 1.0, my + 1.0, mr);
+		cairo_set_source_rgba(fc, 0.92, 0.84, 0.62, 0.32);
+		cairo_fill(fc);
+		pb_moon_path(fc, mx, my, mr);
+		cairo_set_source_rgba(fc, 0.116, 0.084, 0.040, 0.92);
+		cairo_fill(fc);
+		cairo_set_fill_rule(fc, CAIRO_FILL_RULE_WINDING);
+	}
 	overlay_grain(fc, 0, 0, PW, PH, 0.9);
 	face_end(&fpl, cr, 0.95);
 }
@@ -31427,9 +38535,14 @@ static void room_placeholder(cairo_t *cr, int w, int h)
 {
 	/* the boards, in the desk's own wood: walnut's, as they always were */
 	double mid[3] = { 0.410, 0.255, 0.140 };
-	if (desk_look() != 0) {
+	if (LOOK_WOOD(desk_look()) != 0) {
 		const struct wood *wd0 = &DESK_WOODS[atomic_load(&g_desk_wood)];
 		vec3 a = stained(vmix(wd0->light, wd0->dark, 0.35), atomic_load(&g_desk_stain));
+		const struct sheet_mat *sh = sheet_of(atomic_load(&g_desk_wood), atomic_load(&g_desk_stain));
+		if (sh) {
+			/* (a sheet: its own colours) */
+			a = vmix(v3(sh->lo[0], sh->lo[1], sh->lo[2]), v3(sh->hi[0], sh->hi[1], sh->hi[2]), 0.30);
+		}
 		/* (walnut's middle comes out as the colour above: the same way, the rest) */
 		mid[0] = to_srgb(a.x) * 0.79;
 		mid[1] = to_srgb(a.y) * 0.79;
@@ -31955,8 +39068,33 @@ double desk_scene_views_progress(int *view)
 #define CLK_KGY 6.0
 
 static struct desk_clock_state g_clk;
-static const char *const CLK_KEY_NAME[DESK_CLOCK_KEYS] = { "clock|CLOCK", "clock|DAY",
-	"clock|MEDIA", "clock|PC" };
+
+/* What the clock is put together as (2026-12-16;
+ * clock-parts.h): the light its display is lit with, what each of its four keys is, whether it shows the
+ * seconds and whether its colon beats. What its case is made of is the room's (g_ck_case_bake, latched
+ * with the wood, for the case is traced and rendered with it), and its keys' caps go with that. */
+static int g_ck_display = DESK_CKD_RED;
+static int g_ck_keys[DESK_CLOCK_KEYS] = { DESK_CKK_CLOCK, DESK_CKK_DAY, DESK_CKK_MEDIA, DESK_CKK_PC };
+static bool g_ck_seconds = true, g_ck_colon_beats = true;
+
+/* the page each kind of key turns up */
+static const int CKK_MODE[DESK_CKK_COUNT] = { DESK_CLOCK_TIME, DESK_CLOCK_DAY, DESK_CLOCK_MEDIA,
+	DESK_CLOCK_PC, DESK_CLOCK_WORLD, DESK_CLOCK_TIMER, DESK_CLOCK_ALARM };
+
+int desk_clock_key_mode(int key)
+{
+	return key >= 0 && key < DESK_CLOCK_KEYS ? CKK_MODE[g_ck_keys[key]] : DESK_CLOCK_TIME;
+}
+
+int desk_clock_mode_key(int mode)
+{
+	for (int i = 0; i < DESK_CLOCK_KEYS; i++) {
+		if (CKK_MODE[g_ck_keys[i]] == mode) {
+			return i;
+		}
+	}
+	return -1;
+}
 
 static double clk_key_x(int i)
 {
@@ -31975,9 +39113,48 @@ void desk_clock_set(const struct desk_clock_state *st)
 
 /* ---- the light ---- */
 
-/* the colour they light: the clock's red, unless what is being drawn with
- * them is something else's (the viewfinder's green) */
+/* Each light the display can be lit with (clock-parts.h DESK_CKD_*, lit as DESK_CKD_RGB has it): its
+ * segments unlit, as they show behind the glass, and how much; the dark of the window round them; the
+ * glow it throws on its case in the dark; the light behind the keys' print as a hand nears, and the
+ * lamp in a key whose page is up, lit and not. Red is as it was made. */
+static const struct ck_light {
+	double ghost[3], ghost_a, window[3], glow[3], key[3], lamp[3], lamp_off[3];
+} CK_LIGHT[DESK_CKD_COUNT] = {
+	{ { 0.60, 0.10, 0.06 }, 0.13, { 0.055, 0.018, 0.016 }, { 1.00, 0.16, 0.07 }, { 1.00, 0.62, 0.30 },
+		{ 1.00, 0.36, 0.20 }, { 0.28, 0.06, 0.04 } },
+	{ { 0.60, 0.33, 0.06 }, 0.12, { 0.052, 0.032, 0.012 }, { 1.00, 0.52, 0.08 }, { 1.00, 0.70, 0.32 },
+		{ 1.00, 0.66, 0.20 }, { 0.30, 0.17, 0.03 } },
+	{ { 0.17, 0.48, 0.10 }, 0.11, { 0.020, 0.044, 0.018 }, { 0.32, 1.00, 0.20 }, { 0.66, 1.00, 0.52 },
+		{ 0.50, 1.00, 0.38 }, { 0.09, 0.24, 0.06 } },
+	{ { 0.10, 0.22, 0.58 }, 0.15, { 0.014, 0.022, 0.058 }, { 0.22, 0.46, 1.00 }, { 0.58, 0.74, 1.00 },
+		{ 0.42, 0.64, 1.00 }, { 0.06, 0.12, 0.30 } },
+	/* a fluorescent display's unlit segments are the grey of the phosphor behind the grid */
+	{ { 0.36, 0.46, 0.45 }, 0.15, { 0.010, 0.030, 0.034 }, { 0.30, 1.00, 0.80 }, { 0.66, 1.00, 0.92 },
+		{ 0.52, 1.00, 0.88 }, { 0.10, 0.24, 0.21 } },
+};
+
+/* the colour they light: the clock's, unless what is being drawn with them is something else's (the
+ * viewfinder's green); and the rest of the clock's light */
 static double g_led_rgb[3] = { 1.00, 0.22, 0.11 };
+static const struct ck_light *g_led = &CK_LIGHT[DESK_CKD_RED];
+
+void desk_clock_set_face(int display, const int keys[DESK_CLOCK_KEYS], bool seconds, bool colon_beats)
+{
+	g_ck_display = display >= 0 && display < DESK_CKD_COUNT ? display : DESK_CKD_RED;
+	g_led = &CK_LIGHT[g_ck_display];
+	memcpy(g_led_rgb, DESK_CKD_RGB[g_ck_display], sizeof g_led_rgb);
+	unsigned seen = 0;
+	bool ok = keys != NULL;
+	for (int i = 0; ok && i < DESK_CLOCK_KEYS; i++) {
+		ok = keys[i] >= 0 && keys[i] < DESK_CKK_COUNT && !((seen >> keys[i]) & 1u);
+		if (ok) {
+			seen |= 1u << keys[i];
+		}
+	}
+	memcpy(g_ck_keys, ok ? keys : DESK_CKK_MADE, sizeof g_ck_keys);
+	g_ck_seconds = seconds;
+	g_ck_colon_beats = colon_beats;
+}
 
 static void led_on(cairo_t *cr, double a)
 {
@@ -31990,7 +39167,8 @@ static bool g_led_lit_only;
 
 static void led_ghost(cairo_t *cr)
 {
-	cairo_set_source_rgba(cr, 0.60, 0.10, 0.06, g_led_lit_only ? 0.0 : 0.13);
+	cairo_set_source_rgba(cr, g_led->ghost[0], g_led->ghost[1], g_led->ghost[2],
+		g_led_lit_only ? 0.0 : g_led->ghost_a);
 }
 
 /* A lit shape, filled from the current path: a soft halo round it first,
@@ -32825,6 +40003,8 @@ void desk_draw_finder_count(cairo_t *cr, int left, bool lit, double pt)
 
 #include "camera-map.h"
 #include "camera-top.h"
+#include "camera-flash.h"
+#include "camera-fire.h"
 
 #define CAM_INSET 8     /* a piece laid over the camera, this far in from its edges */
 
@@ -33049,10 +40229,10 @@ static void cam_count(cairo_t *cr, double s, int count)
 	desk_font_select(cr, DESK_FONT_ENGRAVE, num, true, false);
 	cairo_set_font_size(cr, CAMERA_COUNT_RX * 0.95);
 	cairo_text_extents_t te;
-	cairo_text_extents(cr, num, &te);
+	desk_text_extents(cr, num, &te);
 	cairo_move_to(cr, -te.x_bearing - te.width * 0.5, -te.y_bearing - te.height * 0.5);
 	cairo_set_source_rgba(cr, 0.93, 0.92, 0.88, 0.92);
-	cairo_show_text(cr, num);
+	desk_text_show(cr, num);
 	cairo_restore(cr);
 }
 
@@ -33167,6 +40347,122 @@ void desk_finder_camera_eyepiece(double *x, double *y, double *w, double *h)
 	*y = CAMERA_EYE_Y;
 	*w = CAMERA_EYE_W;
 	*h = CAMERA_EYE_H;
+}
+
+/* The flash on the shoe (camera-flash.png, its shadow on the prism in it):
+ * read the first time it is wanted; NULL if it could not be. */
+static pthread_once_t g_cam_flash_once = PTHREAD_ONCE_INIT;
+static cairo_surface_t *g_cam_flash;
+
+static void cam_flash_load(void)
+{
+	g_cam_flash = cam_picture("camera-flash.png");
+}
+
+void desk_draw_finder_flash(cairo_t *cr, double s, bool ready)
+{
+	pthread_once(&g_cam_flash_once, cam_flash_load);
+	if (!g_cam_flash || s <= 0.0) {
+		return;
+	}
+	cairo_save(cr);
+	cairo_scale(cr, s / CAMERA_PX, s / CAMERA_PX);
+	cairo_set_source_surface(cr, g_cam_flash, CAMERA_FLASH_X * CAMERA_PX, CAMERA_FLASH_Y * CAMERA_PX);
+	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+	cairo_paint(cr);
+	cairo_restore(cr);
+	if (!ready) {
+		return;
+	}
+	/* its lamp lit: red, hot in the middle, and a little of it on the
+	 * black round its bezel */
+	double x = CAMERA_FLASH_LAMP_X * s, y = CAMERA_FLASH_LAMP_Y * s, r = CAMERA_FLASH_LAMP_R * s;
+	cairo_pattern_t *g = cairo_pattern_create_radial(x - r * 0.25, y - r * 0.25, 0.0, x, y, r * 2.6);
+	cairo_pattern_add_color_stop_rgba(g, 0.00, 1.00, 0.72, 0.60, 1.00);
+	cairo_pattern_add_color_stop_rgba(g, 0.16, 1.00, 0.26, 0.14, 0.98);
+	cairo_pattern_add_color_stop_rgba(g, 0.36, 0.86, 0.07, 0.04, 0.80);
+	cairo_pattern_add_color_stop_rgba(g, 0.56, 0.62, 0.03, 0.02, 0.20);
+	cairo_pattern_add_color_stop_rgba(g, 1.00, 0.40, 0.02, 0.01, 0.00);
+	cairo_set_source(cr, g);
+	cairo_arc(cr, x, y, r * 2.6, 0.0, 2.0 * M_PI);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+}
+
+double desk_finder_flash_up(void)
+{
+	return CAMERA_FLASH_UP;
+}
+
+/* The light the flash adds (camera-fire.png, camera-beam.png): read the
+ * first time it is wanted; NULL if it could not be. */
+static pthread_once_t g_cam_fire_once = PTHREAD_ONCE_INIT;
+static cairo_surface_t *g_cam_fire, *g_cam_beam;
+
+static void cam_fire_load(void)
+{
+	g_cam_fire = cam_picture("camera-fire.png");
+	g_cam_beam = cam_picture("camera-beam.png");
+}
+
+/* A picture of light, painted to fill cr's own, and its alpha left 0: its
+ * colour is what it adds (blended as pictures are, over: what is under it
+ * kept all of, and this added to it). */
+static void cam_light_fill(cairo_t *cr, cairo_surface_t *pic)
+{
+	cairo_surface_t *sf = cairo_get_target(cr);
+	int w = cairo_image_surface_get_width(sf), h = cairo_image_surface_get_height(sf);
+	if (!pic || w < 1 || h < 1) {
+		return;
+	}
+	double pw = cairo_image_surface_get_width(pic), ph = cairo_image_surface_get_height(pic);
+	cairo_save(cr);
+	cairo_scale(cr, w / pw, h / ph);
+	cairo_set_source_surface(cr, pic, 0, 0);
+	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+	cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_paint(cr);
+	cairo_restore(cr);
+	cairo_surface_flush(sf);
+	unsigned char *data = cairo_image_surface_get_data(sf);
+	int stride = cairo_image_surface_get_stride(sf);
+	for (int y = 0; y < h; y++) {
+		uint32_t *row = (uint32_t *)(void *)(data + (size_t)y * (size_t)stride);
+		for (int x = 0; x < w; x++) {
+			row[x] &= 0x00ffffffu;
+		}
+	}
+	cairo_surface_mark_dirty(sf);
+}
+
+double desk_finder_fire_y(void)
+{
+	return CAMERA_FIRE_Y;
+}
+
+void desk_finder_fire_size(double s, int *w, int *h)
+{
+	*w = (int)ceil(DESK_FINDER_CAMERA_W * s);
+	*h = (int)ceil((DESK_FINDER_CAMERA_H - CAMERA_FIRE_Y) * s);
+}
+
+void desk_draw_finder_fire(cairo_t *cr, double s)
+{
+	(void)s;
+	pthread_once(&g_cam_fire_once, cam_fire_load);
+	cam_light_fill(cr, g_cam_fire);
+}
+
+double desk_finder_beam_cm(void)
+{
+	return CAMERA_BEAM_CM;
+}
+
+void desk_draw_finder_beam(cairo_t *cr)
+{
+	pthread_once(&g_cam_fire_once, cam_fire_load);
+	cam_light_fill(cr, g_cam_beam);
 }
 
 /* ---- the dot matrix ---- */
@@ -33386,7 +40682,9 @@ static void kept_draw(cairo_t *cr, const char *key, double x, double y, double x
 	int pw = (int)ceil((x0 + w) * sc) + 1 + KEPT_M - px;
 	int ph = (int)ceil((y0 + h) * sc) + 1 + KEPT_M - py;
 	char full[300];
-	snprintf(full, sizeof full, "%s|%.5f|%g|%g|%d|%d|%d|%d", key, sc, fx, fy, px, py, pw, ph);
+	/* (and the light they are lit with: the clock's can be another) */
+	snprintf(full, sizeof full, "%s|%.5f|%g|%g|%d|%d|%d|%d|%.3f,%.3f,%.3f|%d", key, sc, fx, fy, px, py, pw, ph,
+		g_led_rgb[0], g_led_rgb[1], g_led_rgb[2], (int)(g_led - CK_LIGHT));
 	struct kept *k = NULL, *old = &g_kept[0];
 	for (int i = 0; i < KEPT_N && !k; i++) {
 		if (g_kept[i].img && strcmp(g_kept[i].key, full) == 0) {
@@ -33506,7 +40804,7 @@ static void font_kept(cairo_t *cr, const void *arg)
 	desk_font_select(cr, DESK_FONT_ENGRAVE, a->s, true, false);
 	cairo_set_font_size(cr, a->fs);
 	cairo_move_to(cr, 0.0, 0.0);
-	cairo_text_path(cr, a->s);
+	desk_text_path(cr, a->s);
 	led_fill_path(cr, a->lit);
 }
 
@@ -33528,11 +40826,11 @@ static double led_text(cairo_t *cr, const char *s, double x, double y, double si
 	double fs = size * 1.25;
 	cairo_set_font_size(cr, fs);
 	cairo_text_extents_t ext;
-	cairo_text_extents(cr, s, &ext);
+	desk_text_extents(cr, s, &ext);
 	if (ext.x_advance > max_w && ext.x_advance > 0) {
 		fs *= max_w / ext.x_advance;
 		cairo_set_font_size(cr, fs);
-		cairo_text_extents(cr, s, &ext);
+		desk_text_extents(cr, s, &ext);
 	}
 	double tx = align == 0 ? x - ext.x_advance * 0.5 : align > 0 ? x - ext.x_advance : x;
 	double ty = y + size * 0.5 - (ext.y_bearing + ext.height * 0.5);
@@ -33761,9 +41059,10 @@ static void clk_page_time(cairo_t *cr, const struct tm *tmv, double lit)
 		dots_text(cr, tmv->tm_hour < 12 ? "AM" : "PM", px, ty + 1.0, 1.1, -1,
 			lit * (tmv->tm_hour < 12 ? 0.55 : 1.0));
 	}
-	/* the colon, which beats -- in 2D, which has no seconds, it stays lit */
+	/* the colon, which beats -- in 2D, which has no seconds, it stays lit; and on a clock made to
+	 * keep it lit (clock_colon = steady) */
 	bool flat = desk_gfx_level() == DESK_GFX_2D;
-	bool beat = flat || (tmv->tm_sec & 1) == 0;
+	bool beat = flat || !g_ck_colon_beats || (tmv->tm_sec & 1) == 0;
 	double cx = tx + 2 * (dw + 7.0) - 1.5 + dh * 0.05;
 	for (int k = 0; k < 2; k++) {
 		cairo_arc(cr, cx, ty + dh * (k ? 0.70 : 0.30), 2.6, 0, 2 * M_PI);
@@ -33786,7 +41085,7 @@ static void clk_page_time(cairo_t *cr, const struct tm *tmv, double lit)
 	if (g_clk.mic >= 0) {
 		clk_mic(cr, bx0 + bw0 - 5.0, ty + 8.0, 12.0, g_clk.mic > 0, lit);
 	}
-	if (!flat) {
+	if (!flat && g_ck_seconds) {
 		double sh = 18.0, sw = 9.5, sx = bx0 + bw0 - (2.0 * sw + 3.5);
 		for (int i = 0; i < 2; i++) {
 			struct seg_box sb = { sx + i * (sw + 3.5), ty + dh - sh, sw, sh, sh * 0.10 };
@@ -33932,7 +41231,7 @@ static int med_title_cols(const char *t, bool dots)
 	cairo_t *cr = cairo_create(sf);
 	med_font(cr);
 	cairo_text_extents_t ext;
-	cairo_text_extents(cr, t, &ext);
+	desk_text_extents(cr, t, &ext);
 	cairo_destroy(cr);
 	cairo_surface_destroy(sf);
 	snprintf(last, sizeof last, "%s", t);
@@ -34010,7 +41309,7 @@ static void med_lit_font(cairo_t *cr, const void *arg)
 	med_font(cr);
 	cairo_new_path(cr);
 	cairo_move_to(cr, 0.0, 0.0);
-	cairo_text_path(cr, a->t);
+	desk_text_path(cr, a->t);
 	led_fill_path(cr, a->lit);
 }
 
@@ -34036,7 +41335,7 @@ static void med_title_row(cairo_t *cr, const char *t, bool dots, double x, doubl
 		cairo_save(cr);
 		med_font(cr);
 		cairo_text_extents_t ext;
-		cairo_text_extents(cr, t, &ext);
+		desk_text_extents(cr, t, &ext);
 		cairo_restore(cr);
 		ty = 7.0 * MED_TP * 0.5 - (ext.y_bearing + ext.height * 0.5);
 		x0 = ext.x_bearing;
@@ -34385,9 +41684,400 @@ static void clk_page_pc(cairo_t *cr, double lit)
 
 /* ---- the keys ---- */
 
+/* ---- WORLD: the time in three towns elsewhere (2026-12-16) ----
+ *
+ * Three columns, as the PC page has five: each town's name, a sun or a moon by whether it is day there,
+ * the time there, and under it the day of the week there and how far ahead of here it is. What the
+ * town's zone says is the compositor's to read (zones.c): g_clk.world_*. */
+static const char *const CK_WDAY[4][7] = {
+	{ "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" },
+	{ "DOM", "LUN", "MAR", "MIE", "JUE", "VIE", "SAB" },
+	{ "DIM", "LUN", "MAR", "MER", "JEU", "VEN", "SAM" },
+	{ "SO", "MO", "DI", "MI", "DO", "FR", "SA" },
+};
+
+/* a moon, two days past its first quarter: a disc with a bite out of it */
+static void clk_moon(cairo_t *cr, double cx, double cy, double r, double lit)
+{
+	cairo_save(cr);
+	cairo_new_path(cr);
+	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
+	cairo_new_sub_path(cr);
+	cairo_arc_negative(cr, cx + r * 0.62, cy - r * 0.30, r * 0.86, 2 * M_PI, 0);
+	cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+	cairo_clip(cr);
+	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
+	led_fill_path(cr, lit * 0.9);
+	cairo_restore(cr);
+}
+
+_Static_assert(DESK_CK_TOWNS == DESK_CLOCK_TOWNS, "the WORLD page's towns, as many as the clock's state has");
+
+static void clk_page_world(cairo_t *cr, time_t now, double lit)
+{
+	static const double COL[] = { 8.0, 124.0, 240.0, 356.0 };
+	double x = CLK_WX, y = CLK_WY;
+	for (int i = 1; i < DESK_CK_TOWNS; i++) {
+		cairo_rectangle(cr, x + COL[i] - 6.5, y + 7.0, 1.0, CLK_WH - 14.0);
+	}
+	led_ghost(cr);
+	cairo_fill(cr);
+	enum desk_lang l = desk_lang_get();
+	int wl = l == DESK_LANG_ES ? 1 : l == DESK_LANG_FR ? 2 : l == DESK_LANG_DE ? 3 : 0;
+	for (int k = 0; k < DESK_CK_TOWNS; k++) {
+		double cx = x + COL[k], cw = COL[k + 1] - COL[k] - 14.0;
+		const char *name = g_clk.world_name[k][0] ? g_clk.world_name[k] : "----";
+		dots_text(cr, name, cx, y + 5.0, 1.15, -1, lit * 0.85);
+		if (!g_clk.world_ok[k]) {
+			seg7_text(cr, "----", cx, y + 17.0, 14.0, 24.0, 4.0, lit * 0.5);
+			dots_text(cr, "NO ZONE", cx, y + 49.0, 1.0, -1, lit * 0.6);
+			continue;
+		}
+		time_t there_t = now + (time_t)g_clk.world_off[k];
+		struct tm there;
+		gmtime_r(&there_t, &there);
+		/* day or night there */
+		if (there.tm_hour >= 6 && there.tm_hour < 18) {
+			clk_sun(cr, cx + cw - 4.0, y + 8.5, 4.2, lit * 0.9);
+		} else {
+			clk_moon(cr, cx + cw - 4.0, y + 8.5, 4.2, lit);
+		}
+		int hour = there.tm_hour;
+		if (g_clock_12h) {
+			hour = hour % 12 ? hour % 12 : 12;
+		}
+		double dw = 14.0, dh = 24.0, gap = 4.0, ty = y + 17.0;
+		for (int i = 0; i < 4; i++) {
+			int v = i < 2 ? hour : there.tm_min;
+			int d = i % 2 ? v % 10 : v / 10;
+			if (g_clock_12h && i == 0 && d == 0) {
+				d = -1;
+			}
+			struct seg_box b = { cx + i * (dw + gap) + (i >= 2 ? 6.0 : 0.0), ty, dw, dh, dh * 0.10 };
+			seg7_digit(cr, &b, d, lit);
+		}
+		double colon = cx + 2 * (dw + gap) - 1.5;
+		for (int i = 0; i < 2; i++) {
+			cairo_arc(cr, colon, ty + dh * (i ? 0.70 : 0.30), 1.7, 0, 2 * M_PI);
+			led_fill_path(cr, lit);
+		}
+		if (g_clock_12h) {
+			dots_text(cr, there.tm_hour < 12 ? "AM" : "PM", cx + 4 * (dw + gap) + 6.0, ty + 1.0, 0.9, -1,
+				lit * 0.8);
+		}
+		/* the day there, and how far ahead of here */
+		long diff = (g_clk.world_off[k] - g_clk.world_here) / 60;
+		char off[40];
+		long ad = labs(diff);
+		if (ad % 60) {
+			snprintf(off, sizeof off, "%c%ld:%02ld", diff < 0 ? '-' : '+', ad / 60, ad % 60);
+		} else {
+			snprintf(off, sizeof off, "%c%ldH", diff < 0 ? '-' : '+', ad / 60);
+		}
+		dots_text(cr, CK_WDAY[wl][there.tm_wday % 7], cx, y + 49.0, 1.0, -1, lit * 0.85);
+		dots_text(cr, off, cx + cw, y + 49.0, 1.0, 1, lit * 0.85);
+	}
+}
+
+/* ---- TIMER: a kitchen timer (2026-12-16) ----
+ *
+ * How long is left, large, as the time is; what it is doing and a row of blocks for how much is left;
+ * and two marks to press: go (or hold, while it runs) and back to the time it was set for. Turned up
+ * and down a minute at a time by the wheel. Done, it rings and blinks until it is pressed. */
+#define TMR_BX 270.0     /* the two marks to press, from the display's left */
+#define TMR_BW 36.0
+#define TMR_BGAP 6.0
+#define TMR_BY 22.0
+#define TMR_BH 24.0
+
+static void tmr_button(cairo_t *cr, int which, double lit)
+{
+	double bx = TMR_BX + which * (TMR_BW + TMR_BGAP), cx = CLK_WX + bx + TMR_BW * 0.5;
+	double cy = CLK_WY + TMR_BY + TMR_BH * 0.5;
+	bool hot = g_clk.media_hot == which, down = g_clk.media_down == which;
+	if (hot || down) {
+		cairo_save(cr);
+		desk_rounded_path(cr, CLK_WX + bx + 1.0, CLK_WY + TMR_BY, TMR_BW - 2.0, TMR_BH, 3.0);
+		if (down) {
+			led_on(cr, 0.16 * lit);
+			cairo_fill_preserve(cr);
+		}
+		led_on(cr, (down ? 0.75 : 0.45) * lit);
+		cairo_set_line_width(cr, 1.1);
+		cairo_stroke(cr);
+		cairo_restore(cr);
+	}
+	cairo_new_path(cr);
+	double h = 6.0;
+	bool can = true;
+	if (which == DESK_TIMER_GO) {
+		if (g_clk.timer_state == DESK_TIMER_RUNNING) {
+			cairo_rectangle(cr, cx - 5.2, cy - h, 3.8, 2.0 * h);
+			cairo_rectangle(cr, cx + 1.4, cy - h, 3.8, 2.0 * h);
+		} else {
+			cairo_move_to(cr, cx - 4.4, cy - h - 0.5);
+			cairo_line_to(cr, cx + 6.0, cy);
+			cairo_line_to(cr, cx - 4.4, cy + h + 0.5);
+			cairo_close_path(cr);
+		}
+		can = g_clk.timer_set > 0;
+	} else {
+		/* back to the start: a square, as a tape's stop */
+		cairo_rectangle(cr, cx - 5.0, cy - 5.0, 10.0, 10.0);
+		can = g_clk.timer_state != DESK_TIMER_STOPPED
+			|| (int)ceil(g_clk.timer_left - 1e-6) != g_clk.timer_set;
+	}
+	if (can) {
+		led_fill_path(cr, down ? lit : lit * 0.95);
+	} else {
+		led_ghost(cr);
+		cairo_fill(cr);
+	}
+}
+
+static void clk_page_timer(cairo_t *cr, double lit)
+{
+	double x = CLK_WX, y = CLK_WY;
+	int st = g_clk.timer_state;
+	int left = (int)ceil(fmax(g_clk.timer_left, 0.0) - 1e-6);
+	if (left > 99 * 60 + 59) {
+		left = 99 * 60 + 59;
+	}
+	/* rung: 00:00, blinking */
+	bool dark = st == DESK_TIMER_RINGING && fmod(g_clk.now, 0.5) >= 0.25;
+	char mmss[24];
+	snprintf(mmss, sizeof mmss, "%02d%02d", left / 60, left % 60);
+	double dh = 44.0, dw = 23.0;
+	double tx = x + 12.0, ty = y + (CLK_WH - dh) * 0.5;
+	for (int i = 0; i < 4; i++) {
+		struct seg_box b = { tx + i * (dw + 7.0) + (i >= 2 ? 11.0 : 0.0), ty, dw, dh, dh * 0.10 };
+		seg7_digit(cr, &b, dark ? -1 : mmss[i] - '0', lit);
+	}
+	double cx = tx + 2 * (dw + 7.0) - 1.5 + dh * 0.05;
+	for (int k = 0; k < 2; k++) {
+		cairo_arc(cr, cx, ty + dh * (k ? 0.70 : 0.30), 2.6, 0, 2 * M_PI);
+		/* held, the colon blinks; running, it stays */
+		if (!dark && !(st == DESK_TIMER_HELD && fmod(g_clk.now, 1.0) >= 0.55)) {
+			led_fill_path(cr, lit);
+		} else {
+			led_ghost(cr);
+			cairo_fill(cr);
+		}
+	}
+	/* what it is doing, and how much is left of what it was set for */
+	static const char *const WORD[4] = { "SET", "RUN", "HOLD", "DONE" };
+	double mx = x + 160.0;
+	seg14_text(cr, WORD[st < 0 || st > 3 ? 0 : st], mx, y + 8.0, 11.0, 18.0, 3.0,
+		st == DESK_TIMER_RINGING && dark ? lit * 0.4 : lit);
+	double frac = g_clk.timer_set > 0 ? fmin(fmax(g_clk.timer_left, 0.0) / g_clk.timer_set, 1.0) : 0.0;
+	clk_blocks(cr, mx, y + 36.0, 92.0, 7.0, 12, st == DESK_TIMER_STOPPED ? 1.0 : frac, lit, false);
+	char of[24];
+	snprintf(of, sizeof of, "OF %d:%02d", g_clk.timer_set / 60, g_clk.timer_set % 60);
+	dots_text(cr, of, mx, y + 49.0, 1.0, -1, lit * 0.7);
+	for (int i = 0; i < 2; i++) {
+		tmr_button(cr, i, lit);
+	}
+}
+
+/* ---- ALARM: an alarm clock's (2026-12-16) ----
+ *
+ * The time it is set for, large, as the time is -- dim while it is off, blinking while it rings; what it
+ * is doing, and how long until it rings; and two marks to press: the bell (on and off, and quiet while it
+ * rings) and the snooze. Its hours and its minutes are turned by the wheel over them; the time itself
+ * pressed is the bell. It rings every day at that time. */
+#define ALM_SPLIT 72.0   /* from the display's left: the wheel over its hours left of this, its minutes right */
+
+/* a bell, its mouth down, the clapper under it: centred on cx, cy, s across */
+static void alm_bell_path(cairo_t *cr, double cx, double cy, double s)
+{
+	double r = s * 0.5;
+	cairo_move_to(cr, cx - r, cy + 0.46 * r);
+	cairo_curve_to(cr, cx - 0.70 * r, cy + 0.30 * r, cx - 0.78 * r, cy - 0.20 * r, cx - 0.66 * r, cy - 0.52 * r);
+	cairo_curve_to(cr, cx - 0.52 * r, cy - 0.92 * r, cx + 0.52 * r, cy - 0.92 * r, cx + 0.66 * r, cy - 0.52 * r);
+	cairo_curve_to(cr, cx + 0.78 * r, cy - 0.20 * r, cx + 0.70 * r, cy + 0.30 * r, cx + r, cy + 0.46 * r);
+	cairo_line_to(cr, cx + r, cy + 0.62 * r);
+	cairo_line_to(cr, cx - r, cy + 0.62 * r);
+	cairo_close_path(cr);
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, cx, cy + 0.84 * r, 0.20 * r, 0, 2 * M_PI);
+	/* and the knob it hangs from */
+	cairo_new_sub_path(cr);
+	cairo_rectangle(cr, cx - 0.12 * r, cy - 1.06 * r, 0.24 * r, 0.22 * r);
+}
+
+/* a Z, as the snooze is marked: its top and foot, and the stroke across */
+static void alm_z_path(cairo_t *cr, double x, double y, double w, double h, double t)
+{
+	cairo_rectangle(cr, x, y, w, t);
+	cairo_rectangle(cr, x, y + h - t, w, t);
+	cairo_move_to(cr, x + w - t * 1.25, y + t);
+	cairo_line_to(cr, x + w, y + t);
+	cairo_line_to(cr, x + t * 1.25, y + h - t);
+	cairo_line_to(cr, x, y + h - t);
+	cairo_close_path(cr);
+}
+
+static void alm_button(cairo_t *cr, int which, double lit)
+{
+	double bx = TMR_BX + which * (TMR_BW + TMR_BGAP), cx = CLK_WX + bx + TMR_BW * 0.5;
+	double cy = CLK_WY + TMR_BY + TMR_BH * 0.5;
+	int st = g_clk.alarm_state;
+	bool can = which == DESK_ALARM_BELL || st == DESK_ALARM_RINGING || st == DESK_ALARM_SNOOZED;
+	bool hot = can && g_clk.media_hot == which, down = can && g_clk.media_down == which;
+	if (hot || down) {
+		cairo_save(cr);
+		desk_rounded_path(cr, CLK_WX + bx + 1.0, CLK_WY + TMR_BY, TMR_BW - 2.0, TMR_BH, 3.0);
+		if (down) {
+			led_on(cr, 0.16 * lit);
+			cairo_fill_preserve(cr);
+		}
+		led_on(cr, (down ? 0.75 : 0.45) * lit);
+		cairo_set_line_width(cr, 1.1);
+		cairo_stroke(cr);
+		cairo_restore(cr);
+	}
+	cairo_new_path(cr);
+	bool on;
+	if (which == DESK_ALARM_BELL) {
+		/* ringing, the bell swings */
+		double sway = st == DESK_ALARM_RINGING ? sin(g_clk.now * 2.0 * M_PI * 4.0) * 0.20 : 0.0;
+		cairo_save(cr);
+		cairo_translate(cr, cx, cy - 5.0);
+		cairo_rotate(cr, sway);
+		alm_bell_path(cr, 0.0, 5.0, 13.0);
+		cairo_restore(cr);
+		/* (off, it shows low: there to be pressed, a bell that will not ring) */
+		if (st == DESK_ALARM_OFF) {
+			led_fill_path(cr, (down ? 0.7 : hot ? 0.55 : 0.36) * lit);
+			return;
+		}
+		on = true;
+	} else {
+		alm_z_path(cr, cx - 6.5, cy - 5.5, 7.0, 8.0, 1.5);
+		alm_z_path(cr, cx + 1.5, cy - 1.0, 5.0, 6.0, 1.3);
+		on = can;
+	}
+	if (on) {
+		led_fill_path(cr, down ? lit : lit * 0.95);
+	} else {
+		led_ghost(cr);
+		cairo_fill(cr);
+	}
+}
+
+static void clk_page_alarm(cairo_t *cr, double lit)
+{
+	double x = CLK_WX, y = CLK_WY;
+	int st = g_clk.alarm_state, at = g_clk.alarm_minute;
+	if (at < 0 || at >= 24 * 60) {
+		at = 7 * 60;
+	}
+	int hour = at / 60, min = at % 60;
+	if (g_clock_12h) {
+		hour = hour % 12 ? hour % 12 : 12;
+	}
+	/* ringing: blinking; off: dim, a time it will not ring at */
+	bool dark = st == DESK_ALARM_RINGING && fmod(g_clk.now, 0.5) >= 0.25;
+	double dl = st == DESK_ALARM_OFF ? lit * 0.42 : lit;
+	double dh = 44.0, dw = 23.0;
+	double tx = x + 12.0, ty = y + (CLK_WH - dh) * 0.5;
+	for (int i = 0; i < 4; i++) {
+		int v = i < 2 ? hour : min;
+		int d = i % 2 ? v % 10 : v / 10;
+		if (g_clock_12h && i == 0 && d == 0) {
+			d = -1;
+		}
+		struct seg_box b = { tx + i * (dw + 7.0) + (i >= 2 ? 11.0 : 0.0), ty, dw, dh, dh * 0.10 };
+		seg7_digit(cr, &b, dark ? -1 : d, dl);
+	}
+	double cx = tx + 2 * (dw + 7.0) - 1.5 + dh * 0.05;
+	for (int k = 0; k < 2; k++) {
+		cairo_arc(cr, cx, ty + dh * (k ? 0.70 : 0.30), 2.6, 0, 2 * M_PI);
+		if (!dark) {
+			led_fill_path(cr, dl);
+		} else {
+			led_ghost(cr);
+			cairo_fill(cr);
+		}
+	}
+	/* what it is doing, and when it rings */
+	static const char *const WORD[4] = { "OFF", "ON", "RING", "SNOOZE" };
+	double mx = x + 160.0;
+	seg14_text(cr, WORD[st < 0 || st > 3 ? 0 : st], mx, y + 8.0, 11.0, 18.0, 3.0,
+		st == DESK_ALARM_RINGING && dark ? lit * 0.4 : st == DESK_ALARM_OFF ? lit * 0.6 : lit);
+	if (g_clock_12h) {
+		dots_text(cr, at < 12 * 60 ? "AM" : "PM", mx, y + 34.0, 1.0, -1, dl * 0.8);
+	}
+	char when[32] = "";
+	if (st == DESK_ALARM_ON) {
+		/* how long until it rings, to the minute */
+		time_t now = time(NULL);
+		struct tm tm;
+		localtime_r(&now, &tm);
+		int here = tm.tm_hour * 60 + tm.tm_min;
+		int left = (at - here + 24 * 60) % (24 * 60);
+		if (left == 0) {
+			left = 24 * 60;
+		}
+		snprintf(when, sizeof when, "IN %dH %02dM", left / 60, left % 60);
+	} else if (st == DESK_ALARM_SNOOZED) {
+		int left = (int)ceil(fmax(g_clk.alarm_snooze, 0.0) - 1e-6);
+		snprintf(when, sizeof when, "AGAIN %d:%02d", left / 60, left % 60);
+	} else if (st == DESK_ALARM_OFF) {
+		snprintf(when, sizeof when, "EVERY DAY");
+	}
+	dots_text(cr, when, mx, y + 49.0, 1.0, -1, lit * (st == DESK_ALARM_OFF ? 0.45 : 0.7));
+	for (int i = 0; i < 2; i++) {
+		alm_button(cr, i, lit);
+	}
+}
+
+/* ---- the fluorescent display: the grid over the segments, the filaments across them ---- */
+static void vfd_grid(cairo_t *cr, const void *arg)
+{
+	(void)arg;
+	/* a fine mesh, two ways at a slant, darker than the phosphor */
+	cairo_set_line_width(cr, 0.42);
+	for (double d = -CLK_WH; d < CLK_WW + CLK_WH; d += 3.0) {
+		cairo_move_to(cr, d, 0.0);
+		cairo_line_to(cr, d + CLK_WH * 0.58, CLK_WH);
+		cairo_move_to(cr, d + CLK_WH * 0.58, 0.0);
+		cairo_line_to(cr, d, CLK_WH);
+	}
+	cairo_set_source_rgba(cr, 0.0, 0.02, 0.02, 0.40);
+	cairo_stroke(cr);
+	/* and three filaments across it, hair thin, on their springs at the ends */
+	for (int k = 0; k < 3; k++) {
+		double fy = 13.0 + k * 19.0;
+		cairo_move_to(cr, 3.0, fy);
+		cairo_line_to(cr, CLK_WW - 3.0, fy + 0.4);
+	}
+	cairo_set_line_width(cr, 0.45);
+	cairo_set_source_rgba(cr, 0.62, 0.52, 0.42, 0.22);
+	cairo_stroke(cr);
+}
+
+/* The keys' caps, as the case they stand in has them (clock-parts.h DESK_CKC_*): a dark moulding in
+ * the Bakelite and the teak, aluminium in the aluminium, ivory in the ivory -- top, middle and foot of
+ * the cap, the light along its top edge, and its print at rest. */
+static const struct ck_cap {
+	double top[3], mid[3], foot[3], edge, ink[3];
+	bool light;
+} CK_CAP[DESK_CKC_COUNT] = {
+	{ { 0.25, 0.24, 0.23 }, { 0.16, 0.155, 0.15 }, { 0.10, 0.095, 0.09 }, 0.16, { 0.84, 0.83, 0.80 }, false },
+	{ { 0.25, 0.225, 0.20 }, { 0.165, 0.145, 0.125 }, { 0.10, 0.088, 0.075 }, 0.16, { 0.86, 0.82, 0.74 },
+		false },
+	{ { 0.82, 0.83, 0.84 }, { 0.68, 0.69, 0.70 }, { 0.50, 0.51, 0.52 }, 0.42, { 0.17, 0.17, 0.18 }, true },
+	{ { 0.91, 0.87, 0.77 }, { 0.82, 0.78, 0.67 }, { 0.66, 0.62, 0.52 }, 0.36, { 0.27, 0.22, 0.16 }, true },
+};
+
+static int ck_case_now(void);
+
 static void clk_key(cairo_t *cr, int i)
 {
 	double kx = clk_key_x(i), ky = clk_key_y(i), kw = CLK_KW, kh = CLK_KH;
+	const struct ck_cap *cap = &CK_CAP[ck_case_now()];
+	const struct ck_light *L = g_led;
 	bool down = g_clk.pressed == i;
 	bool active = g_clk.mode == desk_clock_key_mode(i);
 	double glow = fmin(fmax(g_clk.glow[i], 0.0), 1.0);
@@ -34403,20 +42093,21 @@ static void clk_key(cairo_t *cr, int i)
 	if (wake > 0.01) {
 		cairo_pattern_t *sp = cairo_pattern_create_radial(kx + kw * 0.5, ky + kh * 0.5, kh * 0.4,
 			kx + kw * 0.5, ky + kh * 0.5, kw * 0.62);
-		cairo_pattern_add_color_stop_rgba(sp, 0.0, 1.0, 0.60, 0.28, 0.20 * wake + 0.30 * glow);
-		cairo_pattern_add_color_stop_rgba(sp, 1.0, 1.0, 0.62, 0.30, 0.0);
+		cairo_pattern_add_color_stop_rgba(sp, 0.0, L->key[0], L->key[1] - 0.02, L->key[2] - 0.02,
+			0.20 * wake + 0.30 * glow);
+		cairo_pattern_add_color_stop_rgba(sp, 1.0, L->key[0], L->key[1], L->key[2], 0.0);
 		cairo_set_source(cr, sp);
 		cairo_arc(cr, kx + kw * 0.5, ky + kh * 0.5, kw * 0.62, 0, 2 * M_PI);
 		cairo_fill(cr);
 		cairo_pattern_destroy(sp);
 	}
-	/* the cap: dark, a little rounded, lit along its top edge */
+	/* the cap: a little rounded, lit along its top edge */
 	desk_rounded_path(cr, kx, ky + dy, kw, kh - 1.0, 3.5);
 	cairo_pattern_t *g = cairo_pattern_create_linear(0, ky + dy, 0, ky + dy + kh);
 	double lift = down ? 0.0 : 0.035 * glow;
-	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.25 + lift, 0.24 + lift, 0.23 + lift);
-	cairo_pattern_add_color_stop_rgb(g, 0.45, 0.16 + lift, 0.155 + lift, 0.15 + lift);
-	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.10, 0.095, 0.09);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, cap->top[0] + lift, cap->top[1] + lift, cap->top[2] + lift);
+	cairo_pattern_add_color_stop_rgb(g, 0.45, cap->mid[0] + lift, cap->mid[1] + lift, cap->mid[2] + lift);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, cap->foot[0], cap->foot[1], cap->foot[2]);
 	cairo_set_source(cr, g);
 	cairo_fill_preserve(cr);
 	cairo_pattern_destroy(g);
@@ -34426,32 +42117,46 @@ static void clk_key(cairo_t *cr, int i)
 	if (!down) {
 		cairo_move_to(cr, kx + 4.0, ky + 1.0);
 		cairo_line_to(cr, kx + kw - 4.0, ky + 1.0);
-		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16 + 0.10 * glow);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cap->edge + 0.10 * glow);
 		cairo_stroke(cr);
 	}
-	/* the lamp in it: lit when its page is up */
+	/* the lamp in it: lit when its page is up -- and, a kitchen timer's, slowly while it runs
+	 * with another page up */
 	double lx = kx + 8.0, ly = ky + dy + (kh - 1.0) * 0.5;
+	double on = active ? 1.0 : 0.0;
+	if (!active && desk_clock_key_mode(i) == DESK_CLOCK_TIMER
+		&& (g_clk.timer_state == DESK_TIMER_RUNNING || g_clk.timer_state == DESK_TIMER_RINGING)) {
+		on = g_clk.timer_state == DESK_TIMER_RINGING ? (fmod(g_clk.now, 0.5) < 0.25 ? 1.0 : 0.0)
+			: (fmod(g_clk.now, 2.0) < 1.0 ? 0.7 : 0.0);
+	}
+	/* an alarm's: lit low while it is set, as the AL of an alarm clock is; blinking while it rings,
+	 * slowly while it sleeps */
+	if (!active && desk_clock_key_mode(i) == DESK_CLOCK_ALARM && g_clk.alarm_state != DESK_ALARM_OFF) {
+		on = g_clk.alarm_state == DESK_ALARM_RINGING ? (fmod(g_clk.now, 0.5) < 0.25 ? 1.0 : 0.0)
+			: g_clk.alarm_state == DESK_ALARM_SNOOZED ? (fmod(g_clk.now, 2.0) < 1.0 ? 0.7 : 0.0) : 0.38;
+	}
 	cairo_arc(cr, lx, ly, 2.4, 0, 2 * M_PI);
-	if (active) {
+	if (on > 0.0) {
 		cairo_pattern_t *lg = cairo_pattern_create_radial(lx, ly, 0.5, lx, ly, 6.0);
-		cairo_pattern_add_color_stop_rgba(lg, 0.0, 1.0, 0.35, 0.18, 0.9);
-		cairo_pattern_add_color_stop_rgba(lg, 1.0, 1.0, 0.25, 0.12, 0.0);
+		cairo_pattern_add_color_stop_rgba(lg, 0.0, L->lamp[0], L->lamp[1] - 0.01, L->lamp[2] - 0.02, 0.9);
+		cairo_pattern_add_color_stop_rgba(lg, 1.0, L->lamp[0], L->lamp[1] - 0.11, L->lamp[2] - 0.08, 0.0);
 		cairo_set_source(cr, lg);
-		cairo_paint_with_alpha(cr, 0.6);
+		cairo_paint_with_alpha(cr, 0.6 * on);
 		cairo_pattern_destroy(lg);
 		cairo_arc(cr, lx, ly, 2.4, 0, 2 * M_PI);
-		cairo_set_source_rgb(cr, 1.0, 0.36, 0.20);
+		cairo_set_source_rgb(cr, L->lamp[0], L->lamp[1], L->lamp[2]);
 	} else {
-		cairo_set_source_rgba(cr, 0.28, 0.06, 0.04, 0.9);
+		cairo_set_source_rgba(cr, L->lamp_off[0], L->lamp_off[1], L->lamp_off[2], 0.9);
 	}
 	cairo_fill(cr);
-	/* and what it does, printed on it -- lit from behind as a hand nears:
-	 * grey print on a dark key at rest, amber light through it awake */
+	/* and what it does, printed on it -- lit from behind as a hand nears: on a dark key, grey print at
+	 * rest and the light through it awake; on a light one, dark print that takes the light's colour */
 	double ink = 0.50 + 0.28 * wake + 0.22 * glow;
 	double warm = fmin(wake * 0.75 + glow * 0.45, 1.0);
-	const char *label = TR(CLK_KEY_NAME[i]);
+	const char *label = TR(DESK_CKK_WORDS[g_ck_keys[i]]);
 	desk_font_select(cr, DESK_FONT_ENGRAVE, label, true, false);
-	cairo_set_font_size(cr, 9.0);
+	double size = 9.0;
+	cairo_set_font_size(cr, size);
 	cairo_text_extents_t ext;
 	/* letter spaced, as a key is printed */
 	double spacing = 0.5, tw = 0.0;
@@ -34459,20 +42164,29 @@ static void clk_key(cairo_t *cr, int i)
 	/* a whole letter at a time: a Japanese one is three bytes */
 	for (const char *p = label; *p;) {
 		p += cal_letter(p, one);
-		cairo_text_extents(cr, one, &ext);
+		desk_text_extents(cr, one, &ext);
 		tw += ext.x_advance + (*p ? spacing : 0.0);
 	}
-	double tx = kx + 12.0 + (kw - 14.0 - tw) * 0.5, ty = ky + dy + (kh - 1.0) * 0.5 + 3.3;
-	if (warm > 0.02) {
+	/* a long word printed smaller, to fit between the lamp and the edge */
+	double room = kw - 15.0;
+	if (tw > room) {
+		double k = fmax(room / tw, 0.62);
+		size *= k;
+		spacing *= k;
+		tw *= k;
+		cairo_set_font_size(cr, size);
+	}
+	double tx = kx + 12.0 + (kw - 14.0 - tw) * 0.5, ty = ky + dy + (kh - 1.0) * 0.5 + 3.3 * size / 9.0;
+	if (warm > 0.02 && !cap->light) {
 		double gx = tx;
 		for (const char *p = label; *p;) {
 			p += cal_letter(p, one);
 			cairo_move_to(cr, gx, ty);
-			cairo_text_path(cr, one);
-			cairo_text_extents(cr, one, &ext);
+			desk_text_path(cr, one);
+			desk_text_extents(cr, one, &ext);
 			gx += ext.x_advance + spacing;
 		}
-		cairo_set_source_rgba(cr, 1.0, 0.62, 0.30, 0.42 * warm);
+		cairo_set_source_rgba(cr, L->key[0], L->key[1], L->key[2], 0.42 * warm);
 		cairo_set_line_width(cr, 2.8);
 		cairo_stroke(cr);
 	}
@@ -34480,11 +42194,23 @@ static void clk_key(cairo_t *cr, int i)
 	for (const char *p = label; *p;) {
 		p += cal_letter(p, one);
 		cairo_move_to(cr, gx, ty);
-		cairo_text_path(cr, one);
-		cairo_text_extents(cr, one, &ext);
+		desk_text_path(cr, one);
+		desk_text_extents(cr, one, &ext);
 		gx += ext.x_advance + spacing;
 	}
-	cairo_set_source_rgba(cr, 0.84 + 0.16 * warm, 0.83 - 0.07 * warm, 0.80 - 0.34 * warm, ink);
+	if (cap->light) {
+		/* (dark enough to read whatever the light) */
+		double k = warm * 0.65;
+		cairo_set_source_rgba(cr, cap->ink[0] + (L->lamp[0] * 0.55 - cap->ink[0]) * k,
+			cap->ink[1] + (L->lamp[1] * 0.55 - cap->ink[1]) * k,
+			cap->ink[2] + (L->lamp[2] * 0.55 - cap->ink[2]) * k, 0.78 + 0.22 * fmax(wake, glow));
+	} else if (g_ck_display == DESK_CKD_RED) {
+		/* (as it was made) */
+		cairo_set_source_rgba(cr, 0.84 + 0.16 * warm, 0.83 - 0.07 * warm, 0.80 - 0.34 * warm, ink);
+	} else {
+		cairo_set_source_rgba(cr, cap->ink[0] + (L->key[0] - cap->ink[0]) * warm,
+			cap->ink[1] + (L->key[1] - cap->ink[1]) * warm, cap->ink[2] + (L->key[2] - cap->ink[2]) * warm, ink);
+	}
 	cairo_fill(cr);
 	cairo_restore(cr);
 }
@@ -34505,6 +42231,28 @@ static void clk_page_boot(cairo_t *cr, double lit)
 	snprintf(pct, sizeof pct, "%3d", (int)floor(p * 100.0 + 1e-6));
 	double wd = seg7_text(cr, pct, x + 212.0, y + (CLK_WH - 44.0) * 0.5, 23.0, 44.0, 7.0, lit);
 	dots_text(cr, "%", x + 212.0 + wd + 6.0, y + 41.0, 2.0, -1, lit);
+}
+
+/* A volume or brightness key, a moment ago (2026-12-22): the whole display for it, laid out as the room's start is counted (clk_page_boot) -- what it is
+ * (VOLUME, MUTED or SCREEN) with the speaker or the sun after it, a row of blocks rising as far as it is up, and how
+ * far, large. Muted, the blocks and the figure stay where the volume is, dim. */
+static void clk_page_level(cairo_t *cr, double lit)
+{
+	double x = CLK_WX, y = CLK_WY;
+	double p = clampf(g_clk.level, 0.0, 1.0);
+	bool vol = g_clk.level_what == DESK_LEVEL_VOLUME, muted = vol && g_clk.level_muted;
+	double dim = muted ? lit * 0.35 : lit;
+	double ww = seg14_text(cr, vol ? (muted ? "MUTED" : "VOLUME") : "SCREEN", x + 14.0, y + 8.0, 12.0, 20.0, 3.0, lit);
+	if (vol) {
+		clk_speaker(cr, x + 14.0 + ww + 10.0, y + 6.0, 24.0, muted, lit);
+	} else {
+		clk_sun(cr, x + 14.0 + ww + 22.0, y + 18.0, 11.0, lit);
+	}
+	clk_blocks(cr, x + 14.0, y + 39.0, 180.0, 13.0, 24, p, dim, true);
+	char pct[8];
+	snprintf(pct, sizeof pct, "%3d", (int)lround(p * 100.0));
+	double wd = seg7_text(cr, pct, x + 212.0, y + (CLK_WH - 44.0) * 0.5, 23.0, 44.0, 7.0, dim);
+	dots_text(cr, "%", x + 212.0 + wd + 6.0, y + 41.0, 2.0, -1, dim);
 }
 
 /* A day kept: what it is, running along the glass as a sign does, and
@@ -34632,13 +42380,16 @@ static void gadget_clock(cairo_t *cr, double w, double h, time_t now)
 	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.7);
 	cairo_fill(cr);
 	desk_rounded_path(cr, x, y, CLK_WW, CLK_WH, 4.0);
-	cairo_set_source_rgb(cr, 0.055, 0.018, 0.016);
+	cairo_set_source_rgb(cr, g_led->window[0], g_led->window[1], g_led->window[2]);
 	cairo_fill_preserve(cr);
 	cairo_clip(cr);
 	double lit = 1.0;
-	switch (g_clk.boot >= 0.0 ? -1 : g_clk.show ? -2 : g_clk.mode) {
+	switch (g_clk.boot >= 0.0 ? -1 : g_clk.level_until > g_clk.now ? -3 : g_clk.show ? -2 : g_clk.mode) {
 	case -1:
 		clk_page_boot(cr, lit);
+		break;
+	case -3:
+		clk_page_level(cr, lit);
 		break;
 	case -2:
 		clk_page_show(cr, lit);
@@ -34652,6 +42403,15 @@ static void gadget_clock(cairo_t *cr, double w, double h, time_t now)
 	case DESK_CLOCK_PC:
 		clk_page_pc(cr, lit);
 		break;
+	case DESK_CLOCK_WORLD:
+		clk_page_world(cr, now, lit);
+		break;
+	case DESK_CLOCK_TIMER:
+		clk_page_timer(cr, lit);
+		break;
+	case DESK_CLOCK_ALARM:
+		clk_page_alarm(cr, lit);
+		break;
 	default:
 		if (g_clk.rec >= 0) {
 			clk_page_rec(cr, &tmv, lit);
@@ -34660,6 +42420,9 @@ static void gadget_clock(cairo_t *cr, double w, double h, time_t now)
 		}
 		break;
 	}
+	if (g_ck_display == DESK_CKD_VFD) {
+		kept_draw(cr, "vfdgrid", x, y, 0.0, 0.0, CLK_WW, CLK_WH, vfd_grid, NULL);
+	}
 	cairo_restore(cr);
 	draw_gloss_bar(cr, x, y, CLK_WW, CLK_WH, 4.0);
 
@@ -34667,6 +42430,323 @@ static void gadget_clock(cairo_t *cr, double w, double h, time_t now)
 		clk_key(cr, i);
 	}
 	cairo_restore(cr);
+}
+
+/* ---- the clock, seen for a moment where it is not in sight (2026-12-21) ----
+ *
+ * Over a window on the whole screen -- a film, a game -- and wherever else the clock is not to be
+ * seen, a volume or brightness key brings the desk's own clock to the top right of the screen for a moment, seen
+ * from the front: its case of what it is made (CK_MAT), its display in its own light (g_led) given whole to the
+ * level (clk_page_level: VOLUME or SCREEN, the blocks, the figure; 12/22); and its four keys as they are put
+ * together (clk_key). Since 12/22 only where the room is not there to bring the top of the desk down from (wm.c). Till then a slip of paper (wm.c, level_*).
+ * In points, DESK_LEVEL_CLOCK_W across, its shadow round it within DESK_LEVEL_MARGIN; inside, the face's own
+ * units, the case CLK_W + 24 by CLK_H + 20 of them round it. */
+#define LCK_CW (CLK_W + 24.0)
+#define LCK_CH (CLK_H + 20.0)
+
+/* the case round the face, of what it is made, w by h from x, y: its body, the grain or the brushing or the
+ * marbling, the coat's sheen along the top, the edges catching the light and the display's glow round it */
+static void level_clock_case(cairo_t *cr, const struct ck_mat *k, double x, double y, double w, double h,
+	unsigned seed)
+{
+	double r = 12.0;
+	/* its shadow, under and a little below */
+	for (int b = 6; b >= 1; b--) {
+		desk_rounded_path(cr, x - b * 1.6 + 1.0, y - b * 0.8 + 5.0, w + b * 3.2, h + b * 2.0, r + b);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.055);
+		cairo_fill(cr);
+	}
+	cairo_save(cr);
+	desk_rounded_path(cr, x, y, w, h, r);
+	cairo_clip(cr);
+	/* the body: the light colour high up, the dark low down -- lit from above, as on the desk */
+	double hi[3], lo[3];
+	for (int c = 0; c < 3; c++) {
+		/* (on the screen, a little brighter than the tracer's albedo: it has no lamp on it here) */
+		hi[c] = fmin(1.0, k->hi[c] * (k->metal > 0.5 ? 1.0 : 1.55) + 0.02);
+		lo[c] = fmin(1.0, k->lo[c] * (k->metal > 0.5 ? 0.92 : 1.35));
+	}
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, hi[0], hi[1], hi[2]);
+	cairo_pattern_add_color_stop_rgb(g, 0.55, (hi[0] + lo[0]) * 0.5, (hi[1] + lo[1]) * 0.5, (hi[2] + lo[2]) * 0.5);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, lo[0], lo[1], lo[2]);
+	cairo_set_source(cr, g);
+	cairo_paint(cr);
+	cairo_pattern_destroy(g);
+	unsigned rs = seed * 2654435761u + 0x9e3779b9u;
+	if (k->grain > 0.0) {
+		/* teak: the grain along its length, wandering */
+		cairo_set_line_width(cr, 1.1);
+		for (int i = 0; i < 34; i++) {
+			rs = rs * 1664525u + 1013904223u;
+			double gy = y + h * (i + 0.5) / 34.0, ph = (rs >> 8) % 628 / 100.0;
+			bool dark = (rs >> 20) & 1;
+			cairo_move_to(cr, x, gy);
+			for (double gx = x; gx <= x + w; gx += 12.0) {
+				cairo_line_to(cr, gx, gy + sin(gx * 0.021 + ph) * 2.4 + sin(gx * 0.07 + ph * 2.0) * 0.8);
+			}
+			cairo_set_source_rgba(cr, dark ? 0.0 : 1.0, dark ? 0.0 : 0.85, dark ? 0.0 : 0.6, dark ? 0.16 : 0.07);
+			cairo_stroke(cr);
+		}
+	}
+	if (k->brush > 0.0) {
+		/* aluminium: brushed along it, each line its own brightness */
+		cairo_set_line_width(cr, 0.7);
+		for (double by = y; by < y + h; by += 0.9) {
+			rs = rs * 1664525u + 1013904223u;
+			double a = (double)((rs >> 9) % 1000) / 1000.0;
+			cairo_move_to(cr, x, by);
+			cairo_line_to(cr, x + w, by);
+			cairo_set_source_rgba(cr, a > 0.5 ? 1.0 : 0.0, a > 0.5 ? 1.0 : 0.0, a > 0.5 ? 1.0 : 0.0,
+				0.035 + 0.05 * fabs(a - 0.5));
+			cairo_stroke(cr);
+		}
+	}
+	if (k->marble > 0.0) {
+		/* Bakelite and ivory: the marbling, a few soft clouds of the other colour */
+		for (int i = 0; i < 7; i++) {
+			rs = rs * 1664525u + 1013904223u;
+			double mx = x + w * ((rs >> 8) % 1000) / 1000.0, my = y + h * ((rs >> 18) % 1000) / 1000.0;
+			double mr = h * (0.35 + ((rs >> 4) % 100) / 100.0 * 0.6);
+			cairo_pattern_t *rg = cairo_pattern_create_radial(mx, my, 0, mx, my, mr);
+			double *c = (i & 1) ? hi : lo;
+			cairo_pattern_add_color_stop_rgba(rg, 0.0, c[0], c[1], c[2], 0.30 * k->marble);
+			cairo_pattern_add_color_stop_rgba(rg, 1.0, c[0], c[1], c[2], 0.0);
+			cairo_set_source(cr, rg);
+			cairo_paint(cr);
+			cairo_pattern_destroy(rg);
+		}
+	}
+	/* the coat's sheen: a soft band along the top */
+	cairo_pattern_t *sh = cairo_pattern_create_linear(0, y, 0, y + h * 0.45);
+	cairo_pattern_add_color_stop_rgba(sh, 0.0, 1.0, 1.0, 1.0, 0.10 + k->coat * 0.22);
+	cairo_pattern_add_color_stop_rgba(sh, 1.0, 1.0, 1.0, 1.0, 0.0);
+	cairo_set_source(cr, sh);
+	cairo_paint(cr);
+	cairo_pattern_destroy(sh);
+	/* the display's light on the case round its window */
+	double gx = x + 12.0 + CLK_WX + CLK_WW * 0.5, gy = y + 10.0 + CLK_WY + CLK_WH * 0.5;
+	cairo_save(cr);
+	cairo_translate(cr, gx, gy);
+	cairo_scale(cr, 1.0, 0.34);
+	cairo_pattern_t *gl = cairo_pattern_create_radial(0, 0, CLK_WW * 0.30, 0, 0, CLK_WW * 0.70);
+	cairo_pattern_add_color_stop_rgba(gl, 0.0, g_led->glow[0], g_led->glow[1], g_led->glow[2], 0.16);
+	cairo_pattern_add_color_stop_rgba(gl, 1.0, g_led->glow[0], g_led->glow[1], g_led->glow[2], 0.0);
+	cairo_set_source(cr, gl);
+	cairo_paint(cr);
+	cairo_pattern_destroy(gl);
+	cairo_restore(cr);
+	cairo_restore(cr);
+	/* the edges: the top catching the light, the foot in shade, and a fine dark rim */
+	cairo_save(cr);
+	desk_rounded_path(cr, x + 0.75, y + 0.75, w - 1.5, h - 1.5, r - 0.75);
+	cairo_pattern_t *ed = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgba(ed, 0.0, 1.0, 1.0, 1.0, 0.38);
+	cairo_pattern_add_color_stop_rgba(ed, 0.35, 1.0, 1.0, 1.0, 0.04);
+	cairo_pattern_add_color_stop_rgba(ed, 0.7, 0.0, 0.0, 0.0, 0.05);
+	cairo_pattern_add_color_stop_rgba(ed, 1.0, 0.0, 0.0, 0.0, 0.45);
+	cairo_set_source(cr, ed);
+	cairo_set_line_width(cr, 1.5);
+	cairo_stroke(cr);
+	cairo_pattern_destroy(ed);
+	desk_rounded_path(cr, x, y, w, h, r);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
+	cairo_set_line_width(cr, 0.9);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+void desk_draw_level_clock(cairo_t *cr, int what, double level, bool muted, time_t now)
+{
+	double m = DESK_LEVEL_MARGIN, k = DESK_LEVEL_CLOCK_W / LCK_CW;
+	level = clampf(level, 0.0, 1.0);
+	(void)now;   /* (the time is not on it: the level has the whole display) */
+	cairo_save(cr);
+	cairo_translate(cr, m, m);
+	cairo_scale(cr, k, k);
+	level_clock_case(cr, &CK_MAT[ck_case_now()], 0.0, 0.0, LCK_CW, LCK_CH, 7u);
+	cairo_translate(cr, 12.0, 10.0);
+	/* the window as on the desk (gadget_clock), the level's page in it */
+	double x = CLK_WX, y = CLK_WY;
+	cairo_save(cr);
+	desk_rounded_path(cr, x - 2.0, y - 2.0, CLK_WW + 4.0, CLK_WH + 4.0, 5.0);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.7);
+	cairo_fill(cr);
+	desk_rounded_path(cr, x, y, CLK_WW, CLK_WH, 4.0);
+	cairo_set_source_rgb(cr, g_led->window[0], g_led->window[1], g_led->window[2]);
+	cairo_fill_preserve(cr);
+	cairo_clip(cr);
+	/* (the clock's own page for it, as the desk's clock shows it: from what it is told here) */
+	double was_until = g_clk.level_until, was_level = g_clk.level, was_now = g_clk.now;
+	int was_what = g_clk.level_what;
+	bool was_muted = g_clk.level_muted;
+	g_clk.level_what = what;
+	g_clk.level = level;
+	g_clk.level_muted = muted;
+	clk_page_level(cr, 1.0);
+	g_clk.level_until = was_until;
+	g_clk.level = was_level;
+	g_clk.now = was_now;
+	g_clk.level_what = was_what;
+	g_clk.level_muted = was_muted;
+	if (g_ck_display == DESK_CKD_VFD) {
+		kept_draw(cr, "vfdgrid", x, y, 0.0, 0.0, CLK_WW, CLK_WH, vfd_grid, NULL);
+	}
+	cairo_restore(cr);
+	draw_gloss_bar(cr, x, y, CLK_WW, CLK_WH, 4.0);
+	for (int i = 0; i < DESK_CLOCK_KEYS; i++) {
+		clk_key(cr, i);
+	}
+	cairo_restore(cr);
+}
+
+/* ---- the computer's start: the clock as made, in the dark (2026-12-21) ----
+ *
+ * -- the computer's own start, before anyone is at the door (Plymouth; the
+ * theme is data/plymouth/desk). The desk's clock as it was made -- its Bakelite case, its red display -- alone in the
+ * dark room, seen from the front as a volume key shows it (desk_draw_level_clock), counting the start as the room's
+ * own start does (clk_page_boot): a word over a row of blocks at the left, the figure and the sign for per cent at
+ * the right. Here are its pictures, made once (desk-preview --plymouth): the clock with every segment unlit, and,
+ * each on its own and lit only where it shines, what the boot screen lights on it -- a word, a figure, a block, the
+ * sign for per cent -- and the glow it throws on the desk in front of it. In the case's units (the case LCK_CW by
+ * LCK_CH from 0, 0, the face 12, 10 into it); desk_boot_part_box says where each is. */
+#define BOOT_FX 12.0      /* the face in the case */
+#define BOOT_FY 10.0
+#define BOOT_WORD_X (BOOT_FX + CLK_WX + 14.0)
+#define BOOT_WORD_Y (BOOT_FY + CLK_WY + 8.0)
+#define BOOT_WORD_CW 12.0
+#define BOOT_WORD_CH 20.0
+#define BOOT_WORD_GAP 3.0
+#define BOOT_WORD_CELLS 8
+#define BOOT_BLOCKS_X (BOOT_FX + CLK_WX + 14.0)
+#define BOOT_BLOCKS_Y (BOOT_FY + CLK_WY + 39.0)
+#define BOOT_BLOCKS_W 180.0
+#define BOOT_BLOCKS_H 13.0
+#define BOOT_FIG_X (BOOT_FX + CLK_WX + 212.0)
+#define BOOT_FIG_Y (BOOT_FY + CLK_WY + (CLK_WH - 44.0) * 0.5)
+#define BOOT_FIG_W 23.0
+#define BOOT_FIG_H 44.0
+#define BOOT_FIG_GAP 7.0
+#define BOOT_PCT_X (BOOT_FIG_X + 3.0 * BOOT_FIG_W + 2.0 * BOOT_FIG_GAP + 6.0)
+#define BOOT_PCT_Y (BOOT_FY + CLK_WY + 41.0)
+#define BOOT_HALO 4.0     /* round a lit part, for its glow */
+
+/* one block of the row: where it is (i from the left) and how wide */
+static void boot_block_at(int i, double *x, double *w)
+{
+	double gap = BOOT_BLOCKS_W / DESK_BOOT_BLOCKS * 0.28;
+	*w = (BOOT_BLOCKS_W - gap * (DESK_BOOT_BLOCKS - 1)) / DESK_BOOT_BLOCKS;
+	*x = BOOT_BLOCKS_X + i * (*w + gap);
+}
+
+void desk_boot_part_box(int part, int i, double box[4])
+{
+	double h = BOOT_HALO;
+	switch (part) {
+	case DESK_BOOT_BODY:
+		/* the case and its shadow */
+		box[0] = -14.0; box[1] = -8.0; box[2] = LCK_CW + 28.0; box[3] = LCK_CH + 26.0;
+		break;
+	case DESK_BOOT_WORD:
+		box[0] = BOOT_WORD_X - h; box[1] = BOOT_WORD_Y - h;
+		box[2] = BOOT_WORD_CELLS * (BOOT_WORD_CW + BOOT_WORD_GAP) - BOOT_WORD_GAP + 2.0 * h;
+		box[3] = BOOT_WORD_CH + 2.0 * h;
+		break;
+	case DESK_BOOT_DIGIT:
+		box[0] = BOOT_FIG_X + i * (BOOT_FIG_W + BOOT_FIG_GAP) - h; box[1] = BOOT_FIG_Y - h;
+		box[2] = BOOT_FIG_W + 2.0 * h; box[3] = BOOT_FIG_H + 2.0 * h;
+		break;
+	case DESK_BOOT_BLOCK: {
+		double x, w;
+		boot_block_at(i, &x, &w);
+		box[0] = x - h; box[1] = BOOT_BLOCKS_Y - h; box[2] = w + 2.0 * h; box[3] = BOOT_BLOCKS_H + 2.0 * h;
+		break;
+	}
+	case DESK_BOOT_PERCENT:
+		box[0] = BOOT_PCT_X - h; box[1] = BOOT_PCT_Y - h;
+		box[2] = dots_width("%", 2.0) + 2.0 * h; box[3] = 7.0 * 2.0 + 2.0 * h;
+		break;
+	default:
+		/* the glow on the desk in front of it, and up the wall behind a little */
+		box[0] = -150.0; box[1] = -40.0; box[2] = LCK_CW + 300.0; box[3] = LCK_CH + 150.0;
+		break;
+	}
+}
+
+void desk_draw_boot_part(cairo_t *cr, int part, const char *word, int digit)
+{
+	/* as it was made, whatever the desk's own clock is put together as: Bakelite, red */
+	const struct ck_light *led = g_led;
+	double rgb[3];
+	memcpy(rgb, g_led_rgb, sizeof rgb);
+	g_led = &CK_LIGHT[DESK_CKD_RED];
+	memcpy(g_led_rgb, DESK_CKD_RGB[DESK_CKD_RED], sizeof g_led_rgb);
+	cairo_save(cr);
+	if (part == DESK_BOOT_BODY) {
+		level_clock_case(cr, &CK_MAT[DESK_CKC_BAKELITE], 0.0, 0.0, LCK_CW, LCK_CH, 7u);
+		cairo_translate(cr, BOOT_FX, BOOT_FY);
+		double x = CLK_WX, y = CLK_WY;
+		cairo_save(cr);
+		desk_rounded_path(cr, x - 2.0, y - 2.0, CLK_WW + 4.0, CLK_WH + 4.0, 5.0);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.7);
+		cairo_fill(cr);
+		desk_rounded_path(cr, x, y, CLK_WW, CLK_WH, 4.0);
+		cairo_set_source_rgb(cr, g_led->window[0], g_led->window[1], g_led->window[2]);
+		cairo_fill_preserve(cr);
+		cairo_clip(cr);
+		/* every segment there, unlit, behind the glass */
+		cairo_translate(cr, -BOOT_FX, -BOOT_FY);
+		seg14_text(cr, "        ", BOOT_WORD_X, BOOT_WORD_Y, BOOT_WORD_CW, BOOT_WORD_CH, BOOT_WORD_GAP, 0.0);
+		clk_blocks(cr, BOOT_BLOCKS_X, BOOT_BLOCKS_Y, BOOT_BLOCKS_W, BOOT_BLOCKS_H, DESK_BOOT_BLOCKS, 0.0, 0.0,
+			false);
+		seg7_text(cr, "   ", BOOT_FIG_X, BOOT_FIG_Y, BOOT_FIG_W, BOOT_FIG_H, BOOT_FIG_GAP, 0.0);
+		cairo_restore(cr);
+		draw_gloss_bar(cr, x, y, CLK_WW, CLK_WH, 4.0);
+		for (int i = 0; i < DESK_CLOCK_KEYS; i++) {
+			clk_key(cr, i);
+		}
+	} else if (part == DESK_BOOT_GLOW) {
+		double cx = BOOT_FX + CLK_WX + CLK_WW * 0.5, cy = LCK_CH + 8.0;
+		cairo_translate(cr, cx, cy);
+		cairo_scale(cr, 1.0, 0.24);
+		cairo_pattern_t *g = cairo_pattern_create_radial(0, 0, 0, 0, 0, LCK_CW * 0.62);
+		cairo_pattern_add_color_stop_rgba(g, 0.0, g_led_rgb[0], g_led_rgb[1], g_led_rgb[2], 0.20);
+		cairo_pattern_add_color_stop_rgba(g, 0.45, g_led_rgb[0], g_led_rgb[1], g_led_rgb[2], 0.07);
+		cairo_pattern_add_color_stop_rgba(g, 1.0, g_led_rgb[0], g_led_rgb[1], g_led_rgb[2], 0.0);
+		cairo_set_source(cr, g);
+		cairo_arc(cr, 0, 0, LCK_CW * 0.62, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_pattern_destroy(g);
+	} else {
+		/* only what shines */
+		bool was = g_led_lit_only;
+		g_led_lit_only = true;
+		switch (part) {
+		case DESK_BOOT_WORD:
+			seg14_text(cr, word ? word : "", BOOT_WORD_X, BOOT_WORD_Y, BOOT_WORD_CW, BOOT_WORD_CH, BOOT_WORD_GAP,
+				1.0);
+			break;
+		case DESK_BOOT_DIGIT: {
+			struct seg_box b = { BOOT_FIG_X, BOOT_FIG_Y, BOOT_FIG_W, BOOT_FIG_H, BOOT_FIG_H * 0.10 };
+			seg7_digit(cr, &b, digit, 1.0);
+			break;
+		}
+		case DESK_BOOT_BLOCK: {
+			double x, w;
+			boot_block_at(0, &x, &w);
+			cairo_rectangle(cr, x, BOOT_BLOCKS_Y, w, BOOT_BLOCKS_H);
+			led_fill_path(cr, 1.0);
+			break;
+		}
+		case DESK_BOOT_PERCENT:
+			dots_text(cr, "%", BOOT_PCT_X, BOOT_PCT_Y, 2.0, -1, 1.0);
+			break;
+		}
+		g_led_lit_only = was;
+	}
+	cairo_restore(cr);
+	g_led = led;
+	memcpy(g_led_rgb, rgb, sizeof g_led_rgb);
 }
 
 uint64_t desk_clock_key(time_t now)
@@ -34683,6 +42763,10 @@ uint64_t desk_clock_key(time_t now)
 	CLK_MIX(t, sizeof t);
 	CLK_MIX(&g_clk.mode, sizeof g_clk.mode);
 	CLK_MIX(&g_clock_12h, sizeof g_clock_12h);
+	/* what it is put together as (the caps go with the case the room has) */
+	int made[4] = { g_ck_display, g_ck_seconds, g_ck_colon_beats, ck_case_now() };
+	CLK_MIX(made, sizeof made);
+	CLK_MIX(g_ck_keys, sizeof g_ck_keys);
 	int boot[2] = { g_clk.boot >= 0.0 ? (int)floor(g_clk.boot * 100.0 + 1e-6) : -1,
 		g_clk.boot_stage };
 	CLK_MIX(boot, sizeof boot);
@@ -34697,12 +42781,17 @@ uint64_t desk_clock_key(time_t now)
 	CLK_MIX(q, sizeof q);
 	int v[3] = { g_clk.have_volume, (int)lround(g_clk.volume * 100.0), g_clk.muted };
 	CLK_MIX(v, sizeof v);
+	int lv[4] = { g_clk.level_until > g_clk.now, g_clk.level_what, (int)lround(g_clk.level * 100.0),
+		g_clk.level_muted };
+	CLK_MIX(lv, sizeof lv);
 	CLK_MIX(g_clk.ime, strlen(g_clk.ime));
 	if (g_clk.mode == DESK_CLOCK_TIME) {
 		/* the hour and minute, the seconds (the colon's beat, a flat
 		 * battery's blink), and the camera and microphone lamps */
-		/* in 2D no seconds: drawn again once a minute, not every second */
-		int sec = desk_gfx_level() == DESK_GFX_2D ? 0 : tmv.tm_sec;
+		/* in 2D no seconds: drawn again once a minute, not every second; nor on a clock that shows
+		 * no seconds and keeps its colon lit */
+		int sec = desk_gfx_level() == DESK_GFX_2D || (!g_ck_seconds && !g_ck_colon_beats) ? 0
+			: !g_ck_seconds ? tmv.tm_sec & 1 : tmv.tm_sec;
 		int hms[5] = { tmv.tm_hour * 60 + tmv.tm_min, sec, g_clk.camera, g_clk.mic, g_clk.rec };
 		CLK_MIX(hms, sizeof hms);
 		const struct desk_supply *s = &g_clk.supply;
@@ -34727,6 +42816,42 @@ uint64_t desk_clock_key(time_t now)
 		CLK_MIX(title, strlen(title));
 		CLK_MIX(md->artist, strlen(md->artist));
 		CLK_MIX(md->player, strlen(md->player));
+	}
+	if (g_clk.mode == DESK_CLOCK_WORLD) {
+		/* the minute here, and each town's offset and name */
+		long w[2 + 2 * DESK_CK_TOWNS] = { tmv.tm_hour * 60 + tmv.tm_min, g_clk.world_here };
+		for (int k = 0; k < DESK_CK_TOWNS; k++) {
+			w[2 + 2 * k] = g_clk.world_ok[k] ? g_clk.world_off[k] : -1000000;
+			w[3 + 2 * k] = (long)strlen(g_clk.world_name[k]);
+			CLK_MIX(g_clk.world_name[k], strlen(g_clk.world_name[k]));
+		}
+		CLK_MIX(w, sizeof w);
+	}
+	/* the timer: as it is, what is left of it to the second, its blinks; and its key's lamp blinking
+	 * on the other pages while it runs or rings */
+	if (g_clk.mode == DESK_CLOCK_TIMER || g_clk.timer_state == DESK_TIMER_RUNNING
+		|| g_clk.timer_state == DESK_TIMER_RINGING) {
+		int tm_[6] = { g_clk.timer_state, g_clk.timer_set,
+			g_clk.mode == DESK_CLOCK_TIMER ? (int)ceil(fmax(g_clk.timer_left, 0.0) - 1e-6) : 0,
+			g_clk.timer_state == DESK_TIMER_RINGING ? fmod(g_clk.now, 0.5) < 0.25
+			: g_clk.timer_state == DESK_TIMER_HELD && g_clk.mode == DESK_CLOCK_TIMER
+			? fmod(g_clk.now, 1.0) < 0.55 : g_clk.mode != DESK_CLOCK_TIMER ? fmod(g_clk.now, 2.0) < 1.0 : 0,
+			g_clk.mode == DESK_CLOCK_TIMER ? g_clk.media_hot : -1,
+			g_clk.mode == DESK_CLOCK_TIMER ? g_clk.media_down : -1 };
+		CLK_MIX(tm_, sizeof tm_);
+	}
+	/* the alarm: as it is, what it is set for, its blinks; on its page the minute here (how long until
+	 * it rings) or the snooze's second; and its key's lamp on the other pages */
+	if (g_clk.mode == DESK_CLOCK_ALARM || g_clk.alarm_state != DESK_ALARM_OFF) {
+		bool page = g_clk.mode == DESK_CLOCK_ALARM;
+		int al[7] = { g_clk.alarm_state, g_clk.alarm_minute,
+			g_clk.alarm_state == DESK_ALARM_RINGING ? (int)floor(g_clk.now * 8.0)
+			: g_clk.alarm_state == DESK_ALARM_SNOOZED && !page ? fmod(g_clk.now, 2.0) < 1.0 : 0,
+			page && g_clk.alarm_state == DESK_ALARM_ON ? tmv.tm_hour * 60 + tmv.tm_min : -1,
+			page && g_clk.alarm_state == DESK_ALARM_SNOOZED
+			? (int)ceil(fmax(g_clk.alarm_snooze, 0.0) - 1e-6) : -1,
+			page ? g_clk.media_hot : -1, page ? g_clk.media_down : -1 };
+		CLK_MIX(al, sizeof al);
 	}
 	if (g_clk.mode == DESK_CLOCK_PC) {
 		const struct desk_supply *s = &g_clk.supply;
@@ -34754,10 +42879,47 @@ uint64_t desk_clock_key(time_t now)
 	return h | 1u;
 }
 
+static int clock_next_ms_rest(void);
+
 int desk_clock_next_ms(void)
+{
+	/* (the level on the whole display: until it goes, then what was there) */
+	int rest = clock_next_ms_rest();
+	if (g_clk.level_until > g_clk.now) {
+		int ms = (int)ceil((g_clk.level_until - g_clk.now) * 1000.0) + 2;
+		return rest >= 0 && rest < ms ? rest : ms;
+	}
+	return rest;
+}
+
+static int clock_next_ms_rest(void)
 {
 	if (g_clk.show) {
 		return 33;   /* the sign running along, the blocks */
+	}
+	/* the timer: its next second, its blinks; and its key's lamp, slowly, from the other pages */
+	if (g_clk.timer_state == DESK_TIMER_RINGING) {
+		return (int)ceil((0.25 - fmod(g_clk.now, 0.25)) * 1000.0) + 2;
+	}
+	if (g_clk.mode == DESK_CLOCK_TIMER && g_clk.timer_state == DESK_TIMER_RUNNING) {
+		double frac = fmod(fmax(g_clk.timer_left, 0.0), 1.0);
+		return (int)ceil((frac > 1e-3 ? frac : 1.0) * 1000.0) + 2;
+	}
+	if (g_clk.mode == DESK_CLOCK_TIMER && g_clk.timer_state == DESK_TIMER_HELD) {
+		double ph = fmod(g_clk.now, 1.0);
+		return (int)ceil((ph < 0.55 ? 0.55 - ph : 1.0 - ph) * 1000.0) + 2;
+	}
+	if (g_clk.timer_state == DESK_TIMER_RUNNING) {
+		return (int)ceil((1.0 - fmod(g_clk.now, 1.0)) * 1000.0) + 2;
+	}
+	/* the alarm ringing (the bell swinging), and asleep: the snooze's seconds, or its key's slow blink */
+	if (g_clk.alarm_state == DESK_ALARM_RINGING) {
+		return g_clk.mode == DESK_CLOCK_ALARM ? 40 : (int)ceil((0.25 - fmod(g_clk.now, 0.25)) * 1000.0) + 2;
+	}
+	if (g_clk.alarm_state == DESK_ALARM_SNOOZED) {
+		double frac = g_clk.mode == DESK_CLOCK_ALARM ? fmod(fmax(g_clk.alarm_snooze, 0.0), 1.0)
+			: 1.0 - fmod(g_clk.now, 1.0);
+		return (int)ceil((frac > 1e-3 ? frac : 1.0) * 1000.0) + 2;
 	}
 	if (g_clk.mode != DESK_CLOCK_MEDIA || !g_clk.media.have) {
 		return -1;
@@ -34889,6 +43051,146 @@ struct room_case_bake {
 #include "clock-case.h"
 #include "post-case.h"
 #include "console-case.h"
+/* and each where it stands in another order (art/case.py --at) */
+#include "clock_left-case.h"
+#include "clock_right-case.h"
+#include "clock_mid-case.h"
+#include "post_left-case.h"
+#include "post_mid-case.h"
+#include "console_right-case.h"
+#include "console_mida-case.h"
+#include "console_midb-case.h"
+/* (2026-12-16) and the clock's of the other makes, at each of its places */
+#include "clock_teak-case.h"
+#include "clock_left_teak-case.h"
+#include "clock_right_teak-case.h"
+#include "clock_mid_teak-case.h"
+#include "clock_aluminium-case.h"
+#include "clock_left_aluminium-case.h"
+#include "clock_right_aluminium-case.h"
+#include "clock_mid_aluminium-case.h"
+#include "clock_ivory-case.h"
+#include "clock_left_ivory-case.h"
+#include "clock_right_ivory-case.h"
+#include "clock_mid_ivory-case.h"
+/* (2026-12-19) and each in the light of the lamp at the near left and in the middle (art/case.py
+ * --lamp) */
+#include "clock_lampleft-case.h"
+#include "clock_left_lampleft-case.h"
+#include "clock_right_lampleft-case.h"
+#include "clock_mid_lampleft-case.h"
+#include "post_lampleft-case.h"
+#include "post_left_lampleft-case.h"
+#include "post_mid_lampleft-case.h"
+#include "console_lampleft-case.h"
+#include "console_right_lampleft-case.h"
+#include "console_mida_lampleft-case.h"
+#include "console_midb_lampleft-case.h"
+#include "clock_teak_lampleft-case.h"
+#include "clock_left_teak_lampleft-case.h"
+#include "clock_right_teak_lampleft-case.h"
+#include "clock_mid_teak_lampleft-case.h"
+#include "clock_aluminium_lampleft-case.h"
+#include "clock_left_aluminium_lampleft-case.h"
+#include "clock_right_aluminium_lampleft-case.h"
+#include "clock_mid_aluminium_lampleft-case.h"
+#include "clock_ivory_lampleft-case.h"
+#include "clock_left_ivory_lampleft-case.h"
+#include "clock_right_ivory_lampleft-case.h"
+#include "clock_mid_ivory_lampleft-case.h"
+#include "clock_lampmiddle-case.h"
+#include "clock_left_lampmiddle-case.h"
+#include "clock_right_lampmiddle-case.h"
+#include "clock_mid_lampmiddle-case.h"
+#include "post_lampmiddle-case.h"
+#include "post_left_lampmiddle-case.h"
+#include "post_mid_lampmiddle-case.h"
+#include "console_lampmiddle-case.h"
+#include "console_right_lampmiddle-case.h"
+#include "console_mida_lampmiddle-case.h"
+#include "console_midb_lampmiddle-case.h"
+#include "clock_teak_lampmiddle-case.h"
+#include "clock_left_teak_lampmiddle-case.h"
+#include "clock_right_teak_lampmiddle-case.h"
+#include "clock_mid_teak_lampmiddle-case.h"
+#include "clock_aluminium_lampmiddle-case.h"
+#include "clock_left_aluminium_lampmiddle-case.h"
+#include "clock_right_aluminium_lampmiddle-case.h"
+#include "clock_mid_aluminium_lampmiddle-case.h"
+#include "clock_ivory_lampmiddle-case.h"
+#include "clock_left_ivory_lampmiddle-case.h"
+#include "clock_right_ivory_lampmiddle-case.h"
+#include "clock_mid_ivory_lampmiddle-case.h"
+/* (2026-12-22) and each moved over for the ALL APPS plate (art/case.py --at PLACE_over) */
+#include "clock_over-case.h"
+#include "clock_left_over-case.h"
+#include "clock_right_over-case.h"
+#include "clock_mid_over-case.h"
+#include "clock_over_teak-case.h"
+#include "clock_left_over_teak-case.h"
+#include "clock_right_over_teak-case.h"
+#include "clock_mid_over_teak-case.h"
+#include "clock_over_aluminium-case.h"
+#include "clock_left_over_aluminium-case.h"
+#include "clock_right_over_aluminium-case.h"
+#include "clock_mid_over_aluminium-case.h"
+#include "clock_over_ivory-case.h"
+#include "clock_left_over_ivory-case.h"
+#include "clock_right_over_ivory-case.h"
+#include "clock_mid_over_ivory-case.h"
+#include "post_over-case.h"
+#include "post_left_over-case.h"
+#include "post_mid_over-case.h"
+#include "console_over-case.h"
+#include "console_right_over-case.h"
+#include "console_mida_over-case.h"
+#include "console_midb_over-case.h"
+#include "clock_over_lampleft-case.h"
+#include "clock_left_over_lampleft-case.h"
+#include "clock_right_over_lampleft-case.h"
+#include "clock_mid_over_lampleft-case.h"
+#include "clock_over_teak_lampleft-case.h"
+#include "clock_left_over_teak_lampleft-case.h"
+#include "clock_right_over_teak_lampleft-case.h"
+#include "clock_mid_over_teak_lampleft-case.h"
+#include "clock_over_aluminium_lampleft-case.h"
+#include "clock_left_over_aluminium_lampleft-case.h"
+#include "clock_right_over_aluminium_lampleft-case.h"
+#include "clock_mid_over_aluminium_lampleft-case.h"
+#include "clock_over_ivory_lampleft-case.h"
+#include "clock_left_over_ivory_lampleft-case.h"
+#include "clock_right_over_ivory_lampleft-case.h"
+#include "clock_mid_over_ivory_lampleft-case.h"
+#include "post_over_lampleft-case.h"
+#include "post_left_over_lampleft-case.h"
+#include "post_mid_over_lampleft-case.h"
+#include "console_over_lampleft-case.h"
+#include "console_right_over_lampleft-case.h"
+#include "console_mida_over_lampleft-case.h"
+#include "console_midb_over_lampleft-case.h"
+#include "clock_over_lampmiddle-case.h"
+#include "clock_left_over_lampmiddle-case.h"
+#include "clock_right_over_lampmiddle-case.h"
+#include "clock_mid_over_lampmiddle-case.h"
+#include "clock_over_teak_lampmiddle-case.h"
+#include "clock_left_over_teak_lampmiddle-case.h"
+#include "clock_right_over_teak_lampmiddle-case.h"
+#include "clock_mid_over_teak_lampmiddle-case.h"
+#include "clock_over_aluminium_lampmiddle-case.h"
+#include "clock_left_over_aluminium_lampmiddle-case.h"
+#include "clock_right_over_aluminium_lampmiddle-case.h"
+#include "clock_mid_over_aluminium_lampmiddle-case.h"
+#include "clock_over_ivory_lampmiddle-case.h"
+#include "clock_left_over_ivory_lampmiddle-case.h"
+#include "clock_right_over_ivory_lampmiddle-case.h"
+#include "clock_mid_over_ivory_lampmiddle-case.h"
+#include "post_over_lampmiddle-case.h"
+#include "post_left_over_lampmiddle-case.h"
+#include "post_mid_over_lampmiddle-case.h"
+#include "console_over_lampmiddle-case.h"
+#include "console_right_over_lampmiddle-case.h"
+#include "console_mida_over_lampmiddle-case.h"
+#include "console_midb_over_lampmiddle-case.h"
 
 /* A piece of a thing's picture: the plane it is laid by -- four corners on
  * it -- and the outline of the part of the frame it has: its corners in
@@ -34905,9 +43207,13 @@ struct room_case {
 	const struct room_case_bake *bake;
 	int n_aspect, n_hx;     /* in rows of n_aspect shapes, a row to a desk */
 	const char *kind, *file, *what;   /* where its pictures are, and what it is */
+	unsigned bin_size;      /* how long the .bin is that goes with its .h */
+	int thing, place;       /* what it is (DESK_BACK_*), and where it stands (BK_*) */
+	int make;               /* and what it is made of: the clock's case (DESK_CKC_*), 0 for the rest */
+	int lamp;               /* and the lamp it was lit by (DESK_LAMP_*: 0, the right, as made) */
 	bool gone;              /* they are not there, or would not read: not looked for again */
 	/* its pieces, for a screen this shape over a desk this wide */
-	int (*pieces)(double aspect, double hx, struct case_piece *pc);
+	int (*pieces)(const struct room_case *o, double aspect, double hx, struct case_piece *pc);
 	/* each picture, read out of the .bin when it is wanted and let go when
 	 * another shape of screen wants others; and the pictures as last laid,
 	 * in the target's pixels, and what for */
@@ -34917,6 +43223,32 @@ struct room_case {
 	double key[14];
 };
 
+/* How far from where it was made the thing these are pictures of stands,
+ * and how much it goes out as the desk grows (back_at): as made, 0 and its
+ * own corner's. */
+static void case_place(const struct room_case *o, double *dx, double *b)
+{
+	/* (where it was pictured: the orders as made, and moved over for the plate as much again) */
+	int place = o->place & ~BK_OVER;
+	double over = (o->place & BK_OVER) ? BK_OVER_X : 0.0;
+	for (int i = 0; i < BACK_ORDERS; i++) {
+		if (BACK_AT_MADE[i].place[o->thing] == place) {
+			*dx = BACK_AT_MADE[i].dx[o->thing] + over;
+			*b = BACK_AT_MADE[i].b[o->thing];
+			return;
+		}
+	}
+	*dx = BACK_AT_MADE[0].dx[o->thing] + over;
+	*b = BACK_AT_MADE[0].b[o->thing];
+}
+
+/* How far to one side of the eye (x 0) the end of a thing has to be for
+ * that end to be one of its pieces: nearer, it is seen end on, a sliver
+ * whose four corners make no plane to lay a picture by -- the Control
+ * Panel between the post box and the clock has its right end 0.06 from it,
+ * and on another desk than it was rendered for laid nothing at all. */
+#define CASE_SIDE 0.5
+
 static void case_quad(struct case_piece *pc, vec3 a, vec3 b, vec3 c, vec3 d)
 {
 	pc->q[0] = a;
@@ -34925,25 +43257,37 @@ static void case_quad(struct case_piece *pc, vec3 a, vec3 b, vec3 c, vec3 d)
 	pc->q[3] = d;
 }
 
-/* The clock: its top, its front, the desk at its foot. Where it stands is
- * gadget_z's, for this screen rather than the room the globals were last
- * left at. */
-static int clock_case_pieces(double aspect, double hx, struct case_piece *pc)
+/* The clock: its top, its front, the desk at its foot -- and at a corner,
+ * off to one side of the eye, the end of it that is towards the eye. Where
+ * it stands is gadget_z's, for this screen rather than the room the
+ * globals were last left at. */
+static int clock_case_pieces(const struct room_case *o, double aspect, double hx,
+	struct case_piece *pc)
 {
 	const struct room_gadget *g = &ROOM_GADGETS[DESK_GADGET_CLOCK];
-	double a = fmax(aspect, 0.2);
+	double a = fmax(aspect, 0.2), dx, b;
+	case_place(o, &dx, &b);
+	double gx = g->x_made + dx + b * (hx - RM_HX_MIN);
 	double gz = RM_ZN - 2.0 * hx / a + (RM_FOV_X_V * 0.5 / a) * g->h + g->z;
-	double x0 = g->x - g->hx, x1 = g->x + g->hx, zb = gz - g->hz, zf = gz + g->hz;
+	double x0 = gx - g->hx, x1 = gx + g->hx, zb = gz - g->hz, zf = gz + g->hz;
 	pc[0] = (struct case_piece){ .n = 4,
 		.p = { v3(x0, g->h, zb), v3(x1, g->h, zb), v3(x1, g->h, zf), v3(x0, g->h, zf) } };
 	memcpy(pc[0].q, pc[0].p, sizeof pc[0].q);
 	pc[1] = (struct case_piece){ .n = 4,
 		.p = { v3(x0, g->h, zf), v3(x1, g->h, zf), v3(x1, 0.0, zf), v3(x0, 0.0, zf) } };
 	memcpy(pc[1].q, pc[1].p, sizeof pc[1].q);
-	pc[2] = (struct case_piece){ .n = 0 };
-	case_quad(&pc[2], v3(x0 - 2.0, 0.0, zb), v3(x1 + 2.0, 0.0, zb),
+	int n = 2;
+	if (x1 < -CASE_SIDE || x0 > CASE_SIDE) {
+		double xs = x1 < 0.0 ? x1 : x0;
+		pc[n] = (struct case_piece){ .n = 4,
+			.p = { v3(xs, g->h, zf), v3(xs, g->h, zb), v3(xs, 0.0, zb), v3(xs, 0.0, zf) } };
+		memcpy(pc[n].q, pc[n].p, sizeof pc[n].q);
+		n++;
+	}
+	pc[n] = (struct case_piece){ .n = 0 };
+	case_quad(&pc[n], v3(x0 - 2.0, 0.0, zb), v3(x1 + 2.0, 0.0, zb),
 		v3(x1 + 2.0, 0.0, zf + 2.0), v3(x0 - 2.0, 0.0, zf + 2.0));
-	return 3;
+	return n + 1;
 }
 
 /* Where the post box stands for a screen this shape over a desk this wide:
@@ -34965,10 +43309,14 @@ static vec3 pb_cap_at(double cx, double cz, double u, double n, double s)
 
 /* The post box: its cap; the door's face; its left side, which the eye, to
  * the left of it, sees; and the desk. */
-static int post_case_pieces(double aspect, double hx, struct case_piece *pc)
+static int post_case_pieces(const struct room_case *o, double aspect, double hx,
+	struct case_piece *pc)
 {
-	double cx, cz;
+	double cx, cz, dx, b;
 	pb_place_at(aspect, hx, &cx, &cz);
+	/* (as made, at the right corner, and out with it; or elsewhere) */
+	case_place(o, &dx, &b);
+	cx += dx + (b - 1.0) * (hx - RM_HX_MIN);
 	const double ux = RM_PB_HX + 0.14, un = RM_PB_CAP_T * 0.5, us = RM_PB_HZ + 0.14;
 	double xl = cx - RM_PB_HX, xr = cx + RM_PB_HX;
 	double zf = cz + RM_PB_HZ, zd = zf + 0.10, zb = cz - RM_PB_HZ;
@@ -34986,15 +43334,21 @@ static int post_case_pieces(double aspect, double hx, struct case_piece *pc)
 	pc[1] = (struct case_piece){ .n = 4,
 		.p = { v3(xl, y1, zf), v3(xr, y1, zf), v3(xr, y0, zf), v3(xl, y0, zf) } };
 	case_quad(&pc[1], v3(xl, y1, zd), v3(xr, y1, zd), v3(xr, y0, zd), v3(xl, y0, zd));
-	/* the side */
-	pc[2] = (struct case_piece){ .n = 4,
-		.p = { v3(xl, y0, zf), v3(xl, y1, zf), v3(xl, y1, zb), v3(xl, y0, zb) } };
-	memcpy(pc[2].q, pc[2].p, sizeof pc[2].q);
+	/* the side towards the eye: the left one, as made; the right one at
+	 * the left corner; neither between, in front of the eye */
+	int n = 2;
+	if (xl > CASE_SIDE || xr < -CASE_SIDE) {
+		double xs = xl > 0.0 ? xl : xr;
+		pc[n] = (struct case_piece){ .n = 4,
+			.p = { v3(xs, y0, zf), v3(xs, y1, zf), v3(xs, y1, zb), v3(xs, y0, zb) } };
+		memcpy(pc[n].q, pc[n].p, sizeof pc[n].q);
+		n++;
+	}
 	/* the desk */
-	pc[3] = (struct case_piece){ .n = 0 };
-	case_quad(&pc[3], v3(xl - 2.0, 0.0, zb), v3(xr + 2.0, 0.0, zb),
+	pc[n] = (struct case_piece){ .n = 0 };
+	case_quad(&pc[n], v3(xl - 2.0, 0.0, zb), v3(xr + 2.0, 0.0, zb),
 		v3(xr + 2.0, 0.0, zf + 2.0), v3(xl - 2.0, 0.0, zf + 2.0));
-	return 4;
+	return n + 1;
 }
 
 /* A point on the Control Panel's operating panel, in its frame (across it,
@@ -35012,80 +43366,585 @@ static vec3 cc_panel_at(double x0, double x1, double dz, double u, double n, dou
  * eye, to the right of it, sees; both fronts and both tops; and the inside
  * of the left one, over the panel -- its panel, the ledge in front and the
  * plinth, and the desk. */
-static int console_case_pieces(double aspect, double hx, struct case_piece *pc)
+static int console_case_pieces(const struct room_case *o, double aspect, double hx,
+	struct case_piece *pc)
 {
-	double g = hx - RM_HX_MIN;
-	double x0 = RM_CC_X0_0 - g, x1 = RM_CC_X1_0 - g, dz = -cc_stow_for(aspect, hx);
+	double g = hx - RM_HX_MIN, dx, b;
+	/* (as made, at the left corner and out with it; or elsewhere) */
+	case_place(o, &dx, &b);
+	double sh = dx + (b + 1.0) * g;
+	double x0 = RM_CC_X0_0 - g + sh, x1 = RM_CC_X1_0 - g + sh, dz = -cc_stow_for(aspect, hx);
 	double xc0 = x0 + RM_CC_CHEEK, xc1 = x1 - RM_CC_CHEEK;
 	double inner = (x1 - x0) * 0.5 - RM_CC_CHEEK;
 	double zf = RM_CC_PZ0 + dz, zb = RM_CC_PZ1 + dz;
 	double y0 = RM_CC_PLINTH, y1 = RM_CC_PY1;
 	struct cc_face f;
 	cc_face_build(RM_CC_PY0, RM_CC_PZ0, RM_CC_PY1, RM_CC_PZ1, &f);
-	/* the cheeks: the right one's side, its front and top, the left one's
-	 * front and top */
-	const vec3 face[5][4] = {
-		{ v3(x1, y0, zf), v3(x1, y1, zf), v3(x1, y1, zb), v3(x1, y0, zb) },
-		{ v3(xc1, y0, zf), v3(x1, y0, zf), v3(x1, y1, zf), v3(xc1, y1, zf) },
-		{ v3(xc1, y1, zf), v3(x1, y1, zf), v3(x1, y1, zb), v3(xc1, y1, zb) },
-		{ v3(x0, y0, zf), v3(xc0, y0, zf), v3(xc0, y1, zf), v3(x0, y1, zf) },
-		{ v3(x0, y1, zf), v3(xc0, y1, zf), v3(xc0, y1, zb), v3(x0, y1, zb) },
-	};
-	for (int k = 0; k < 5; k++) {
-		pc[k] = (struct case_piece){ .n = 4 };
-		memcpy(pc[k].q, face[k], sizeof face[k]);
-		memcpy(pc[k].p, face[k], sizeof face[k]);
+	/* the cheeks: the outside of whichever is off to one side of the eye
+	 * -- as made, the right one's -- and the fronts and tops of both */
+	vec3 face[6][4];
+	int nf = 0;
+	if (x1 < -CASE_SIDE) {
+		const vec3 q[4] = { v3(x1, y0, zf), v3(x1, y1, zf), v3(x1, y1, zb), v3(x1, y0, zb) };
+		memcpy(face[nf++], q, sizeof q);
 	}
-	/* the left one's inside, as much of it as stands over the panel: from
-	 * where the panel's skin meets its front to where it meets its top */
+	if (x0 > CASE_SIDE) {
+		const vec3 q[4] = { v3(x0, y0, zf), v3(x0, y1, zf), v3(x0, y1, zb), v3(x0, y0, zb) };
+		memcpy(face[nf++], q, sizeof q);
+	}
+	{
+		const vec3 q[4][4] = {
+			{ v3(xc1, y0, zf), v3(x1, y0, zf), v3(x1, y1, zf), v3(xc1, y1, zf) },
+			{ v3(xc1, y1, zf), v3(x1, y1, zf), v3(x1, y1, zb), v3(xc1, y1, zb) },
+			{ v3(x0, y0, zf), v3(xc0, y0, zf), v3(xc0, y1, zf), v3(x0, y1, zf) },
+			{ v3(x0, y1, zf), v3(xc0, y1, zf), v3(xc0, y1, zb), v3(x0, y1, zb) },
+		};
+		memcpy(face[nf], q, sizeof q);
+		nf += 4;
+	}
+	int n = 0;
+	for (int k = 0; k < nf; k++, n++) {
+		pc[n] = (struct case_piece){ .n = 4 };
+		memcpy(pc[n].q, face[k], sizeof face[k]);
+		memcpy(pc[n].p, face[k], sizeof face[k]);
+	}
+	/* the insides of the cheeks that face the eye -- as made, the left
+	 * one's -- as much of each as stands over the panel: from where the
+	 * panel's skin meets its front to where it meets its top */
 	double sf = (RM_CC_PZ0 - f.o.z - f.an.z * RM_CC_SKIN) / f.as.z;
 	double st = (y1 - f.o.y - f.an.y * RM_CC_SKIN) / f.as.y;
-	pc[5] = (struct case_piece){ .n = 3, .p = { cc_panel_at(x0, x1, dz, -inner, RM_CC_SKIN, sf),
-		v3(xc0, y1, zf), cc_panel_at(x0, x1, dz, -inner, RM_CC_SKIN, st) } };
-	case_quad(&pc[5], v3(xc0, y0, zf), v3(xc0, y1, zf), v3(xc0, y1, zb), v3(xc0, y0, zb));
+	for (int side = -1; side <= 1; side += 2) {
+		double xs = side < 0 ? xc0 : xc1;
+		if (side < 0 ? xs >= -CASE_SIDE : xs <= CASE_SIDE) {
+			continue;
+		}
+		pc[n] = (struct case_piece){ .n = 3, .p = {
+			cc_panel_at(x0, x1, dz, side * inner, RM_CC_SKIN, sf),
+			v3(xs, y1, zf), cc_panel_at(x0, x1, dz, side * inner, RM_CC_SKIN, st) } };
+		case_quad(&pc[n], v3(xs, y0, zf), v3(xs, y1, zf), v3(xs, y1, zb), v3(xs, y0, zb));
+		n++;
+	}
 	/* the panel, its skin from lip to top */
-	pc[6] = (struct case_piece){ .n = 4 };
-	case_quad(&pc[6], cc_panel_at(x0, x1, dz, -inner, RM_CC_SKIN, -f.half),
+	pc[n] = (struct case_piece){ .n = 4 };
+	case_quad(&pc[n], cc_panel_at(x0, x1, dz, -inner, RM_CC_SKIN, -f.half),
 		cc_panel_at(x0, x1, dz, inner, RM_CC_SKIN, -f.half),
 		cc_panel_at(x0, x1, dz, inner, RM_CC_SKIN, f.half),
 		cc_panel_at(x0, x1, dz, -inner, RM_CC_SKIN, f.half));
-	memcpy(pc[6].p, pc[6].q, sizeof pc[6].q);
+	memcpy(pc[n].p, pc[n].q, sizeof pc[n].q);
+	n++;
 	/* the ledge, and the plinth: each laid by its top, a hull round its
 	 * corners */
-	double lx0 = RM_CC_PLATE_X0_0 - g + 0.10, lx1 = RM_CC_LEDGE_X1_0 - g;
+	double lx0 = RM_CC_PLATE_X0_0 - g + sh + 0.10, lx1 = RM_CC_LEDGE_X1_0 - g + sh;
 	double lz0 = RM_CC_PZ0 + RM_CC_LEDGE + dz, lz1 = RM_CC_PLINTH_Z0 - 0.20 + dz;
 	double px0 = x0 + 0.10, px1 = x1 - 0.10;
 	double pz0 = RM_CC_PLINTH_Z0 + dz, pz1 = RM_CC_ZB + 0.30 + dz;
-	pc[7] = (struct case_piece){ .n = 8, .hull = true };
-	pc[8] = (struct case_piece){ .n = 8, .hull = true };
-	case_quad(&pc[7], v3(lx0, y0, lz1), v3(lx1, y0, lz1), v3(lx1, y0, lz0), v3(lx0, y0, lz0));
-	case_quad(&pc[8], v3(px0, y0, pz1), v3(px1, y0, pz1), v3(px1, y0, pz0), v3(px0, y0, pz0));
+	struct case_piece *le = &pc[n], *pl = &pc[n + 1];
+	*le = (struct case_piece){ .n = 8, .hull = true };
+	*pl = (struct case_piece){ .n = 8, .hull = true };
+	case_quad(le, v3(lx0, y0, lz1), v3(lx1, y0, lz1), v3(lx1, y0, lz0), v3(lx0, y0, lz0));
+	case_quad(pl, v3(px0, y0, pz1), v3(px1, y0, pz1), v3(px1, y0, pz0), v3(px0, y0, pz0));
 	for (int k = 0; k < 8; k++) {
 		double y = (k & 2) ? y0 : 0.0;
-		pc[7].p[k] = v3((k & 1) ? lx1 : lx0, y, (k & 4) ? lz1 : lz0);
-		pc[8].p[k] = v3((k & 1) ? px1 : px0, y, (k & 4) ? pz1 : pz0);
+		le->p[k] = v3((k & 1) ? lx1 : lx0, y, (k & 4) ? lz1 : lz0);
+		pl->p[k] = v3((k & 1) ? px1 : px0, y, (k & 4) ? pz1 : pz0);
 	}
+	n += 2;
 	/* and the desk */
-	pc[9] = (struct case_piece){ .n = 0 };
-	case_quad(&pc[9], v3(x0 - 3.0, 0.0, zb), v3(x1 + 2.0, 0.0, zb),
+	pc[n] = (struct case_piece){ .n = 0 };
+	case_quad(&pc[n], v3(x0 - 3.0, 0.0, zb), v3(x1 + 2.0, 0.0, zb),
 		v3(x1 + 2.0, 0.0, lz0 + 2.0), v3(x0 - 3.0, 0.0, lz0 + 2.0));
-	return 10;
+	return n + 1;
 }
 
-static cairo_surface_t *g_clock_case_pic[CLOCK_CASE_ASPECTS * CLOCK_CASE_HXS];
-static cairo_surface_t *g_post_case_pic[POST_CASE_ASPECTS * POST_CASE_HXS];
-static cairo_surface_t *g_console_case_pic[CONSOLE_CASE_ASPECTS * CONSOLE_CASE_HXS];
+/* Each thing's pictures where it was made, and where each order puts it
+ * (art/case.py --at): NAME_CASE in NAME-case.h, its pictures in
+ * NAME-case.bin among the thing's data, room for them as they are read. */
+#define CASE_PICS(NAME) static cairo_surface_t *g_pic_##NAME[NAME##_CASE_ASPECTS * NAME##_CASE_HXS];
+CASE_PICS(CLOCK) CASE_PICS(CLOCK_LEFT) CASE_PICS(CLOCK_RIGHT) CASE_PICS(CLOCK_MID)
+CASE_PICS(CLOCK_TEAK) CASE_PICS(CLOCK_LEFT_TEAK) CASE_PICS(CLOCK_RIGHT_TEAK) CASE_PICS(CLOCK_MID_TEAK)
+CASE_PICS(CLOCK_ALUMINIUM) CASE_PICS(CLOCK_LEFT_ALUMINIUM) CASE_PICS(CLOCK_RIGHT_ALUMINIUM)
+CASE_PICS(CLOCK_MID_ALUMINIUM)
+CASE_PICS(CLOCK_IVORY) CASE_PICS(CLOCK_LEFT_IVORY) CASE_PICS(CLOCK_RIGHT_IVORY) CASE_PICS(CLOCK_MID_IVORY)
+CASE_PICS(POST) CASE_PICS(POST_LEFT) CASE_PICS(POST_MID)
+CASE_PICS(CONSOLE) CASE_PICS(CONSOLE_RIGHT) CASE_PICS(CONSOLE_MIDA) CASE_PICS(CONSOLE_MIDB)
+CASE_PICS(CLOCK_LAMPLEFT) CASE_PICS(CLOCK_LEFT_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_LAMPLEFT) CASE_PICS(CLOCK_MID_LAMPLEFT) CASE_PICS(POST_LAMPLEFT) CASE_PICS(POST_LEFT_LAMPLEFT) CASE_PICS(POST_MID_LAMPLEFT) CASE_PICS(CONSOLE_LAMPLEFT) CASE_PICS(CONSOLE_RIGHT_LAMPLEFT) CASE_PICS(CONSOLE_MIDA_LAMPLEFT) CASE_PICS(CONSOLE_MIDB_LAMPLEFT) CASE_PICS(CLOCK_TEAK_LAMPLEFT) CASE_PICS(CLOCK_LEFT_TEAK_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_TEAK_LAMPLEFT) CASE_PICS(CLOCK_MID_TEAK_LAMPLEFT) CASE_PICS(CLOCK_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_LEFT_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_MID_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_IVORY_LAMPLEFT) CASE_PICS(CLOCK_LEFT_IVORY_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_IVORY_LAMPLEFT) CASE_PICS(CLOCK_MID_IVORY_LAMPLEFT) CASE_PICS(CLOCK_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_LAMPMIDDLE) CASE_PICS(CLOCK_MID_LAMPMIDDLE) CASE_PICS(POST_LAMPMIDDLE) CASE_PICS(POST_LEFT_LAMPMIDDLE) CASE_PICS(POST_MID_LAMPMIDDLE) CASE_PICS(CONSOLE_LAMPMIDDLE) CASE_PICS(CONSOLE_RIGHT_LAMPMIDDLE) CASE_PICS(CONSOLE_MIDA_LAMPMIDDLE) CASE_PICS(CONSOLE_MIDB_LAMPMIDDLE) CASE_PICS(CLOCK_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_MID_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_MID_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_IVORY_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_IVORY_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_IVORY_LAMPMIDDLE) CASE_PICS(CLOCK_MID_IVORY_LAMPMIDDLE)
+/* (2026-12-22) moved over */
+CASE_PICS(CLOCK_OVER) CASE_PICS(CLOCK_LEFT_OVER) CASE_PICS(CLOCK_RIGHT_OVER) CASE_PICS(CLOCK_MID_OVER) CASE_PICS(CLOCK_OVER_TEAK) CASE_PICS(CLOCK_LEFT_OVER_TEAK) CASE_PICS(CLOCK_RIGHT_OVER_TEAK) CASE_PICS(CLOCK_MID_OVER_TEAK) CASE_PICS(CLOCK_OVER_ALUMINIUM) CASE_PICS(CLOCK_LEFT_OVER_ALUMINIUM) CASE_PICS(CLOCK_RIGHT_OVER_ALUMINIUM) CASE_PICS(CLOCK_MID_OVER_ALUMINIUM) CASE_PICS(CLOCK_OVER_IVORY) CASE_PICS(CLOCK_LEFT_OVER_IVORY) CASE_PICS(CLOCK_RIGHT_OVER_IVORY) CASE_PICS(CLOCK_MID_OVER_IVORY) CASE_PICS(POST_OVER) CASE_PICS(POST_LEFT_OVER) CASE_PICS(POST_MID_OVER) CASE_PICS(CONSOLE_OVER) CASE_PICS(CONSOLE_RIGHT_OVER) CASE_PICS(CONSOLE_MIDA_OVER) CASE_PICS(CONSOLE_MIDB_OVER) CASE_PICS(CLOCK_OVER_LAMPLEFT) CASE_PICS(CLOCK_LEFT_OVER_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_OVER_LAMPLEFT) CASE_PICS(CLOCK_MID_OVER_LAMPLEFT) CASE_PICS(CLOCK_OVER_TEAK_LAMPLEFT) CASE_PICS(CLOCK_LEFT_OVER_TEAK_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_OVER_TEAK_LAMPLEFT) CASE_PICS(CLOCK_MID_OVER_TEAK_LAMPLEFT) CASE_PICS(CLOCK_OVER_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_LEFT_OVER_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_OVER_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_MID_OVER_ALUMINIUM_LAMPLEFT) CASE_PICS(CLOCK_OVER_IVORY_LAMPLEFT) CASE_PICS(CLOCK_LEFT_OVER_IVORY_LAMPLEFT) CASE_PICS(CLOCK_RIGHT_OVER_IVORY_LAMPLEFT) CASE_PICS(CLOCK_MID_OVER_IVORY_LAMPLEFT) CASE_PICS(POST_OVER_LAMPLEFT) CASE_PICS(POST_LEFT_OVER_LAMPLEFT) CASE_PICS(POST_MID_OVER_LAMPLEFT) CASE_PICS(CONSOLE_OVER_LAMPLEFT) CASE_PICS(CONSOLE_RIGHT_OVER_LAMPLEFT) CASE_PICS(CONSOLE_MIDA_OVER_LAMPLEFT) CASE_PICS(CONSOLE_MIDB_OVER_LAMPLEFT) CASE_PICS(CLOCK_OVER_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_OVER_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_OVER_LAMPMIDDLE) CASE_PICS(CLOCK_MID_OVER_LAMPMIDDLE) CASE_PICS(CLOCK_OVER_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_OVER_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_OVER_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_MID_OVER_TEAK_LAMPMIDDLE) CASE_PICS(CLOCK_OVER_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_OVER_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_OVER_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_MID_OVER_ALUMINIUM_LAMPMIDDLE) CASE_PICS(CLOCK_OVER_IVORY_LAMPMIDDLE) CASE_PICS(CLOCK_LEFT_OVER_IVORY_LAMPMIDDLE) CASE_PICS(CLOCK_RIGHT_OVER_IVORY_LAMPMIDDLE) CASE_PICS(CLOCK_MID_OVER_IVORY_LAMPMIDDLE) CASE_PICS(POST_OVER_LAMPMIDDLE) CASE_PICS(POST_LEFT_OVER_LAMPMIDDLE) CASE_PICS(POST_MID_OVER_LAMPMIDDLE) CASE_PICS(CONSOLE_OVER_LAMPMIDDLE) CASE_PICS(CONSOLE_RIGHT_OVER_LAMPMIDDLE) CASE_PICS(CONSOLE_MIDA_OVER_LAMPMIDDLE) CASE_PICS(CONSOLE_MIDB_OVER_LAMPMIDDLE)
+#undef CASE_PICS
 
+#define CASE_LIT(NAME, KIND, FILE, WHAT, THING, PLACE, PIECES, MAKE, LAMP) \
+	{ .bake = NAME##_CASE, .n_aspect = NAME##_CASE_ASPECTS, .n_hx = NAME##_CASE_HXS, \
+	  .kind = KIND, .file = FILE, .what = WHAT, .bin_size = NAME##_CASE_BIN_SIZE, \
+	  .thing = THING, .place = PLACE, .make = MAKE, .lamp = LAMP, .pieces = PIECES, .pic = g_pic_##NAME }
+#define CASE_MADE_OF(NAME, KIND, FILE, WHAT, THING, PLACE, PIECES, MAKE) \
+	CASE_LIT(NAME, KIND, FILE, WHAT, THING, PLACE, PIECES, MAKE, DESK_LAMP_RIGHT)
+#define CASE(NAME, KIND, FILE, WHAT, THING, PLACE, PIECES) \
+	CASE_MADE_OF(NAME, KIND, FILE, WHAT, THING, PLACE, PIECES, 0)
+/* the clock's case of another make, at each of its places (art/clock/clock.py --finish) */
+#define CLOCK_CASES(MAKE, Make, make) \
+	CASE_MADE_OF(CLOCK_##MAKE, "clock", "clock_" make "-case.bin", "the " make " clock's", \
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_##MAKE), \
+	CASE_MADE_OF(CLOCK_LEFT_##MAKE, "clock", "clock_left_" make "-case.bin", \
+		"the " make " clock's (at the left)", DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_##MAKE), \
+	CASE_MADE_OF(CLOCK_RIGHT_##MAKE, "clock", "clock_right_" make "-case.bin", \
+		"the " make " clock's (at the right)", DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, \
+		DESK_CKC_##MAKE), \
+	CASE_MADE_OF(CLOCK_MID_##MAKE, "clock", "clock_mid_" make "-case.bin", \
+		"the " make " clock's (between)", DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_##MAKE)
 static struct room_case g_cases[] = {
-	{ CLOCK_CASE, CLOCK_CASE_ASPECTS, CLOCK_CASE_HXS, "clock", "clock-case.bin",
-		"the clock's", false, clock_case_pieces, g_clock_case_pic, NULL, 0, 0, { 0 } },
-	{ POST_CASE, POST_CASE_ASPECTS, POST_CASE_HXS, "post", "post-case.bin",
-		"the post box's", false, post_case_pieces, g_post_case_pic, NULL, 0, 0, { 0 } },
-	{ CONSOLE_CASE, CONSOLE_CASE_ASPECTS, CONSOLE_CASE_HXS, "console", "console-case.bin",
-		"the console's", false, console_case_pieces, g_console_case_pic, NULL, 0, 0, { 0 } },
+	CASE(CLOCK, "clock", "clock-case.bin", "the clock's", DESK_BACK_CLOCK, BK_CK_MADE,
+		clock_case_pieces),
+	CASE(POST, "post", "post-case.bin", "the post box's", DESK_BACK_POST, BK_PB_MADE,
+		post_case_pieces),
+	CASE(CONSOLE, "console", "console-case.bin", "the console's", DESK_BACK_CONSOLE,
+		BK_CC_MADE, console_case_pieces),
+	CASE(CLOCK_LEFT, "clock", "clock_left-case.bin", "the clock's (at the left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces),
+	CASE(CLOCK_RIGHT, "clock", "clock_right-case.bin", "the clock's (at the right)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces),
+	CASE(CLOCK_MID, "clock", "clock_mid-case.bin", "the clock's (between)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces),
+	CASE(POST_LEFT, "post", "post_left-case.bin", "the post box's (at the left)",
+		DESK_BACK_POST, BK_PB_LEFT, post_case_pieces),
+	CASE(POST_MID, "post", "post_mid-case.bin", "the post box's (between)",
+		DESK_BACK_POST, BK_PB_MIDDLE, post_case_pieces),
+	CASE(CONSOLE_RIGHT, "console", "console_right-case.bin", "the console's (at the right)",
+		DESK_BACK_CONSOLE, BK_CC_RIGHT, console_case_pieces),
+	CASE(CONSOLE_MIDA, "console", "console_mida-case.bin",
+		"the console's (between the clock and the post box)", DESK_BACK_CONSOLE, BK_CC_MIDA,
+		console_case_pieces),
+	CASE(CONSOLE_MIDB, "console", "console_midb-case.bin",
+		"the console's (between the post box and the clock)", DESK_BACK_CONSOLE, BK_CC_MIDB,
+		console_case_pieces),
+	/* (2026-12-16) the clock of the other makes */
+	CLOCK_CASES(TEAK, Teak, "teak"),
+	CLOCK_CASES(ALUMINIUM, Aluminium, "aluminium"),
+	CLOCK_CASES(IVORY, Ivory, "ivory"),
+	/* (2026-12-19) each again in the light of the lamp at the near left and in the middle */
+	CASE_LIT(CLOCK_LAMPLEFT, "clock", "clock_lampleft-case.bin",
+		"the clock's (clock, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_LAMPLEFT, "clock", "clock_left_lampleft-case.bin",
+		"the clock's (clock_left, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_LAMPLEFT, "clock", "clock_right_lampleft-case.bin",
+		"the clock's (clock_right, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_LAMPLEFT, "clock", "clock_mid_lampleft-case.bin",
+		"the clock's (clock_mid, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(POST_LAMPLEFT, "post", "post_lampleft-case.bin",
+		"the post's (post, the lamp at the near left)",
+		DESK_BACK_POST, BK_PB_MADE, post_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(POST_LEFT_LAMPLEFT, "post", "post_left_lampleft-case.bin",
+		"the post's (post_left, the lamp at the near left)",
+		DESK_BACK_POST, BK_PB_LEFT, post_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(POST_MID_LAMPLEFT, "post", "post_mid_lampleft-case.bin",
+		"the post's (post_mid, the lamp at the near left)",
+		DESK_BACK_POST, BK_PB_MIDDLE, post_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_LAMPLEFT, "console", "console_lampleft-case.bin",
+		"the console's (console, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_MADE, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_RIGHT_LAMPLEFT, "console", "console_right_lampleft-case.bin",
+		"the console's (console_right, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_RIGHT, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_MIDA_LAMPLEFT, "console", "console_mida_lampleft-case.bin",
+		"the console's (console_mida, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_MIDA, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_MIDB_LAMPLEFT, "console", "console_midb_lampleft-case.bin",
+		"the console's (console_midb, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_MIDB, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_TEAK_LAMPLEFT, "clock", "clock_teak_lampleft-case.bin",
+		"the clock's (clock_teak, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_TEAK_LAMPLEFT, "clock", "clock_left_teak_lampleft-case.bin",
+		"the clock's (clock_left_teak, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_TEAK_LAMPLEFT, "clock", "clock_right_teak_lampleft-case.bin",
+		"the clock's (clock_right_teak, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_TEAK_LAMPLEFT, "clock", "clock_mid_teak_lampleft-case.bin",
+		"the clock's (clock_mid_teak, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_ALUMINIUM_LAMPLEFT, "clock", "clock_aluminium_lampleft-case.bin",
+		"the clock's (clock_aluminium, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_ALUMINIUM_LAMPLEFT, "clock", "clock_left_aluminium_lampleft-case.bin",
+		"the clock's (clock_left_aluminium, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_ALUMINIUM_LAMPLEFT, "clock", "clock_right_aluminium_lampleft-case.bin",
+		"the clock's (clock_right_aluminium, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_ALUMINIUM_LAMPLEFT, "clock", "clock_mid_aluminium_lampleft-case.bin",
+		"the clock's (clock_mid_aluminium, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_IVORY_LAMPLEFT, "clock", "clock_ivory_lampleft-case.bin",
+		"the clock's (clock_ivory, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_IVORY_LAMPLEFT, "clock", "clock_left_ivory_lampleft-case.bin",
+		"the clock's (clock_left_ivory, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_IVORY_LAMPLEFT, "clock", "clock_right_ivory_lampleft-case.bin",
+		"the clock's (clock_right_ivory, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_IVORY_LAMPLEFT, "clock", "clock_mid_ivory_lampleft-case.bin",
+		"the clock's (clock_mid_ivory, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LAMPMIDDLE, "clock", "clock_lampmiddle-case.bin",
+		"the clock's (clock, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_LAMPMIDDLE, "clock", "clock_left_lampmiddle-case.bin",
+		"the clock's (clock_left, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_LAMPMIDDLE, "clock", "clock_right_lampmiddle-case.bin",
+		"the clock's (clock_right, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_LAMPMIDDLE, "clock", "clock_mid_lampmiddle-case.bin",
+		"the clock's (clock_mid, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(POST_LAMPMIDDLE, "post", "post_lampmiddle-case.bin",
+		"the post's (post, the lamp at the middle)",
+		DESK_BACK_POST, BK_PB_MADE, post_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(POST_LEFT_LAMPMIDDLE, "post", "post_left_lampmiddle-case.bin",
+		"the post's (post_left, the lamp at the middle)",
+		DESK_BACK_POST, BK_PB_LEFT, post_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(POST_MID_LAMPMIDDLE, "post", "post_mid_lampmiddle-case.bin",
+		"the post's (post_mid, the lamp at the middle)",
+		DESK_BACK_POST, BK_PB_MIDDLE, post_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_LAMPMIDDLE, "console", "console_lampmiddle-case.bin",
+		"the console's (console, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_MADE, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_RIGHT_LAMPMIDDLE, "console", "console_right_lampmiddle-case.bin",
+		"the console's (console_right, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_RIGHT, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_MIDA_LAMPMIDDLE, "console", "console_mida_lampmiddle-case.bin",
+		"the console's (console_mida, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_MIDA, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_MIDB_LAMPMIDDLE, "console", "console_midb_lampmiddle-case.bin",
+		"the console's (console_midb, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_MIDB, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_TEAK_LAMPMIDDLE, "clock", "clock_teak_lampmiddle-case.bin",
+		"the clock's (clock_teak, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_TEAK_LAMPMIDDLE, "clock", "clock_left_teak_lampmiddle-case.bin",
+		"the clock's (clock_left_teak, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_TEAK_LAMPMIDDLE, "clock", "clock_right_teak_lampmiddle-case.bin",
+		"the clock's (clock_right_teak, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_TEAK_LAMPMIDDLE, "clock", "clock_mid_teak_lampmiddle-case.bin",
+		"the clock's (clock_mid_teak, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_ALUMINIUM_LAMPMIDDLE, "clock", "clock_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_aluminium, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_ALUMINIUM_LAMPMIDDLE, "clock", "clock_left_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_left_aluminium, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_ALUMINIUM_LAMPMIDDLE, "clock", "clock_right_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_right_aluminium, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_ALUMINIUM_LAMPMIDDLE, "clock", "clock_mid_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_mid_aluminium, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_IVORY_LAMPMIDDLE, "clock", "clock_ivory_lampmiddle-case.bin",
+		"the clock's (clock_ivory, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_IVORY_LAMPMIDDLE, "clock", "clock_left_ivory_lampmiddle-case.bin",
+		"the clock's (clock_left_ivory, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_IVORY_LAMPMIDDLE, "clock", "clock_right_ivory_lampmiddle-case.bin",
+		"the clock's (clock_right_ivory, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_IVORY_LAMPMIDDLE, "clock", "clock_mid_ivory_lampmiddle-case.bin",
+		"the clock's (clock_mid_ivory, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	/* (2026-12-22) each again moved over for the ALL APPS plate, in each light */
+	CASE_LIT(CLOCK_OVER, "clock", "clock_over-case.bin",
+		"the clock's (clock_over, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_LEFT_OVER, "clock", "clock_left_over-case.bin",
+		"the clock's (clock_left_over, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_RIGHT_OVER, "clock", "clock_right_over-case.bin",
+		"the clock's (clock_right_over, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_MID_OVER, "clock", "clock_mid_over-case.bin",
+		"the clock's (clock_mid_over, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_OVER_TEAK, "clock", "clock_over_teak-case.bin",
+		"the clock's (clock_over_teak, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_LEFT_OVER_TEAK, "clock", "clock_left_over_teak-case.bin",
+		"the clock's (clock_left_over_teak, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_RIGHT_OVER_TEAK, "clock", "clock_right_over_teak-case.bin",
+		"the clock's (clock_right_over_teak, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_MID_OVER_TEAK, "clock", "clock_mid_over_teak-case.bin",
+		"the clock's (clock_mid_over_teak, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_OVER_ALUMINIUM, "clock", "clock_over_aluminium-case.bin",
+		"the clock's (clock_over_aluminium, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_LEFT_OVER_ALUMINIUM, "clock", "clock_left_over_aluminium-case.bin",
+		"the clock's (clock_left_over_aluminium, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_RIGHT_OVER_ALUMINIUM, "clock", "clock_right_over_aluminium-case.bin",
+		"the clock's (clock_right_over_aluminium, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_MID_OVER_ALUMINIUM, "clock", "clock_mid_over_aluminium-case.bin",
+		"the clock's (clock_mid_over_aluminium, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_OVER_IVORY, "clock", "clock_over_ivory-case.bin",
+		"the clock's (clock_over_ivory, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_LEFT_OVER_IVORY, "clock", "clock_left_over_ivory-case.bin",
+		"the clock's (clock_left_over_ivory, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_RIGHT_OVER_IVORY, "clock", "clock_right_over_ivory-case.bin",
+		"the clock's (clock_right_over_ivory, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_MID_OVER_IVORY, "clock", "clock_mid_over_ivory-case.bin",
+		"the clock's (clock_mid_over_ivory, moved over, the lamp at the near right)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_RIGHT),
+	CASE_LIT(POST_OVER, "post", "post_over-case.bin",
+		"the post's (post_over, moved over, the lamp at the near right)",
+		DESK_BACK_POST, BK_PB_MADE | BK_OVER, post_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(POST_LEFT_OVER, "post", "post_left_over-case.bin",
+		"the post's (post_left_over, moved over, the lamp at the near right)",
+		DESK_BACK_POST, BK_PB_LEFT | BK_OVER, post_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(POST_MID_OVER, "post", "post_mid_over-case.bin",
+		"the post's (post_mid_over, moved over, the lamp at the near right)",
+		DESK_BACK_POST, BK_PB_MIDDLE | BK_OVER, post_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CONSOLE_OVER, "console", "console_over-case.bin",
+		"the console's (console_over, moved over, the lamp at the near right)",
+		DESK_BACK_CONSOLE, BK_CC_MADE | BK_OVER, console_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CONSOLE_RIGHT_OVER, "console", "console_right_over-case.bin",
+		"the console's (console_right_over, moved over, the lamp at the near right)",
+		DESK_BACK_CONSOLE, BK_CC_RIGHT | BK_OVER, console_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CONSOLE_MIDA_OVER, "console", "console_mida_over-case.bin",
+		"the console's (console_mida_over, moved over, the lamp at the near right)",
+		DESK_BACK_CONSOLE, BK_CC_MIDA | BK_OVER, console_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CONSOLE_MIDB_OVER, "console", "console_midb_over-case.bin",
+		"the console's (console_midb_over, moved over, the lamp at the near right)",
+		DESK_BACK_CONSOLE, BK_CC_MIDB | BK_OVER, console_case_pieces, 0, DESK_LAMP_RIGHT),
+	CASE_LIT(CLOCK_OVER_LAMPLEFT, "clock", "clock_over_lampleft-case.bin",
+		"the clock's (clock_over, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_OVER_LAMPLEFT, "clock", "clock_left_over_lampleft-case.bin",
+		"the clock's (clock_left_over, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_OVER_LAMPLEFT, "clock", "clock_right_over_lampleft-case.bin",
+		"the clock's (clock_right_over, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_OVER_LAMPLEFT, "clock", "clock_mid_over_lampleft-case.bin",
+		"the clock's (clock_mid_over, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_OVER_TEAK_LAMPLEFT, "clock", "clock_over_teak_lampleft-case.bin",
+		"the clock's (clock_over_teak, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_OVER_TEAK_LAMPLEFT, "clock", "clock_left_over_teak_lampleft-case.bin",
+		"the clock's (clock_left_over_teak, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_OVER_TEAK_LAMPLEFT, "clock", "clock_right_over_teak_lampleft-case.bin",
+		"the clock's (clock_right_over_teak, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_OVER_TEAK_LAMPLEFT, "clock", "clock_mid_over_teak_lampleft-case.bin",
+		"the clock's (clock_mid_over_teak, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_OVER_ALUMINIUM_LAMPLEFT, "clock", "clock_over_aluminium_lampleft-case.bin",
+		"the clock's (clock_over_aluminium, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_OVER_ALUMINIUM_LAMPLEFT, "clock", "clock_left_over_aluminium_lampleft-case.bin",
+		"the clock's (clock_left_over_aluminium, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_OVER_ALUMINIUM_LAMPLEFT, "clock", "clock_right_over_aluminium_lampleft-case.bin",
+		"the clock's (clock_right_over_aluminium, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_OVER_ALUMINIUM_LAMPLEFT, "clock", "clock_mid_over_aluminium_lampleft-case.bin",
+		"the clock's (clock_mid_over_aluminium, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_OVER_IVORY_LAMPLEFT, "clock", "clock_over_ivory_lampleft-case.bin",
+		"the clock's (clock_over_ivory, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_LEFT_OVER_IVORY_LAMPLEFT, "clock", "clock_left_over_ivory_lampleft-case.bin",
+		"the clock's (clock_left_over_ivory, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_RIGHT_OVER_IVORY_LAMPLEFT, "clock", "clock_right_over_ivory_lampleft-case.bin",
+		"the clock's (clock_right_over_ivory, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_MID_OVER_IVORY_LAMPLEFT, "clock", "clock_mid_over_ivory_lampleft-case.bin",
+		"the clock's (clock_mid_over_ivory, moved over, the lamp at the near left)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_LEFT),
+	CASE_LIT(POST_OVER_LAMPLEFT, "post", "post_over_lampleft-case.bin",
+		"the post's (post_over, moved over, the lamp at the near left)",
+		DESK_BACK_POST, BK_PB_MADE | BK_OVER, post_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(POST_LEFT_OVER_LAMPLEFT, "post", "post_left_over_lampleft-case.bin",
+		"the post's (post_left_over, moved over, the lamp at the near left)",
+		DESK_BACK_POST, BK_PB_LEFT | BK_OVER, post_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(POST_MID_OVER_LAMPLEFT, "post", "post_mid_over_lampleft-case.bin",
+		"the post's (post_mid_over, moved over, the lamp at the near left)",
+		DESK_BACK_POST, BK_PB_MIDDLE | BK_OVER, post_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_OVER_LAMPLEFT, "console", "console_over_lampleft-case.bin",
+		"the console's (console_over, moved over, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_MADE | BK_OVER, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_RIGHT_OVER_LAMPLEFT, "console", "console_right_over_lampleft-case.bin",
+		"the console's (console_right_over, moved over, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_RIGHT | BK_OVER, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_MIDA_OVER_LAMPLEFT, "console", "console_mida_over_lampleft-case.bin",
+		"the console's (console_mida_over, moved over, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_MIDA | BK_OVER, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CONSOLE_MIDB_OVER_LAMPLEFT, "console", "console_midb_over_lampleft-case.bin",
+		"the console's (console_midb_over, moved over, the lamp at the near left)",
+		DESK_BACK_CONSOLE, BK_CC_MIDB | BK_OVER, console_case_pieces, 0, DESK_LAMP_LEFT),
+	CASE_LIT(CLOCK_OVER_LAMPMIDDLE, "clock", "clock_over_lampmiddle-case.bin",
+		"the clock's (clock_over, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_OVER_LAMPMIDDLE, "clock", "clock_left_over_lampmiddle-case.bin",
+		"the clock's (clock_left_over, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_OVER_LAMPMIDDLE, "clock", "clock_right_over_lampmiddle-case.bin",
+		"the clock's (clock_right_over, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_OVER_LAMPMIDDLE, "clock", "clock_mid_over_lampmiddle-case.bin",
+		"the clock's (clock_mid_over, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_OVER_TEAK_LAMPMIDDLE, "clock", "clock_over_teak_lampmiddle-case.bin",
+		"the clock's (clock_over_teak, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_OVER_TEAK_LAMPMIDDLE, "clock", "clock_left_over_teak_lampmiddle-case.bin",
+		"the clock's (clock_left_over_teak, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_OVER_TEAK_LAMPMIDDLE, "clock", "clock_right_over_teak_lampmiddle-case.bin",
+		"the clock's (clock_right_over_teak, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_OVER_TEAK_LAMPMIDDLE, "clock", "clock_mid_over_teak_lampmiddle-case.bin",
+		"the clock's (clock_mid_over_teak, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_TEAK, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_OVER_ALUMINIUM_LAMPMIDDLE, "clock", "clock_over_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_over_aluminium, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_OVER_ALUMINIUM_LAMPMIDDLE, "clock", "clock_left_over_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_left_over_aluminium, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_OVER_ALUMINIUM_LAMPMIDDLE, "clock", "clock_right_over_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_right_over_aluminium, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_OVER_ALUMINIUM_LAMPMIDDLE, "clock", "clock_mid_over_aluminium_lampmiddle-case.bin",
+		"the clock's (clock_mid_over_aluminium, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_ALUMINIUM, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_OVER_IVORY_LAMPMIDDLE, "clock", "clock_over_ivory_lampmiddle-case.bin",
+		"the clock's (clock_over_ivory, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MADE | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_LEFT_OVER_IVORY_LAMPMIDDLE, "clock", "clock_left_over_ivory_lampmiddle-case.bin",
+		"the clock's (clock_left_over_ivory, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_LEFT | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_RIGHT_OVER_IVORY_LAMPMIDDLE, "clock", "clock_right_over_ivory_lampmiddle-case.bin",
+		"the clock's (clock_right_over_ivory, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_RIGHT | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(CLOCK_MID_OVER_IVORY_LAMPMIDDLE, "clock", "clock_mid_over_ivory_lampmiddle-case.bin",
+		"the clock's (clock_mid_over_ivory, moved over, the lamp at the middle)",
+		DESK_BACK_CLOCK, BK_CK_MID | BK_OVER, clock_case_pieces, DESK_CKC_IVORY, DESK_LAMP_MIDDLE),
+	CASE_LIT(POST_OVER_LAMPMIDDLE, "post", "post_over_lampmiddle-case.bin",
+		"the post's (post_over, moved over, the lamp at the middle)",
+		DESK_BACK_POST, BK_PB_MADE | BK_OVER, post_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(POST_LEFT_OVER_LAMPMIDDLE, "post", "post_left_over_lampmiddle-case.bin",
+		"the post's (post_left_over, moved over, the lamp at the middle)",
+		DESK_BACK_POST, BK_PB_LEFT | BK_OVER, post_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(POST_MID_OVER_LAMPMIDDLE, "post", "post_mid_over_lampmiddle-case.bin",
+		"the post's (post_mid_over, moved over, the lamp at the middle)",
+		DESK_BACK_POST, BK_PB_MIDDLE | BK_OVER, post_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_OVER_LAMPMIDDLE, "console", "console_over_lampmiddle-case.bin",
+		"the console's (console_over, moved over, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_MADE | BK_OVER, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_RIGHT_OVER_LAMPMIDDLE, "console", "console_right_over_lampmiddle-case.bin",
+		"the console's (console_right_over, moved over, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_RIGHT | BK_OVER, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_MIDA_OVER_LAMPMIDDLE, "console", "console_mida_over_lampmiddle-case.bin",
+		"the console's (console_mida_over, moved over, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_MIDA | BK_OVER, console_case_pieces, 0, DESK_LAMP_MIDDLE),
+	CASE_LIT(CONSOLE_MIDB_OVER_LAMPMIDDLE, "console", "console_midb_over_lampmiddle-case.bin",
+		"the console's (console_midb_over, moved over, the lamp at the middle)",
+		DESK_BACK_CONSOLE, BK_CC_MIDB | BK_OVER, console_case_pieces, 0, DESK_LAMP_MIDDLE),
 };
+#undef CLOCK_CASES
+#undef CASE
+#undef CASE_MADE_OF
+#undef CASE_LIT
 #define ROOM_CASES ((int)(sizeof g_cases / sizeof g_cases[0]))
 static pthread_mutex_t g_case_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Whether a thing's pictures where it stands are on the disk, as its .h
+ * has them (a .bin of another make is no use with this one's): asked once
+ * for each. */
+static _Atomic int g_case_there[ROOM_CASES];   /* 0 not asked, 1 there, 2 not */
+
+static bool case_there(int i)
+{
+	int v = atomic_load(&g_case_there[i]);
+	if (v == 0) {
+		const struct room_case *o = &g_cases[i];
+		char path[RF_DIR_LEN + 64];
+		struct stat st;
+		bool ok = desk_art_find(o->kind, o->file, path, sizeof path) && stat(path, &st) == 0
+			&& (unsigned long long)st.st_size == (unsigned long long)o->bin_size;
+		if (!ok) {
+			room_log("%s pictures are not there, or not the ones this was built with "
+				"(%s): it is traced with the desk", o->what, path);
+		}
+		v = ok ? 1 : 2;
+		atomic_store(&g_case_there[i], v);
+	}
+	return v == 1;
+}
+
+static unsigned back_missing_with(int code, uint64_t cc, bool panel, int ck, int lamp)
+{
+	/* (the Control Panel put together otherwise, or its panel's parts moved: what the desk sees of
+	 * it put away is not what was pictured) */
+	unsigned m = back_missing_for(code, ck, lamp)
+		| (cc != CC_CODE_MADE || panel ? 1u << DESK_BACK_CONSOLE : 0u);
+	/* (and what the Control Panel's size has moved from where it was pictured) */
+	int size = CCC_SIZE(cc);
+	if (size != DESK_CCS_STANDARD && size < DESK_CCS_COUNT && code >= 0 && code < BACK_CODES) {
+		/* (against the same order made the standard size: moved over for the plate as much) */
+		struct back_at t[BACK_CODES], made[BACK_CODES];
+		back_table(size, t);
+		back_table(DESK_CCS_STANDARD, made);
+		for (int k = 0; k < 3; k++) {
+			if (t[code].dx[k] != made[code].dx[k] || t[code].b[k] != made[code].b[k]) {
+				m |= 1u << k;
+			}
+		}
+	}
+	return m;
+}
+
+/* Which of the things at the back (1u << thing) there are no pictures of
+ * where an order puts them. */
+static unsigned back_missing_for(int code, int ck, int lamp)
+{
+	unsigned m = 0;
+	for (int t = 0; t < 3; t++) {
+		bool have = false;
+		int make = t == DESK_BACK_CLOCK ? ck : 0;
+		for (int i = 0; i < ROOM_CASES && !have; i++) {
+			have = g_cases[i].thing == t && g_cases[i].place == back_place(code, t)
+				&& g_cases[i].make == make && g_cases[i].lamp == lamp && case_there(i);
+		}
+		m |= have ? 0u : 1u << t;
+	}
+	return m;
+}
+
+/* whether these are the pictures to lay now: of where the thing stands in
+ * the room being traced (back_at), and there to be laid */
+static bool case_here(const struct room_case *o)
+{
+	return o->place == back_at()->place[o->thing] && back_pictured(o->thing)
+		&& o->make == (o->thing == DESK_BACK_CLOCK ? ck_case_now() : 0) && o->lamp == lamp_now();
+}
 
 /* How the pictures of one thing are laid: the ones mixed and how much of
  * each; for each piece of each, the homography from the target's pixels to
@@ -35253,14 +44112,14 @@ static bool case_plan(const struct room_case *o, const struct room_render *rr, d
 	double key[14])
 {
 	const struct room_cam *c = &rr->cam;
-	if (c->pitch != 0.0 || c->fov_y <= 0.0) {
+	if (c->pitch != 0.0 || c->fov_y <= 0.0 || !case_here(o)) {
 		return false;
 	}
 	double a = c->fov_x / c->fov_y;
 	/* the desk's half width, from where the frame has its far edge */
 	double hx = (RM_ZN - c->z0) * a * 0.5;
 	struct case_piece pc[ROOM_CASE_PIECES];
-	int np = o->pieces(a, hx, pc);
+	int np = o->pieces(o, a, hx, pc);
 	p->pieces = np;
 	p->x0 = p->y0 = INT_MAX;
 	p->x1 = p->y1 = INT_MIN;
@@ -35303,7 +44162,7 @@ static bool case_plan(const struct room_case *o, const struct room_render *rr, d
 		struct room_cam bc;
 		room_cam_plan_at(b->aspect, b->hx, &bc);
 		struct case_piece then[ROOM_CASE_PIECES];
-		if (o->pieces(b->aspect, b->hx, then) != np) {
+		if (o->pieces(o, b->aspect, b->hx, then) != np) {
 			return false;
 		}
 		const double from_pic[9] = {
@@ -35459,6 +44318,9 @@ static void room_cases_ready(double aspect, double hx)
 	for (int i = 0; i < ROOM_CASES; i++) {
 		int which[4];
 		double weight[4];
+		if (!case_here(&g_cases[i])) {
+			continue;
+		}
 		int n = case_pick(&g_cases[i], fmax(aspect, 0.2), hx, which, weight);
 		case_pics(&g_cases[i], which, n);
 	}
@@ -35581,6 +44443,22 @@ static void case_paint(struct room_case *o, cairo_t *cr, const struct room_xf *x
 	double key[14];
 	if (!case_plan(o, xf->rr, xf->ox, xf->oy, xf->rr->w * xf->scale,
 			xf->rr->h * xf->scale, &ctm, &p, key)) {
+		/* (pictures of it where it no longer stands, or of a make it no longer is -- the clock's
+		 * case, 2026-12-16: let go) */
+		if (!case_here(o)) {
+			pthread_mutex_lock(&g_case_lock);
+			if (o->img) {
+				cairo_surface_destroy(o->img);
+				o->img = NULL;
+			}
+			for (int k = 0; k < o->n_aspect * o->n_hx; k++) {
+				if (o->pic[k]) {
+					cairo_surface_destroy(o->pic[k]);
+					o->pic[k] = NULL;
+				}
+			}
+			pthread_mutex_unlock(&g_case_lock);
+		}
 		return;
 	}
 	pthread_mutex_lock(&g_case_lock);
@@ -35693,6 +44571,40 @@ bool desk_clock_pick(int w, int h, double px, double py, double drawer_open,
 				&& fy >= ky - (i >> 1 ? CLK_KGY * 0.5 : 3.0)
 				&& fy < ky + CLK_KH + (i >> 1 ? 4.0 : CLK_KGY * 0.5)) {
 				out->key = i;
+			}
+		}
+		return true;
+	}
+	if (g_clk.mode == DESK_CLOCK_TIMER) {
+		double rx = fx - CLK_WX, ry = fy - CLK_WY;
+		for (int i = 0; i < 2; i++) {
+			double bx = TMR_BX + i * (TMR_BW + TMR_BGAP);
+			if (rx >= bx - TMR_BGAP * 0.5 && rx < bx + TMR_BW + TMR_BGAP * 0.5 && ry >= TMR_BY - 8.0
+				&& ry < TMR_BY + TMR_BH + 8.0) {
+				out->button = i;
+			}
+		}
+		/* (and the time itself, left of them: GO, as a kitchen timer's face is pressed) */
+		if (out->button < 0 && rx >= 0.0 && rx < TMR_BX - TMR_BGAP * 0.5 && ry >= 0.0 && ry < CLK_WH) {
+			out->button = DESK_TIMER_GO;
+		}
+		return true;
+	}
+	if (g_clk.mode == DESK_CLOCK_ALARM) {
+		double rx = fx - CLK_WX, ry = fy - CLK_WY;
+		for (int i = 0; i < 2; i++) {
+			double bx = TMR_BX + i * (TMR_BW + TMR_BGAP);
+			if (rx >= bx - TMR_BGAP * 0.5 && rx < bx + TMR_BW + TMR_BGAP * 0.5 && ry >= TMR_BY - 8.0
+				&& ry < TMR_BY + TMR_BH + 8.0) {
+				out->button = i;
+			}
+		}
+		/* the time it is set for: pressed, the bell; under the wheel, its hours or its minutes (and
+		 * what it is doing, right of them, its minutes too) */
+		if (out->button < 0 && rx >= 0.0 && rx < TMR_BX - TMR_BGAP * 0.5 && ry >= 0.0 && ry < CLK_WH) {
+			out->field = rx < ALM_SPLIT ? DESK_ALARM_FIELD_HOURS : DESK_ALARM_FIELD_MINUTES;
+			if (rx < 150.0) {
+				out->button = DESK_ALARM_BELL;
 			}
 		}
 		return true;
@@ -35843,9 +44755,10 @@ void desk_draw_clock_glow(cairo_t *cr, int w, int h)
 	cairo_translate(cr, cx, cy);
 	cairo_scale(cr, 1.0, 0.42);
 	cairo_pattern_t *g = cairo_pattern_create_radial(0, 0, CLK_WW * 0.12, 0, 0, CLK_WW * 0.95);
-	cairo_pattern_add_color_stop_rgba(g, 0.0, 1.0, 0.16, 0.07, 0.16);
-	cairo_pattern_add_color_stop_rgba(g, 0.5, 1.0, 0.14, 0.06, 0.05);
-	cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.12, 0.05, 0.0);
+	const double *gl = g_led->glow;
+	cairo_pattern_add_color_stop_rgba(g, 0.0, gl[0], gl[1], gl[2], 0.16);
+	cairo_pattern_add_color_stop_rgba(g, 0.5, gl[0], gl[1] * 0.875, gl[2] * 0.86, 0.05);
+	cairo_pattern_add_color_stop_rgba(g, 1.0, gl[0], gl[1] * 0.75, gl[2] * 0.71, 0.0);
 	cairo_set_source(cr, g);
 	cairo_paint(cr);
 	cairo_pattern_destroy(g);
@@ -36178,12 +45091,19 @@ static double cal_spaced_w(cairo_t *cr, const char *s, double size, double track
 	cairo_save(cr);
 	desk_font_select(cr, DESK_FONT_ENGRAVE, s, bold, false);
 	cairo_set_font_size(cr, size);
+	if (desk_text_shaped(s)) {
+		/* joined letters are not set apart */
+		cairo_text_extents_t e;
+		desk_text_extents(cr, s, &e);
+		cairo_restore(cr);
+		return e.x_advance;
+	}
 	double x = 0.0;
 	char ch[8];
 	for (const char *p = s; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		x += e.x_advance + (*p ? track : 0.0);
 	}
 	cairo_restore(cr);
@@ -36197,13 +45117,22 @@ static double cal_spaced(cairo_t *cr, const char *s, double x, double y, double 
 	desk_font_select(cr, DESK_FONT_ENGRAVE, s, bold, false);
 	cairo_set_font_size(cr, size);
 	cairo_set_source_rgb(cr, r, g, b);
+	if (desk_text_shaped(s)) {
+		/* joined letters are not set apart */
+		cairo_text_extents_t e;
+		desk_text_extents(cr, s, &e);
+		cairo_move_to(cr, x, y);
+		desk_text_show(cr, s);
+		cairo_restore(cr);
+		return x + e.x_advance;
+	}
 	char ch[8];
 	for (const char *p = s; *p;) {
 		p += cal_letter(p, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		cairo_move_to(cr, x, y);
-		cairo_show_text(cr, ch);
+		desk_text_show(cr, ch);
 		x += e.x_advance + track;
 	}
 	cairo_restore(cr);
@@ -36282,11 +45211,11 @@ static double cal_head(cairo_t *cr, double w, double h, const char *big, const c
 	desk_font_select(cr, DESK_FONT_ENGRAVE, big, true, false);
 	cairo_set_font_size(cr, numsz);
 	cairo_text_extents_t ne;
-	cairo_text_extents(cr, big, &ne);
+	desk_text_extents(cr, big, &ne);
 	double nx = w * 0.050, base = top + numsz * 0.84;
 	cairo_set_source_rgb(cr, 0.16, 0.15, 0.14);
 	cairo_move_to(cr, nx - ne.x_bearing, base);
-	cairo_show_text(cr, big);
+	desk_text_show(cr, big);
 	cairo_restore(cr);
 	if (box) {
 		box[0] = nx;
@@ -36384,7 +45313,7 @@ static void stick_font(cairo_t *cr, double size, bool bold)
 static double stick_adv(cairo_t *cr, const char *ch)
 {
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, ch, &e);
+	desk_text_extents(cr, ch, &e);
 	return e.x_advance;
 }
 
@@ -36449,7 +45378,7 @@ static void stick_lines(cairo_t *cr, const char *s, double x, double y, double w
 			double ew = stick_adv(cr, "\xe2\x80\xa6");
 			while (len > 0) {
 				cairo_text_extents_t e;
-				cairo_text_extents(cr, buf, &e);
+				desk_text_extents(cr, buf, &e);
 				if (e.x_advance + ew <= w) {
 					break;
 				}
@@ -36461,7 +45390,7 @@ static void stick_lines(cairo_t *cr, const char *s, double x, double y, double w
 			snprintf(buf + len, sizeof buf - (size_t)len, "\xe2\x80\xa6");
 		}
 		cairo_move_to(cr, x, y + line * i);
-		cairo_show_text(cr, buf);
+		desk_text_show(cr, buf);
 	}
 }
 
@@ -36563,7 +45492,7 @@ static void stick_flag_ink(cairo_t *cr, const struct desk_stick *s, double w, do
 	if (tm[0]) {
 		stick_font(cr, sz * 0.92, true);
 		cairo_move_to(cr, tx, base);
-		cairo_show_text(cr, tm);
+		desk_text_show(cr, tm);
 		tx += stick_adv(cr, tm) + sz * 0.30;
 	}
 	stick_font(cr, sz, false);
@@ -36616,7 +45545,7 @@ static void stick_note_ink(cairo_t *cr, const struct desk_stick *s, double w, do
 			stick_time(s, tm, sizeof tm, false);
 		}
 		cairo_move_to(cr, tx, ty);
-		cairo_show_text(cr, tm);
+		desk_text_show(cr, tm);
 		if (lines > 1) {
 			ty += sz * 1.20;
 			lines--;
@@ -36675,7 +45604,7 @@ static void stick_binder_ink(cairo_t *cr, const struct desk_stick *s, double w, 
 	if (tm[0]) {
 		stick_font(cr, font * 0.80, true);
 		cairo_move_to(cr, x, y - font * 0.10);
-		cairo_show_text(cr, tm);
+		desk_text_show(cr, tm);
 		y += line * 0.80;
 		top = line * 0.80;
 	}
@@ -37735,9 +46664,56 @@ static void cal_turning(cairo_t *cr, cairo_surface_t *img, double px, double ay,
 		return;
 	}
 	int iw = cairo_image_surface_get_width(img), ih = cairo_image_surface_get_height(img);
+	double behind = a > M_PI ? 0.15 : 0.0;
+	/* Into a picture of its own (what the calendar and the memo pad are drawn into): the page
+	 * laid through the trapezoid it makes in one go, as a held face is (warp_paint), and its
+	 * light over it in one -- in the strips below, each a clip and a paint or two, it was half
+	 * of a turn's 15 ms a frame at 1080p (2026-12-19). The picture is laid in perspective
+	 * through the trapezoid rather than evenly down it: no more than a hair apart, and the page
+	 * seen coming up at you is what it is. DESK_CAL_STRIPS: the strips, to hold it against. */
+	static int strips = -1;
+	if (strips < 0) {
+		strips = getenv("DESK_CAL_STRIPS") != NULL;
+	}
+	cairo_surface_t *tg = cairo_get_target(cr);
+	if (!strips && cairo_surface_get_type(tg) == CAIRO_SURFACE_TYPE_IMAGE
+		&& cairo_image_surface_get_format(tg) == CAIRO_FORMAT_ARGB32) {
+		double k1 = 1.0 + bulge, ye = ay + s * ph;
+		double q[4][2] = { { cx - pw * 0.5, ay }, { cx + pw * 0.5, ay },
+			{ cx + pw * 0.5 * k1, ye }, { cx - pw * 0.5 * k1, ye } };
+		/* the back of it, the page seen through from behind: the picture mirrored */
+		double m[4][2] = { { q[1][0], q[1][1] }, { q[0][0], q[0][1] }, { q[3][0], q[3][1] },
+			{ q[2][0], q[2][1] } };
+		struct hmat map;
+		if (hmat_rect_to_quad(0.0, 0.0, iw, ih, face ? q : m, &map)) {
+			cairo_save(cr);
+			cairo_move_to(cr, q[0][0], q[0][1]);
+			for (int i = 1; i < 4; i++) {
+				cairo_line_to(cr, q[i][0], q[i][1]);
+			}
+			cairo_close_path(cr);
+			if (!face) {
+				/* plain, the page showing through faintly */
+				cairo_set_source_rgb(cr, 0.930, 0.918, 0.890);
+				cairo_fill_preserve(cr);
+			}
+			warp_paint(cr, img, 0.0, 0.0, 1.0, &map, face ? 1.0 : 0.07);
+			/* in the light as it stands: darker as it turns away from the lamp, towards its
+			 * free edge, the back darker still */
+			double s0 = face ? behind : 0.10 + 0.14 * fabs(sin(a)) + behind;
+			double s1 = face ? 0.20 * fabs(sin(a)) + behind : s0;
+			cairo_pattern_t *g = cairo_pattern_create_linear(0.0, ay, 0.0, ye);
+			cairo_pattern_add_color_stop_rgba(g, 0.0, 0.0, 0.0, 0.0, s0);
+			cairo_pattern_add_color_stop_rgba(g, 1.0, 0.0, 0.0, 0.0, s1);
+			cairo_set_source(cr, g);
+			cairo_fill(cr);
+			cairo_pattern_destroy(g);
+			cairo_restore(cr);
+			return;
+		}
+	}
 	const int N = 40;
 	double dir = s > 0.0 ? 1.0 : -1.0;
-	double behind = a > M_PI ? 0.15 : 0.0;
 	for (int i = 0; i < N; i++) {
 		double u0 = (double)i / N, u1 = (double)(i + 1) / N;
 		double y0 = ay + s * ph * u0, y1 = ay + s * ph * u1;
@@ -37850,8 +46826,26 @@ static void cal_fly_order(const struct cal_fly *f, int n, int *idx)
 	}
 }
 
+/* The parts of the flat drawing, from the back: its shadow and the tabs behind the board; what
+ * in the air has gone over; the board with the page lying on it and its tabs; what in the air
+ * has not, and its shadow; the wire. A page going over moves only CAL_P_BEHIND and
+ * CAL_P_FRONT (desk_draw_calendar keeps the rest). */
+enum {
+	CAL_P_UNDER = 1, CAL_P_BEHIND = 2, CAL_P_BOARD = 4, CAL_P_FRONT = 8, CAL_P_WIRE = 16,
+	CAL_P_ALL = 31
+};
+
+static void cal_draw_parts(cairo_t *cr, int w, int h, const struct desk_cal_look *lk,
+	time_t now, unsigned parts);
+
 static void cal_draw_flat(cairo_t *cr, int w, int h, const struct desk_cal_look *lk,
 	time_t now)
+{
+	cal_draw_parts(cr, w, h, lk, now, CAL_P_ALL);
+}
+
+static void cal_draw_parts(cairo_t *cr, int w, int h, const struct desk_cal_look *lk,
+	time_t now, unsigned parts)
 {
 	double pg[4], box[4], bd[4];
 	desk_calendar_rect(w, h, pg, box);
@@ -37936,22 +46930,23 @@ static void cal_draw_flat(cairo_t *cr, int w, int h, const struct desk_cal_look 
 	cal_fly_order(fly, nf, order);
 
 	/* its shadow on whatever is behind it */
-	cairo_save(cr);
-	for (int i = 0; i < 10; i++) {
-		double g = i * pw * 0.006;
-		desk_rounded(cr, bd[0] - g + pw * 0.010, bd[1] - g + ph * 0.030,
-			bd[2] + 2.0 * g, bd[3] + 2.0 * g, pw * 0.012 + g);
-		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.055);
-		cairo_fill(cr);
+	if (parts & CAL_P_UNDER) {
+		cairo_save(cr);
+		for (int i = 0; i < 10; i++) {
+			double g = i * pw * 0.006;
+			desk_rounded(cr, bd[0] - g + pw * 0.010, bd[1] - g + ph * 0.030,
+				bd[2] + 2.0 * g, bd[3] + 2.0 * g, pw * 0.012 + g);
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.055);
+			cairo_fill(cr);
+		}
+		cairo_restore(cr);
+		/* behind the board: the tabs of the sections turned to the back */
+		for (int v = 0; v < back_below; v++) {
+			cal_tab(cr, v, cx, py, pw, ph, tw, CAL_REST, 0.22, v == hover ? 0.22 : 0.0);
+		}
 	}
-	cairo_restore(cr);
-
-	/* behind the board: the tabs of the sections turned to the back, and
-	 * whatever in the air has gone over */
-	for (int v = 0; v < back_below; v++) {
-		cal_tab(cr, v, cx, py, pw, ph, tw, CAL_REST, 0.22, v == hover ? 0.22 : 0.0);
-	}
-	for (int i = 0; i < nf; i++) {
+	/* and whatever in the air has gone over */
+	for (int i = 0; (parts & CAL_P_BEHIND) && i < nf; i++) {
 		if (fly[order[i]].a > M_PI) {
 			cal_fly_draw(cr, &fly[order[i]], px, py, pw, ph, tw, hover);
 		}
@@ -37959,23 +46954,25 @@ static void cal_draw_flat(cairo_t *cr, int w, int h, const struct desk_cal_look 
 
 	/* the board; the tabs of the sections under this one; the pages at
 	 * the foot of the stack, and the top one */
-	leather_fill(cr, bd[0], bd[1], bd[2], bd[3], pw * 0.012);
-	for (int v = DESK_CAL_VIEWS - 1; v > under_above; v--) {
-		cal_tab(cr, v, cx, py, pw, ph, tw, 0.0, 0.10, v == hover ? 0.22 : 0.0);
+	if (parts & CAL_P_BOARD) {
+		leather_fill(cr, bd[0], bd[1], bd[2], bd[3], pw * 0.012);
+		for (int v = DESK_CAL_VIEWS - 1; v > under_above; v--) {
+			cal_tab(cr, v, cx, py, pw, ph, tw, 0.0, 0.10, v == hover ? 0.22 : 0.0);
+		}
+		for (int i = 5; i >= 1; i--) {
+			double k = ph / 420.0;
+			cairo_rectangle(cr, px + 0.5, py + ph - k + i * 1.2 * k, pw - 1.0, 1.6 * k);
+			cairo_set_source_rgb(cr, 0.90 - 0.035 * i, 0.89 - 0.035 * i, 0.86 - 0.035 * i);
+			cairo_fill(cr);
+		}
+		cairo_save(cr);
+		cairo_translate(cr, px, py);
+		cairo_scale(cr, pw / iw, ph / ih);
+		cairo_set_source_surface(cr, cal_page_image(&flat, iw, ih, &tmv), 0, 0);
+		cairo_paint(cr);
+		cairo_restore(cr);
+		cal_tab(cr, own, cx, py, pw, ph, tw, 0.0, 0.0, own == hover ? 0.22 : 0.0);
 	}
-	for (int i = 5; i >= 1; i--) {
-		double k = ph / 420.0;
-		cairo_rectangle(cr, px + 0.5, py + ph - k + i * 1.2 * k, pw - 1.0, 1.6 * k);
-		cairo_set_source_rgb(cr, 0.90 - 0.035 * i, 0.89 - 0.035 * i, 0.86 - 0.035 * i);
-		cairo_fill(cr);
-	}
-	cairo_save(cr);
-	cairo_translate(cr, px, py);
-	cairo_scale(cr, pw / iw, ph / ih);
-	cairo_set_source_surface(cr, cal_page_image(&flat, iw, ih, &tmv), 0, 0);
-	cairo_paint(cr);
-	cairo_restore(cr);
-	cal_tab(cr, own, cx, py, pw, ph, tw, 0.0, 0.0, own == hover ? 0.22 : 0.0);
 
 	/* in front: what is in the air and not yet over, and the shadow the
 	 * nearest of it throws on the page under it, along its free edge */
@@ -37984,6 +46981,10 @@ static void cal_draw_flat(cairo_t *cr, int w, int h, const struct desk_cal_look 
 		if (fly[i].a <= M_PI && (lowest < 0.0 || fly[i].a < lowest)) {
 			lowest = fly[i].a;
 		}
+	}
+	if (!(parts & CAL_P_FRONT)) {
+		lowest = -1.0;
+		nf = 0;   /* (nothing of what is in the air below) */
 	}
 	if (lowest >= 0.0) {
 		double s = cos(lowest - CAL_EYE), sa = sin(lowest);
@@ -38010,7 +47011,7 @@ static void cal_draw_flat(cairo_t *cr, int w, int h, const struct desk_cal_look 
 	double lw = pw * (2.0 * CAL_RW + 0.010) / cal_page_w();
 	cairo_save(cr);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	for (int i = 0; i < CAL_LOOPS; i++) {
+	for (int i = 0; (parts & CAL_P_WIRE) && i < CAL_LOOPS; i++) {
 		double x = px + cal_loop_x(i) * pw;
 		cairo_set_line_width(cr, lw * 1.15);
 		cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
@@ -38149,10 +47150,162 @@ static void cal_sides(cairo_t *cr, const struct turn3 *t, const struct cal_tent_
 	}
 }
 
+/* The face held up, flat, kept for as long as nothing on it changes but how
+ * it is held -- coming off the shelf, going back, set aside for the notebook
+ * -- and laid through the turn every frame from the one kept: drawn whole on
+ * every frame of a move, its shadow alone ten layers the size of the board,
+ * it was 15 to 30 ms a frame at 1080p (2026-12-17). What of its top is
+ * clear is cut off before it is laid: it is the room a page going over the
+ * wire needs, empty while none is. (Laid from a row further down, a pixel
+ * here and there rounds a level or two apart from what it was; no more.) */
+static struct {
+	uint64_t key;
+	cairo_surface_t *img;
+	int top;                  /* the first row with anything on it */
+} g_cal_face;
+
+static uint64_t cal_key_add(uint64_t key, const void *p, size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		key = (key ^ ((const unsigned char *)p)[i]) * 1099511628211ull;
+	}
+	return key;
+}
+
+/* everything the flat face is drawn from: what the look says but how it is
+ * held, the size, the day, the notes and the language */
+static uint64_t cal_face_key(int w, int h, const struct desk_cal_look *lk, int iw, int ih,
+	double k, const struct tm *tmv)
+{
+	uint64_t key = 14695981039346656037ull;
+	const int ints[] = { lk->view, lk->year, lk->month, lk->day, lk->turn, lk->lift,
+		lk->to_view, lk->hover_tab, w, h, iw, ih, tmv->tm_yday, tmv->tm_year,
+		(int)desk_lang_get(), (int)desk_agenda_generation() };
+	const double reals[] = { lk->turn_t, lk->lift_t, lk->switch_t, k };
+	key = cal_key_add(key, ints, sizeof ints);
+	key = cal_key_add(key, reals, sizeof reals);
+	return cal_key_add(key, lk->hide, sizeof lk->hide);
+}
+
+/* What of the face stays put while something on it is in the air -- a page going over or
+ * lifted at its foot, the sections going over to another view: what is under the board, the
+ * board with the page lying on it, the wire -- kept, each in a picture the face's size, so that
+ * only what is in the air is drawn again on a frame (2026-12-19: drawn whole on every frame
+ * of a turn, the face was a third of its 15 ms at 1080p). Let go of again once nothing is in
+ * the air. */
+static struct {
+	uint64_t key;
+	cairo_surface_t *img[3];
+	int ext[3][4];            /* what of each has anything on it: x, y, w, h (w 0: nothing) */
+} g_cal_parts;
+
+static bool cal_in_air(const struct desk_cal_look *lk)
+{
+	/* DESK_CAL_WHOLE: the face drawn whole on every frame, as it was, to hold it against */
+	static int whole = -1;
+	if (whole < 0) {
+		whole = getenv("DESK_CAL_WHOLE") != NULL;
+	}
+	return !whole && (lk->turn != 0 || (lk->lift != 0 && lk->lift_t > 0.0)
+		|| (lk->to_view != lk->view && lk->to_view >= 0 && lk->to_view < DESK_CAL_VIEWS));
+}
+
+static void cal_parts_drop(void)
+{
+	for (int i = 0; i < 3; i++) {
+		if (g_cal_parts.img[i]) {
+			cairo_surface_destroy(g_cal_parts.img[i]);
+			g_cal_parts.img[i] = NULL;
+		}
+	}
+	g_cal_parts.key = 0;
+}
+
+/* The face drawn from the parts that stay, with what is in the air between them: c draws into
+ * the face's picture, iw by ih, at k pixels to the unit from box's corner. */
+static void cal_face_parts(cairo_t *c, int w, int h, const struct desk_cal_look *flat,
+	time_t now, int iw, int ih, double k, const double box[4], const struct tm *tmv)
+{
+	static const unsigned PARTS[3] = { CAL_P_UNDER, CAL_P_BOARD, CAL_P_WIRE };
+	/* everything the face's key has but where what is in the air is */
+	uint64_t key = 1099511628211ull;
+	const int ints[] = { flat->view, flat->year, flat->month, flat->day, flat->turn,
+		flat->lift, flat->lift_t > 0.0, flat->to_view, flat->hover_tab, w, h, iw, ih,
+		tmv->tm_yday, tmv->tm_year, (int)desk_lang_get(), (int)desk_agenda_generation() };
+	key = cal_key_add(key, ints, sizeof ints);
+	key = cal_key_add(key, &k, sizeof k);
+	key = cal_key_add(key, flat->hide, sizeof flat->hide);
+	if (g_cal_parts.key != key || !g_cal_parts.img[0]) {
+		for (int i = 0; i < 3; i++) {
+			cairo_surface_t *img = g_cal_parts.img[i];
+			if (img && (cairo_image_surface_get_width(img) != iw
+					|| cairo_image_surface_get_height(img) != ih)) {
+				cairo_surface_destroy(img);
+				img = NULL;
+			}
+			if (!img) {
+				img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+			}
+			g_cal_parts.img[i] = img;
+			cairo_t *lc = cairo_create(img);
+			cairo_set_operator(lc, CAIRO_OPERATOR_CLEAR);
+			cairo_paint(lc);
+			cairo_set_operator(lc, CAIRO_OPERATOR_OVER);
+			cairo_scale(lc, k, k);
+			cairo_translate(lc, -box[0], -box[1]);
+			cal_draw_parts(lc, w, h, flat, now, PARTS[i]);
+			cairo_destroy(lc);
+			cairo_surface_flush(img);
+			/* what of it has anything on it, to lay no more than that */
+			const unsigned char *px = cairo_image_surface_get_data(img);
+			int stride = cairo_image_surface_get_stride(img);
+			int x0 = iw, y0 = ih, x1 = -1, y1 = -1;
+			for (int y = 0; y < ih; y++) {
+				const uint32_t *row = (const uint32_t *)(const void *)(px + (size_t)y * stride);
+				int a = 0, b = iw - 1;
+				while (a < iw && !row[a]) {
+					a++;
+				}
+				if (a == iw) {
+					continue;
+				}
+				while (!row[b]) {
+					b--;
+				}
+				x0 = a < x0 ? a : x0;
+				x1 = b > x1 ? b : x1;
+				y0 = y < y0 ? y : y0;
+				y1 = y;
+			}
+			int *e = g_cal_parts.ext[i];
+			e[0] = x0;
+			e[1] = y0;
+			e[2] = x1 >= x0 ? x1 - x0 + 1 : 0;
+			e[3] = y1 >= y0 ? y1 - y0 + 1 : 0;
+		}
+		g_cal_parts.key = key;
+	}
+	for (int i = 0; i < 3; i++) {
+		const int *e = g_cal_parts.ext[i];
+		if (e[2] > 0 && e[3] > 0) {
+			cairo_save(c);
+			cairo_identity_matrix(c);
+			cairo_set_source_surface(c, g_cal_parts.img[i], 0, 0);
+			cairo_rectangle(c, e[0], e[1], e[2], e[3]);
+			cairo_fill(c);
+			cairo_restore(c);
+		}
+		if (i < 2) {
+			cal_draw_parts(c, w, h, flat, now, i == 0 ? CAL_P_BEHIND : CAL_P_FRONT);
+		}
+	}
+}
+
 void desk_draw_calendar(cairo_t *cr, int w, int h, const struct desk_cal_look *lk,
 	time_t now)
 {
 	if (!cal_held(lk)) {
+		cal_parts_drop();
 		cal_draw_flat(cr, w, h, lk, now);
 		return;
 	}
@@ -38166,29 +47319,79 @@ void desk_draw_calendar(cairo_t *cr, int w, int h, const struct desk_cal_look *l
 	if (iw < 2 || ih < 2) {
 		return;
 	}
-	cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
-	cairo_t *c = cairo_create(img);
-	cairo_scale(c, k, k);
-	cairo_translate(c, -box[0], -box[1]);
-	struct desk_cal_look flat = *lk;
-	flat.yaw = flat.pitch = 0.0;
-	cal_draw_flat(c, w, h, &flat, now);
-	cairo_destroy(c);
+	struct tm tmv;
+	localtime_r(&now, &tmv);
+	uint64_t key = cal_face_key(w, h, lk, iw, ih, k, &tmv);
+	if (!g_cal_face.img || g_cal_face.key != key) {
+		cairo_surface_t *img = g_cal_face.img;
+		if (img && (cairo_image_surface_get_width(img) != iw
+				|| cairo_image_surface_get_height(img) != ih)) {
+			cairo_surface_destroy(img);
+			img = NULL;
+		}
+		if (!img) {
+			img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+		}
+		cairo_t *c = cairo_create(img);
+		cairo_set_operator(c, CAIRO_OPERATOR_CLEAR);
+		cairo_paint(c);
+		cairo_set_operator(c, CAIRO_OPERATOR_OVER);
+		cairo_scale(c, k, k);
+		cairo_translate(c, -box[0], -box[1]);
+		struct desk_cal_look flat = *lk;
+		flat.yaw = flat.pitch = 0.0;
+		if (cal_in_air(&flat)) {
+			cal_face_parts(c, w, h, &flat, now, iw, ih, k, box, &tmv);
+		} else {
+			cal_parts_drop();
+			cal_draw_flat(c, w, h, &flat, now);
+		}
+		cairo_destroy(c);
+		cairo_surface_flush(img);
+		/* down to the first row with anything on it */
+		const unsigned char *px = cairo_image_surface_get_data(img);
+		int stride = cairo_image_surface_get_stride(img), top = 0;
+		for (; top < ih - 1; top++) {
+			const uint32_t *row = (const uint32_t *)(const void *)(px + (size_t)top * stride);
+			int x = 0;
+			while (x < iw && !row[x]) {
+				x++;
+			}
+			if (x < iw) {
+				break;
+			}
+		}
+		g_cal_face.img = img;
+		g_cal_face.key = key;
+		g_cal_face.top = top;
+	}
 
 	struct turn3 t;
 	cal_turn3(w, h, lk, &t);
 	struct cal_tent_px tp;
 	cal_tent_px(w, h, &tp);
 	cal_sides(cr, &t, &tp);
-	struct hmat map;
-	if (turn3_hmat(&t, box[0], box[1], box[2], box[3], &map)) {
-		warp_paint(cr, img, box[0], box[1], k, &map, 1.0);
-	}
-	cairo_surface_destroy(img);
-
 	/* the face in the light: as square to it as it is turned, and the
-	 * lamps above, so the foot of it a little darker than the head */
-	held_face_light(cr, &t, tp.bd[0], tp.bd[1], tp.bd[2], tp.bd[3], 0.10);
+	 * lamps above, so the foot of it a little darker than the head -- laid
+	 * with it (warp_paint_lit) */
+	int top = g_cal_face.top;
+	struct warp_light lt;
+	struct hmat map;
+	bool turned = turn3_hmat(&t, box[0], box[1], box[2], box[3], &map);
+	bool lit = turned && held_light_of(&t, tp.bd[0], tp.bd[1], tp.bd[2], tp.bd[3], 0.10, box[0],
+		box[1] + top / k, k, &lt);
+	if (turned) {
+		/* the face from its first row with anything on it */
+		cairo_surface_t *img = g_cal_face.img;
+		cairo_surface_t *part = cairo_image_surface_create_for_data(
+			cairo_image_surface_get_data(img) + (size_t)top * cairo_image_surface_get_stride(img),
+			CAIRO_FORMAT_ARGB32, iw, ih - top, cairo_image_surface_get_stride(img));
+		warp_paint_lit(cr, part, box[0], box[1] + top / k, k, &map, 1.0, lit ? &lt : NULL);
+		cairo_surface_destroy(part);
+	}
+	if (!lit) {
+		held_face_light(cr, &t, tp.bd[0], tp.bd[1], tp.bd[2], tp.bd[3], 0.10);
+	}
 }
 
 void desk_calendar_extent(int w, int h, const struct desk_cal_look *lk, double out[4])
@@ -38398,6 +47601,8 @@ struct agd_geom {
 	double plans_y, todos_y;
 	struct agd_note plan[AGD_NOTES], todo[AGD_NOTES];
 	int nplan, ntodo, more_plan, more_todo;
+	int above_plan, above_todo;   /* turned past, over the first shown (#33) */
+	int first_plan, first_todo;   /* and so where each list starts, as it was clamped */
 	double slot_plan[4], slot_todo[4];
 	double edit_r[4];
 	int edit_lines, edit_kind;
@@ -38434,31 +47639,65 @@ static double agd_note_h(const struct agd_geom *g, int lines, bool timed)
 /* The notes of one kind stuck on the calendar, written down the page in
  * pencil a line to each, and the space after them for a new one -- or the
  * note being written, in its place among them (a new one at the end). */
+#define AGD_KEEP 96   /* notes of a kind on a day read for the page: as many as anybody sticks on */
+
 static void agd_list(cairo_t *cr, struct agd_geom *g, const struct desk_agenda_look *lk,
 	int kind, double top, double bottom, struct agd_note *out, int *shown, int *more,
-	double slot[4])
+	double slot[4], int *above, int *first_out)
 {
-	struct desk_stick st[AGD_NOTES * 2];
+	struct desk_stick *st = calloc(AGD_KEEP, sizeof *st);
+	if (!st) {
+		*shown = *more = *above = *first_out = 0;
+		slot[2] = slot[3] = 0.0;
+		return;
+	}
 	/* how many there are, and the first of them to lay out */
-	int total = desk_agenda_day(lk->year, lk->month, lk->day, kind, st, AGD_NOTES * 2);
-	int n = total > AGD_NOTES * 2 ? AGD_NOTES * 2 : total;
-	bool here = (kind == DESK_STICK_PLAN && lk->edit == DESK_AGENDA_NEW_PLAN)
+	int total = desk_agenda_day(lk->year, lk->month, lk->day, kind, st, AGD_KEEP);
+	int n = total > AGD_KEEP ? AGD_KEEP : total;
+	bool here_new = (kind == DESK_STICK_PLAN && lk->edit == DESK_AGENDA_NEW_PLAN)
 		|| (kind == DESK_STICK_TODO && lk->edit == DESK_AGENDA_NEW_TODO);
+	bool here = here_new;
+	int edited = -1;
 	for (int i = 0; i < n; i++) {
-		here |= st[i].id == lk->edit;
+		if (st[i].id == lk->edit) {
+			here = true;
+			edited = i;
+		}
 	}
 	int elines = agd_lines(cr, g, g->shown, kind, 3);
 	double eh = agd_note_h(g, elines, kind == DESK_STICK_PLAN && lk->when >= 0);
 	double gap = g->font * 0.35;
+	/* More than the page has room for (GitHub #33, PasqualePerilli: the fifth was the last): they are
+	 * turned through by the wheel, a note at a time, and room is always kept at the foot for the slot
+	 * a new one is stuck on -- or the one being written. Fewer, and they lie as they always did. */
+	double foot = here && edited < 0 ? eh + gap * 2.0 : g->pad_in * 2.0 + g->line + g->font * 0.25;
+	int fit = (int)floor((bottom - top - foot) / g->row);
+	fit = fit < 1 ? 1 : fit > AGD_NOTES ? AGD_NOTES : fit;
+	int first = 0;
+	if (n > fit) {
+		int last_first = n - fit > 0 ? n - fit : 0;
+		first = kind == DESK_STICK_PLAN ? lk->first[0] : lk->first[1];
+		if (first < 0 || first > last_first || here_new) {
+			first = last_first;
+		}
+		/* the one being written, in sight */
+		if (edited >= 0 && edited < first) {
+			first = edited;
+		} else if (edited >= 0 && edited >= first + fit) {
+			first = edited - fit + 1;
+		}
+	}
+	*above = first;
+	*first_out = first;
 	double y = top;
 	bool placed = false;
 	*shown = 0;
 	*more = 0;
 	slot[2] = slot[3] = 0.0;
-	for (int i = 0; i < n; i++) {
+	for (int i = first; i < n; i++) {
 		bool ed = st[i].id == lk->edit;
 		double nh = ed ? eh + gap * 2.0 : g->row;
-		if (*shown >= AGD_NOTES
+		if (*shown >= AGD_NOTES || (n > fit && *shown >= fit)
 			|| y + nh > bottom - (here && !placed && !ed ? eh + gap * 2.0 : 0.0)) {
 			*more = total - i;
 			break;
@@ -38489,8 +47728,10 @@ static void agd_list(cairo_t *cr, struct agd_geom *g, const struct desk_agenda_l
 			}
 		}
 		g->editing = true;
+		free(st);
 		return;
 	}
+	free(st);
 	double sh = g->pad_in * 2.0 + g->line;
 	y += g->font * 0.25;
 	if (y + sh <= bottom) {
@@ -38563,9 +47804,9 @@ static void agd_geometry(cairo_t *cr, double W, double H, const struct desk_agen
 	g->pre1 = caret + (int)strlen(pre);
 	g->caret = pre[0] ? caret + (lk->preedit_caret < 0 ? 0 : lk->preedit_caret) : caret;
 	agd_list(cr, g, lk, DESK_STICK_PLAN, H * 0.258, H * 0.600, g->plan, &g->nplan,
-		&g->more_plan, g->slot_plan);
+		&g->more_plan, g->slot_plan, &g->above_plan, &g->first_plan);
 	agd_list(cr, g, lk, DESK_STICK_TODO, H * 0.654, H * 0.918, g->todo, &g->ntodo,
-		&g->more_todo, g->slot_todo);
+		&g->more_todo, g->slot_todo, &g->above_todo, &g->first_todo);
 }
 
 /* a context to measure text in, for hit testing outside of any drawing */
@@ -38645,8 +47886,91 @@ static void agd_pad(cairo_t *cr, const double r[4], int colour, bool picked, boo
 /* A note stuck on the calendar, written down on the page in pencil: a
  * scrap of its colour, the box of a thing to do, its time, what it says;
  * struck through, when it is done. gone: being rubbed out (0 to 1). */
+/* A pencil, held at a slant, its point at x, y, as long as len: the six-sided body in yellow, the
+ * sharpened wood, the lead. Drawn over a line it is drawing. */
+static void agd_pencil(cairo_t *cr, double x, double y, double len, double alpha)
+{
+	cairo_save(cr);
+	cairo_translate(cr, x, y);
+	cairo_rotate(cr, -0.62);
+	double wd = len * 0.13, cone = len * 0.20;
+	/* its shadow on the page, a little down and to the right */
+	cairo_save(cr);
+	cairo_translate(cr, len * 0.05, len * 0.09);
+	cairo_move_to(cr, 0, 0);
+	cairo_line_to(cr, cone, -wd * 0.5);
+	cairo_line_to(cr, len, -wd * 0.5);
+	cairo_line_to(cr, len, wd * 0.5);
+	cairo_line_to(cr, cone, wd * 0.5);
+	cairo_close_path(cr);
+	cairo_set_source_rgba(cr, 0.10, 0.08, 0.05, 0.16 * alpha);
+	cairo_fill(cr);
+	cairo_restore(cr);
+	/* the sharpened wood, and the lead at its point */
+	cairo_move_to(cr, 0, 0);
+	cairo_line_to(cr, cone, -wd * 0.5);
+	cairo_line_to(cr, cone, wd * 0.5);
+	cairo_close_path(cr);
+	cairo_set_source_rgba(cr, 0.86, 0.70, 0.50, alpha);
+	cairo_fill(cr);
+	cairo_move_to(cr, 0, 0);
+	cairo_line_to(cr, cone * 0.32, -wd * 0.16);
+	cairo_line_to(cr, cone * 0.32, wd * 0.16);
+	cairo_close_path(cr);
+	cairo_set_source_rgba(cr, 0.22, 0.22, 0.24, alpha);
+	cairo_fill(cr);
+	/* the body: three faces of its six seen, lit along the top one */
+	static const double FACE[3][3] = { { 0.98, 0.80, 0.20 }, { 0.93, 0.72, 0.13 }, { 0.80, 0.58, 0.08 } };
+	for (int k = 0; k < 3; k++) {
+		double y0 = -wd * 0.5 + wd * k / 3.0;
+		cairo_rectangle(cr, cone, y0, len - cone - len * 0.10, wd / 3.0 + 0.3);
+		cairo_set_source_rgba(cr, FACE[k][0], FACE[k][1], FACE[k][2], alpha);
+		cairo_fill(cr);
+	}
+	/* the band and the rubber at its end */
+	cairo_rectangle(cr, len * 0.90, -wd * 0.5, len * 0.04, wd);
+	cairo_set_source_rgba(cr, 0.72, 0.70, 0.62, alpha);
+	cairo_fill(cr);
+	cairo_rectangle(cr, len * 0.94, -wd * 0.5, len * 0.06, wd);
+	cairo_set_source_rgba(cr, 0.86, 0.50, 0.48, alpha);
+	cairo_fill(cr);
+	cairo_restore(cr);
+}
+
+/* the line through a thing done, as a pencil draws it: not ruled, a little up and down along its way and
+ * heavier where it starts, as far as t of it */
+static void agd_strike(cairo_t *cr, double x0, double x1, double y, double font, unsigned seed, double t,
+	double alpha, double *hx, double *hy)
+{
+	t = clampf(t, 0.0, 1.0);
+	int steps = 24;
+	double end = x0 + (x1 - x0) * t;
+	unsigned r = seed * 2654435761u + 77u;
+	double a1 = font * (0.04 + 0.03 * ((r >> 4) % 100) / 100.0), p1 = 1.3 + ((r >> 12) % 100) / 100.0;
+	double tilt = font * 0.10 * (((r >> 20) % 100) / 100.0 - 0.5);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_width(cr, fmax(font * 0.07, 0.7));
+	for (int i = 0; i <= steps; i++) {
+		double u = (double)i / steps;
+		double xx = x0 + (end - x0) * u;
+		double v = (xx - x0) / fmax(x1 - x0, 1e-6);
+		double yy = y + a1 * sin(v * M_PI * 2.0 * p1 + (r % 7)) + tilt * v;
+		if (i == 0) {
+			cairo_move_to(cr, xx, yy);
+		} else {
+			cairo_line_to(cr, xx, yy);
+		}
+		if (i == steps) {
+			*hx = xx;
+			*hy = yy;
+		}
+	}
+	cairo_set_source_rgba(cr, 0.26, 0.26, 0.29, 0.62 * alpha);
+	cairo_stroke(cr);
+}
+
 static void agd_entry(cairo_t *cr, const struct agd_geom *g, const struct agd_note *n,
-	bool hover, double gone)
+	bool hover, double gone, double strike)
 {
 	const struct desk_stick *s = &n->s;
 	double alpha = 1.0 - clampf(gone, 0.0, 1.0);
@@ -38680,7 +48004,7 @@ static void agd_entry(cairo_t *cr, const struct agd_geom *g, const struct agd_no
 	if (tm[0]) {
 		stick_font(cr, g->font * 0.80, true);
 		cairo_move_to(cr, tx, base);
-		cairo_show_text(cr, tm);
+		desk_text_show(cr, tm);
 		tx += stick_adv(cr, tm) + g->font * 0.45;
 	}
 	stick_font(cr, g->font * 0.95, false);
@@ -38689,11 +48013,14 @@ static void agd_entry(cairo_t *cr, const struct agd_geom *g, const struct agd_no
 		stick_lines(cr, s->text, tx, base, tw, g->line, 1);
 	}
 	if (s->done) {
+		/* ticked off: a pencil line through it -- drawn along by the pencil just after the tick (#37) */
 		double ex = fmin(x + w, tx + stick_adv(cr, s->text));
-		cairo_set_line_width(cr, fmax(g->font * 0.06, 0.6));
-		cairo_move_to(cr, tx, base - g->font * 0.30);
-		cairo_line_to(cr, ex, base - g->font * 0.30);
-		cairo_stroke(cr);
+		double hx, hy;
+		agd_strike(cr, tx - g->font * 0.12, ex + g->font * 0.10, base - g->font * 0.30, g->font,
+			(unsigned)s->id, strike, alpha, &hx, &hy);
+		if (strike < 1.0) {
+			agd_pencil(cr, hx, hy, g->font * 3.4, alpha);
+		}
 	}
 	cairo_restore(cr);
 }
@@ -38742,7 +48069,7 @@ static bool agd_ruler_mark(cairo_t *cr, const struct agd_geom *g,
 	}
 	stick_font(mc, g->font * 0.78, true);
 	cairo_text_extents_t te;
-	cairo_text_extents(mc, tm, &te);
+	desk_text_extents(mc, tm, &te);
 	double tw = te.x_advance + g->font * 0.7, th = g->font * 1.25;
 	double tx = clampf(mx - tw * 0.5, g->ruler[0], g->ruler[0] + w - tw);
 	double tyy = y - th - h * 0.08;
@@ -38772,7 +48099,7 @@ static bool agd_ruler_mark(cairo_t *cr, const struct agd_geom *g,
 	cairo_fill(cr);
 	cairo_set_source_rgb(cr, 0.18, 0.18, 0.22);
 	cairo_move_to(cr, tx + g->font * 0.35, tyy + th * 0.72);
-	cairo_show_text(cr, tm);
+	desk_text_show(cr, tm);
 	return true;
 }
 
@@ -38873,12 +48200,12 @@ static void agd_ruler(cairo_t *cr, const struct agd_geom *g, const struct desk_a
 	stick_font(cr, h * 0.14, false);
 	cairo_set_source_rgba(cr, 0.24, 0.30, 0.31, 0.85);
 	cairo_move_to(cr, g->rx0, y + h * 0.92);
-	cairo_show_text(cr, TR("click or drag along it for the time"));
+	desk_text_show(cr, TR("click or drag along it for the time"));
 	const char *keys = TR("Enter: stick it on the calendar    Esc: stop");
 	cairo_text_extents_t ke;
-	cairo_text_extents(cr, keys, &ke);
+	desk_text_extents(cr, keys, &ke);
 	cairo_move_to(cr, g->rx1 - ke.x_advance, y + h * 0.92);
-	cairo_show_text(cr, keys);
+	desk_text_show(cr, keys);
 	agd_ruler_mark(cr, g, lk, NULL);
 	cairo_pop_group_to_source(cr);
 	cairo_paint_with_alpha(cr, e);
@@ -38910,7 +48237,7 @@ static void agd_edit_draw(cairo_t *cr, const struct agd_geom *g, const struct de
 		stick_font(cr, g->font * 0.80, true);
 		cairo_set_source_rgb(cr, 0.17, 0.15, 0.12);
 		cairo_move_to(cr, x, y - g->font * 0.10);
-		cairo_show_text(cr, tm);
+		desk_text_show(cr, tm);
 		y += g->line * 0.80;
 	}
 	stick_font(cr, g->font, false);
@@ -38929,7 +48256,7 @@ static void agd_edit_draw(cairo_t *cr, const struct agd_geom *g, const struct de
 		buf[l] = '\0';
 		cairo_set_source_rgb(cr, 0.17, 0.15, 0.12);
 		cairo_move_to(cr, x, ly);
-		cairo_show_text(cr, buf);
+		desk_text_show(cr, buf);
 		/* the input method's part, underlined */
 		int a = g->pre0 > st[i] ? g->pre0 : st[i], b = g->pre1 < en[i] ? g->pre1 : en[i];
 		if (b > a) {
@@ -38997,14 +48324,14 @@ static void agd_cands(cairo_t *cr, const struct agd_geom *g, const struct desk_a
 		stick_font(cr, g->font * 0.70, true);
 		cairo_set_source_rgb(cr, 0.55, 0.52, 0.47);
 		cairo_move_to(cr, sx + g->font * 0.5, ry + row * 0.70);
-		cairo_show_text(cr, num);
+		desk_text_show(cr, num);
 		stick_font(cr, g->font, false);
 		cairo_set_source_rgb(cr, 0.15, 0.13, 0.11);
 		cairo_save(cr);
 		cairo_rectangle(cr, sx, ry, sw - g->font * 0.3, row);
 		cairo_clip(cr);
 		cairo_move_to(cr, sx + g->font * 1.4, ry + row * 0.72);
-		cairo_show_text(cr, lk->cands[i]);
+		desk_text_show(cr, lk->cands[i]);
 		cairo_restore(cr);
 	}
 	cairo_restore(cr);
@@ -39035,7 +48362,7 @@ static void agd_slot(cairo_t *cr, const struct agd_geom *g, const double r[4], i
 	stick_font(cr, g->font * 0.80, false);
 	cairo_set_source_rgba(cr, 0.40, 0.37, 0.33, hover ? 0.85 : 0.55);
 	cairo_move_to(cr, r[0] + g->pad_in, r[1] + r[3] * 0.5 + g->font * 0.30);
-	cairo_show_text(cr, TR("+  stick a note here"));
+	desk_text_show(cr, TR("+  stick a note here"));
 }
 
 static void agd_draw_flat(cairo_t *cr, double W, double H, const struct desk_agenda_look *lk,
@@ -39138,10 +48465,10 @@ static void agd_draw_flat(cairo_t *cr, double W, double H, const struct desk_age
 	cairo_save(cr);
 	stick_font(cr, H * 0.085, true);
 	cairo_text_extents_t ne;
-	cairo_text_extents(cr, num, &ne);
+	desk_text_extents(cr, num, &ne);
 	cairo_set_source_rgb(cr, 0.16, 0.15, 0.14);
 	cairo_move_to(cr, g.note_x - ne.x_bearing, H * 0.150);
-	cairo_show_text(cr, num);
+	desk_text_show(cr, num);
 	cairo_restore(cr);
 	double tx = g.note_x + ne.width + W * 0.020;
 	int wd = cal_wday(z);
@@ -39187,12 +48514,21 @@ static void agd_draw_flat(cairo_t *cr, double W, double H, const struct desk_age
 			agd_entry(cr, &g, nt,
 				(lk->hover == DESK_AGENDA_HIT_NOTE || lk->hover == DESK_AGENDA_HIT_CHECK)
 				&& lk->hover_arg == nt->s.id,
-				nt->s.id == lk->gone_id ? lk->gone_t : 0.0);
+				nt->s.id == lk->gone_id ? lk->gone_t : 0.0,
+				lk->strike_id && nt->s.id == lk->strike_id ? lk->strike_t : 1.0);
 		}
-		if (more > 0) {
-			char m[24];
-			snprintf(m, sizeof m, TR("+%d more"), more);
-			show_text_as(cr, DESK_FONT_PRINT, m, g.note_x + g.note_w,
+		int above = k ? g.above_todo : g.above_plan;
+		if (more > 0 || above > 0) {
+			/* how many are turned past above (the wheel brings them back), and how many below */
+			char a[32] = "", b[48] = "", all[96];
+			if (above > 0) {
+				snprintf(a, sizeof a, "\xe2\x86\x91%d  ", above);
+			}
+			if (more > 0) {
+				snprintf(b, sizeof b, TR("+%d more"), more);
+			}
+			snprintf(all, sizeof all, "%s%s", a, b);
+			show_text_as(cr, DESK_FONT_PRINT, all, g.note_x + g.note_w,
 				(k ? g.todos_y : g.plans_y), g.font * 0.75,
 				true, 0.45, 0.42, 0.37, 1.0, 1);
 		}
@@ -39235,7 +48571,7 @@ static void agd_draw_flat(cairo_t *cr, double W, double H, const struct desk_age
 		stick_font(cr, H * 0.019, false);
 		cairo_set_source_rgba(cr, 0.45, 0.42, 0.37, 0.85 * ht);
 		cairo_move_to(cr, g.note_x, H * 0.952);
-		cairo_show_text(cr, hint);
+		desk_text_show(cr, hint);
 	}
 }
 
@@ -39516,6 +48852,24 @@ bool desk_agenda_writing(double W, double H, const struct desk_agenda_look *lk, 
 	return true;
 }
 
+bool desk_agenda_scroll(double W, double H, struct desk_agenda_look *lk, double x, double y, int dir)
+{
+	if (!dir || x < 0.0 || y < 0.0 || x > W || y > H) {
+		return false;
+	}
+	struct agd_geom g;
+	agd_geometry(agd_measure(), W, H, lk, &g);
+	/* the list under it: the plans over the line between them, the things to do under it */
+	int k = y >= (g.plans_y + (g.todos_y - g.plans_y) * 0.92) ? 1 : 0;
+	int first = k ? g.first_todo : g.first_plan;
+	int above = k ? g.above_todo : g.above_plan, more = k ? g.more_todo : g.more_plan;
+	if ((dir > 0 && more <= 0) || (dir < 0 && above <= 0)) {
+		return false;
+	}
+	lk->first[k] = first + (dir > 0 ? 1 : -1);
+	return true;
+}
+
 int desk_agenda_hit(double W, double H, const struct desk_agenda_look *lk, double x,
 	double y, int *arg)
 {
@@ -39622,7 +48976,7 @@ static double memo_width_of(cairo_t *cr, const char *s, int from, int to)
 	char part[DESK_MEMO_TEXT + 256];
 	snprintf(part, sizeof part, "%.*s", to - from, s + from);
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, part, &e);
+	desk_text_extents(cr, part, &e);
 	return e.x_advance;
 }
 
@@ -39657,7 +49011,7 @@ static void memo_layout(cairo_t *cr, const char *s, double width, int caret, int
 		char ch[8];
 		int k = cal_letter(s + i, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		if (x + e.x_advance > width && i > ls) {
 			int cut = last_space >= ls ? last_space + 1 : i;
 			L->start[L->n] = ls;
@@ -39817,7 +49171,7 @@ static void memo_sheet(cairo_t *cr, double w, double h, const char *text, int ca
 		char line[DESK_MEMO_TEXT + 256];
 		snprintf(line, sizeof line, "%.*s", L.end[l] - L.start[l], shown + L.start[l]);
 		cairo_move_to(cr, tx, y);
-		cairo_show_text(cr, line);
+		desk_text_show(cr, line);
 	}
 	/* the input method's part, underlined as it is being written */
 	if (L.pre_line >= L.first && L.pre_line - L.first < rows && L.pre_x1 > L.pre_x0) {
@@ -39837,7 +49191,7 @@ static void memo_sheet(cairo_t *cr, double w, double h, const char *text, int ca
 	if (close && !shown[0]) {
 		cairo_set_source_rgba(cr, 0.40, 0.36, 0.30, 0.42);
 		cairo_move_to(cr, tx + pitch * 0.30, h * MEMO_RULE0 - pitch * 0.18);
-		cairo_show_text(cr, TR("write here\xe2\x80\xa6"));
+		desk_text_show(cr, TR("write here\xe2\x80\xa6"));
 	}
 	cairo_restore(cr);
 }
@@ -40047,7 +49401,7 @@ static void memo_draw_flat(cairo_t *cr, int w, int h, const struct desk_memo_loo
 			cairo_set_font_size(cr, row * 0.60);
 			cairo_set_source_rgb(cr, 0.15, 0.13, 0.11);
 			cairo_move_to(cr, sx + row * 0.40, ry + row * 0.74);
-			cairo_show_text(cr, label);
+			desk_text_show(cr, label);
 		}
 		cairo_restore(cr);
 	}
@@ -40113,11 +49467,17 @@ void desk_draw_memo(cairo_t *cr, int w, int h, const struct desk_memo_look *lk)
 	memo_tent_px(w, h, &tp);
 	cal_sides(cr, &t, &tp);
 	struct hmat map;
-	if (turn3_hmat(&t, box[0], box[1], box[2], box[3], &map)) {
-		warp_paint(cr, img, box[0], box[1], k, &map, 1.0);
+	struct warp_light lt;
+	bool turned = turn3_hmat(&t, box[0], box[1], box[2], box[3], &map);
+	bool lit = turned && held_light_of(&t, tp.bd[0], tp.bd[1], tp.bd[2], tp.bd[3], 0.10, box[0],
+		box[1], k, &lt);
+	if (turned) {
+		warp_paint_lit(cr, img, box[0], box[1], k, &map, 1.0, lit ? &lt : NULL);
 	}
 	cairo_surface_destroy(img);
-	held_face_light(cr, &t, tp.bd[0], tp.bd[1], tp.bd[2], tp.bd[3], 0.10);
+	if (!lit) {
+		held_face_light(cr, &t, tp.bd[0], tp.bd[1], tp.bd[2], tp.bd[3], 0.10);
+	}
 }
 
 void desk_memo_extent(int w, int h, const struct desk_memo_look *lk, double out[4])
@@ -40211,7 +49571,7 @@ static int memo_nearest(cairo_t *cr, const char *t, const struct memo_lay *L, in
 		}
 		int k = cal_letter(t + i, ch);
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, ch, &e);
+		desk_text_extents(cr, ch, &e);
 		at += e.x_advance;
 		i += k;
 	}
@@ -40289,8 +49649,20 @@ bool desk_shelf_memo_hit(int w, int h, double x, double y)
 
 struct tray_extent {
 	double bottom;     /* the lowest point of anything on it */
-	double post_x1;    /* and where the post box ends, to the right */
+	double right_x1;   /* and where the one at the right end ends (the post
+	                    * box, as the desk was made) */
+	/* (2026-12-19) and each of the three on its own (DESK_BACK_*): from x0
+	 * to x1 across the screen, and down to foot -- the slips under the
+	 * Control Panel with it, when there are any. x1 < x0: not measured. */
+	double x0[3], x1[3], foot[3];
 };
+
+static void tray_take(struct tray_extent *te, int thing, double x, double y)
+{
+	te->x0[thing] = fmin(te->x0[thing], x);
+	te->x1[thing] = fmax(te->x1[thing], x);
+	te->foot[thing] = fmax(te->foot[thing], y);
+}
 
 static bool tray_measure(int w, int h, struct tray_extent *te)
 {
@@ -40300,13 +49672,20 @@ static bool tray_measure(int w, int h, struct tray_extent *te)
 	}
 	struct room_render *rr = xf.rr;
 	double sw = rr->w * xf.scale, sh = rr->h * xf.scale;
-	double bottom = 0.0, post_x1 = 0.0;
+	double bottom = 0.0, right_x1 = 0.0;
+	for (int i = 0; i < 3; i++) {
+		te->x0[i] = 1e9;
+		te->x1[i] = -1e9;
+		te->foot[i] = 0.0;
+	}
 
 	double cqx[CC_QUADS][4], cqy[CC_QUADS][4];
 	if (cc_desk_quads(rr, &rr->cam, xf.ox, xf.oy, sw, sh, 0.0, cqx, cqy)) {
 		for (int i = 0; i < CC_QUADS; i++) {
 			for (int k = 0; k < 4; k++) {
 				bottom = fmax(bottom, cqy[i][k]);
+				right_x1 = fmax(right_x1, cqx[i][k]);
+				tray_take(te, DESK_BACK_CONSOLE, cqx[i][k], cqy[i][k]);
 			}
 		}
 	}
@@ -40315,7 +49694,8 @@ static bool tray_measure(int w, int h, struct tray_extent *te)
 		for (int i = 0; i < 2; i++) {
 			for (int k = 0; k < 4; k++) {
 				bottom = fmax(bottom, pqy[i][k]);
-				post_x1 = fmax(post_x1, pqx[i][k]);
+				right_x1 = fmax(right_x1, pqx[i][k]);
+				tray_take(te, DESK_BACK_POST, pqx[i][k], pqy[i][k]);
 			}
 		}
 	}
@@ -40326,11 +49706,13 @@ static bool tray_measure(int w, int h, struct tray_extent *te)
 			continue;
 		}
 		for (int k = 0; k < 8; k++) {
-			vec3 p = v3(g->x + ((k & 1) ? g->hx : -g->hx), (k & 2) ? g->h : 0.0,
+			vec3 p = v3(gadget_x(g) + ((k & 1) ? g->hx : -g->hx), (k & 2) ? g->h : 0.0,
 				gadget_z(g) + ((k & 4) ? g->hz : -g->hz));
 			double u, v;
 			if (room_project(&rr->cam, p, &u, &v)) {
 				bottom = fmax(bottom, xf.oy + v * sh);
+				right_x1 = fmax(right_x1, xf.ox + u * sw);
+				tray_take(te, DESK_BACK_CLOCK, xf.ox + u * sw, xf.oy + v * sh);
 			}
 		}
 	}
@@ -40340,12 +49722,81 @@ static bool tray_measure(int w, int h, struct tray_extent *te)
 	if (g_slips.n > 0 && slip_room(w, h, 0.0, &sr)) {
 		bottom = fmax(bottom,
 			sr.yp + (SLIP_OUT + 0.05 + SLIP_ATTENTION) * sr.s);
+		te->foot[DESK_BACK_CONSOLE] = fmax(te->foot[DESK_BACK_CONSOLE],
+			sr.yp + (SLIP_OUT + 0.05 + SLIP_ATTENTION) * sr.s);
 	}
 	if (bottom <= 0.0) {
 		return false;
 	}
 	te->bottom = bottom;
-	te->post_x1 = post_x1;
+	te->right_x1 = right_x1;
+	return true;
+}
+
+/* Where the plate that sends you to the shelf lies along the back (2026-12-22: the fourth along
+ * it, shell.conf back -- BACK_CODE): how many of the three stand to its left in the room being traced,
+ * 3 as made, in the corner to the right of the post box. (From 2026-12-19, it was put anywhere along the back -- allapps_at -- and lay in front of
+ * what stood there; from 2026-12-22, in the nearest room along the back it
+ * fitted. Now what stands moves over for it.) */
+static int allapps_plate_at(void)
+{
+	return BACK_CODE_PLATE(atomic_load(&g_back_bake));
+}
+
+/* The plate before one of them (left of 3): in the room they have moved over to leave it, level with the
+ * POST plate on the box's cap, as it is where it was made -- against the screen's left edge before all
+ * three, as it is against the right one where it was made; half way between two of them -- as long as
+ * it was made, or smaller to fit, as there, down to a little over half its length; no smaller, nor on
+ * anything, it is in the room as it is and false. */
+static bool allapps_box_before(int w, int h, int at, double *x, double *y, double *pw, double *ph)
+{
+	double t = fmax(32.4 * desk_px_per_pt(w), 20.0);
+	double len = t * 4.20;
+	double margin = t * 0.40;
+	struct room_xf xf;
+	struct tray_extent te;
+	if (at < 0 || at > 2 || !room_xform(w, h, 0.0, &xf) || !tray_measure(w, h, &te)) {
+		return false;
+	}
+	vec3 c = pb_cap_to_world(0.0, RM_PB_CAP_T * 0.5,
+		(RM_PB_HZ - 0.10 + RM_PB_SLOT_S + RM_PB_SLOT_HS + 0.30) * 0.5);
+	double u, v;
+	if (!room_project(&xf.rr->cam, c, &u, &v)) {
+		return false;
+	}
+	double mid = xf.oy + v * xf.rr->h * xf.scale;
+	/* the three as they stand on the screen, left to right */
+	double x0[3], x1[3];
+	int n = 0;
+	for (int i = 0; i < 3; i++) {
+		if (te.x1[i] > te.x0[i]) {
+			int m = n++;
+			for (; m > 0 && x0[m - 1] > te.x0[i]; m--) {
+				x0[m] = x0[m - 1];
+				x1[m] = x1[m - 1];
+			}
+			x0[m] = te.x0[i];
+			x1[m] = te.x1[i];
+		}
+	}
+	if (n != 3) {
+		return false;
+	}
+	double a0 = at == 0 ? 0.0 : x1[at - 1], b0 = x0[at];
+	double room = b0 - a0 - 2.0 * margin;
+	if (room < t * 2.6) {
+		return false;
+	}
+	if (len > room) {
+		double k = room / len;
+		t *= k;
+		len *= k;
+		margin = t * 0.40;
+	}
+	*pw = len;
+	*ph = t;
+	*x = at == 0 ? margin : (a0 + b0 - len) * 0.5;
+	*y = fmax(mid - t * 0.5, margin * 0.5);
 	return true;
 }
 
@@ -40354,6 +49805,13 @@ int desk_tray_bottom(int w, int h)
 	struct tray_extent te;
 	/* before the room is traced, about where it will be */
 	double bottom = tray_measure(w, h, &te) ? te.bottom : h * 0.140;
+	/* and the plate, before whichever of them it has been put (level with
+	 * the post box's cap, as where it was made: well above that, but kept
+	 * to in case a tall screen puts it lower) */
+	double px, py, pw, ph;
+	if (allapps_box_before(w, h, allapps_plate_at(), &px, &py, &pw, &ph)) {
+		bottom = fmax(bottom, py + ph);
+	}
 	/* and clear of it by the line of shadow along the foot of each thing */
 	return (int)ceil(bottom + 3.0);
 }
@@ -40379,14 +49837,16 @@ void desk_allapps_box(int w, int h, double *x, double *y, double *pw, double *ph
 	 * screen was a postage stamp next to the box on one screen and a
 	 * signboard on the next. The screw spacing and the lettering follow
 	 * the plate. */
-	(void)h;
+	if (allapps_box_before(w, h, allapps_plate_at(), x, y, pw, ph)) {
+		return;   /* put before one of the three: they have moved over for it */
+	}
 	double t = fmax(32.4 * desk_px_per_pt(w), 20.0);
 	double len = t * 4.20;
 	double margin = t * 0.40;
 	/* between the post box and the edge of the screen, and smaller rather
 	 * than on top of the box where the corner is tight */
 	struct tray_extent te;
-	double left = tray_measure(w, h, &te) ? te.post_x1 + margin : w * 0.905;
+	double left = tray_measure(w, h, &te) ? te.right_x1 + margin : w * 0.905;
 	double room = w - margin - left;
 	if (len > room) {
 		double k = fmax(room, t * 2.6) / len;
@@ -40413,6 +49873,29 @@ void desk_allapps_box(int w, int h, double *x, double *y, double *pw, double *ph
 	if (*y < margin * 0.5) {
 		*y = margin * 0.5;
 	}
+}
+
+bool desk_allapps_clear(int w, int h, char *say, size_t n)
+{
+	double x, y, pw, ph;
+	desk_allapps_box(w, h, &x, &y, &pw, &ph);
+	struct tray_extent te;
+	if (!tray_measure(w, h, &te)) {
+		snprintf(say, n, "the plate at %.0f..%.0f; the room not traced yet", x, x + pw);
+		return true;
+	}
+	static const char *const NAME[3] = { "the Control Panel", "the clock", "the post box" };
+	bool clear = x >= 0.0 && x + pw <= w;
+	size_t k = (size_t)snprintf(say, n, "the plate at %.0f..%.0f, %.0f tall", x, x + pw, ph);
+	for (int i = 0; i < 3; i++) {
+		bool on = te.x1[i] > te.x0[i] && te.x0[i] < x + pw && te.x1[i] > x;
+		clear = clear && !on;
+		if (k < n) {
+			k += (size_t)snprintf(say + k, n - k, "; %s %.0f..%.0f%s", NAME[i], te.x0[i], te.x1[i],
+				on ? " (under it)" : "");
+		}
+	}
+	return clear;
 }
 
 bool desk_allapps_hit(int w, int h, double px, double py)
@@ -40697,6 +50180,323 @@ static int shelf_gadget_ok(int i)
 	return i >= 0 && i < DESK_GADGET_COUNT && gadget_upright(&ROOM_GADGETS[i]);
 }
 
+/* ---- the lower board's ornaments (2026-12-13) ----
+ *
+ * A pot plant, a photo frame and an hourglass, rendered in Blender from about as high as the eye at
+ * the bookcase sees the lower board (art/shelf/ornaments.py), stood where they have been put
+ * (thing_place): each picture's foot on the board where that place is, as wide there as it is in the
+ * room, a little of the bookcase's shade over it and its shadow under it. In the frame, a photo
+ * painted here: an evening over hills. */
+
+#include "ornaments-art.h"
+
+static struct {
+	bool tried;
+	cairo_surface_t *s[3];
+} g_orn;
+
+static cairo_surface_t *orn_picture(int k)
+{
+	if (!g_orn.tried) {
+		g_orn.tried = true;
+		static const char *const FILE_OF[3] = { "orn-plant.png", "orn-frame.png", "orn-hourglass.png" };
+		for (int i = 0; i < 3; i++) {
+			char path[PATH_MAX];
+			if (desk_art_find("shelf", FILE_OF[i], path, sizeof path)) {
+				cairo_surface_t *im = cairo_image_surface_create_from_png(path);
+				if (cairo_surface_status(im) == CAIRO_STATUS_SUCCESS
+					&& cairo_image_surface_get_width(im) == ORN_ART[i].w) {
+					g_orn.s[i] = im;
+				} else {
+					cairo_surface_destroy(im);
+				}
+			}
+		}
+	}
+	return k >= 0 && k < 3 ? g_orn.s[k] : NULL;
+}
+
+/* the frame's photo: an evening over two lines of hills, in a print's colours */
+static void orn_photo(cairo_t *cr, double w, double h)
+{
+	cairo_pattern_t *sky = cairo_pattern_create_linear(0, 0, 0, h);
+	cairo_pattern_add_color_stop_rgb(sky, 0.0, 0.30, 0.36, 0.52);
+	cairo_pattern_add_color_stop_rgb(sky, 0.55, 0.86, 0.62, 0.44);
+	cairo_pattern_add_color_stop_rgb(sky, 1.0, 0.95, 0.78, 0.52);
+	cairo_set_source(cr, sky);
+	cairo_paint(cr);
+	cairo_pattern_destroy(sky);
+	cairo_set_source_rgba(cr, 1.0, 0.92, 0.70, 0.95);
+	cairo_arc(cr, w * 0.64, h * 0.56, w * 0.09, 0, 2 * M_PI);
+	cairo_fill(cr);
+	for (int k = 0; k < 2; k++) {
+		double base = h * (k ? 0.80 : 0.66);
+		cairo_move_to(cr, 0, h);
+		cairo_line_to(cr, 0, base);
+		for (int i = 0; i <= 16; i++) {
+			double x = w * i / 16.0;
+			cairo_line_to(cr, x, base - h * (0.07 + 0.05 * k) * (0.6 + 0.4 * sin(i * (k ? 0.9 : 0.55) + k * 2.0)));
+		}
+		cairo_line_to(cr, w, h);
+		cairo_close_path(cr);
+		if (k) {
+			cairo_set_source_rgb(cr, 0.16, 0.17, 0.20);
+		} else {
+			cairo_set_source_rgb(cr, 0.34, 0.30, 0.36);
+		}
+		cairo_fill(cr);
+	}
+}
+
+/* What stands on the lower board as a picture: which of them, which picture, how big it stands
+ * against how it was made, and for a frame which photo (1 to DESK_FRAMES; 0 none). Three frames
+ * since 2026-12-17, each the one frame's picture with a photo of its own. */
+static const struct {
+	int thing, art;
+	double size;
+	int photo;
+} ORN_OF[] = {
+	{ DESK_LOWER_PLANT, 0, 0.84, 0 },
+	{ DESK_LOWER_FRAME, 1, 0.95, 1 },
+	{ DESK_LOWER_HOURGLASS, 2, 1.0, 0 },
+	{ DESK_LOWER_FRAME2, 1, 0.95, 2 },
+	{ DESK_LOWER_FRAME3, 1, 0.95, 3 },
+};
+#define ORN_N (int)(sizeof ORN_OF / sizeof ORN_OF[0])
+
+/* ---- the photos in the frames (2026-12-17) ----
+ *
+ * Frame n shows $XDG_DATA_HOME/desk/frames/frame-<n>.png -- a print desk-mat made of a picture
+ * chosen (desk-mat frame n), no larger than it is read at -- and, with none there, the evening it
+ * was made with. Looked for once a second (desk_frame_photos_look, from the desk's round), read
+ * when it has come or changed, and let go of when it has gone; desk_frame_photos_gen goes up with
+ * each, for what is painted of the board to be painted again. Not anything the room is traced
+ * with: a photo put in costs a paint of the board, not a trace. */
+static struct {
+	cairo_surface_t *img[DESK_FRAMES];
+	bool there[DESK_FRAMES];
+	time_t mtime[DESK_FRAMES];
+	long mtime_ns[DESK_FRAMES];
+	off_t size[DESK_FRAMES];
+	bool looked;
+	unsigned gen;
+} g_photos;
+
+static void frame_photo_path(int n, char *out, size_t len)
+{
+	const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+	if (data && *data == '/') {
+		snprintf(out, len, "%s/desk/frames/frame-%d.png", data, n);
+	} else if (home && *home) {
+		snprintf(out, len, "%s/.local/share/desk/frames/frame-%d.png", home, n);
+	} else {
+		out[0] = '\0';
+	}
+}
+
+bool desk_frame_photos_look(void)
+{
+	bool changed = false;
+	for (int i = 0; i < DESK_FRAMES; i++) {
+		char path[PATH_MAX];
+		frame_photo_path(i + 1, path, sizeof path);
+		struct stat st;
+		bool there = path[0] && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+		if (g_photos.looked && there == g_photos.there[i] && (!there
+				|| (st.st_mtim.tv_sec == g_photos.mtime[i] && st.st_mtim.tv_nsec == g_photos.mtime_ns[i]
+				&& st.st_size == g_photos.size[i]))) {
+			continue;
+		}
+		g_photos.there[i] = there;
+		if (there) {
+			g_photos.mtime[i] = st.st_mtim.tv_sec;
+			g_photos.mtime_ns[i] = st.st_mtim.tv_nsec;
+			g_photos.size[i] = st.st_size;
+		}
+		if (g_photos.img[i]) {
+			cairo_surface_destroy(g_photos.img[i]);
+			g_photos.img[i] = NULL;
+		}
+		if (there) {
+			cairo_surface_t *im = cairo_image_surface_create_from_png(path);
+			int iw = cairo_image_surface_get_width(im), ih = cairo_image_surface_get_height(im);
+			if (cairo_surface_status(im) == CAIRO_STATUS_SUCCESS && iw > 0 && ih > 0 && iw <= 4096
+				&& ih <= 4096) {
+				g_photos.img[i] = im;
+			} else {
+				fprintf(stderr, "desk: frames: %s is not a picture to put in a frame\n", path);
+				cairo_surface_destroy(im);
+			}
+		}
+		changed = true;
+	}
+	g_photos.looked = true;
+	if (changed) {
+		g_photos.gen++;
+	}
+	return changed;
+}
+
+unsigned desk_frame_photos_gen(void)
+{
+	return g_photos.gen;
+}
+
+/* frame n's photo into its window, w by h: filling it, cut to it as a print is to a frame -- or
+ * the evening, with none in it */
+static void orn_photo_in(cairo_t *cr, int n, double w, double h)
+{
+	cairo_surface_t *im = n >= 1 && n <= DESK_FRAMES ? g_photos.img[n - 1] : NULL;
+	if (!im) {
+		orn_photo(cr, w, h);
+		return;
+	}
+	double iw = cairo_image_surface_get_width(im), ih = cairo_image_surface_get_height(im);
+	double k = fmax(w / iw, h / ih);
+	cairo_save(cr);
+	cairo_translate(cr, (w - iw * k) * 0.5, (h - ih * k) * 0.5);
+	cairo_scale(cr, k, k);
+	cairo_set_source_surface(cr, im, 0, 0);
+	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+	cairo_paint(cr);
+	cairo_restore(cr);
+}
+
+/* Where ornament o stands in the bookcase's view of a screen: the middle of its foot (fx, fy) and
+ * its picture's pixels to the screen's (s). False where it is not on the board or not in view. */
+static bool orn_at(int screen_w, int screen_h, int o, double *fx, double *fy, double *fw, double *s)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	int p = thing_place(ORN_OF[o].thing);
+	if (p < 0) {
+		return false;
+	}
+	const struct orn_art *art = &ORN_ART[ORN_OF[o].art];
+	double sw = rr->w * scale, sh = rr->h * scale;
+	double units = art->foot_units * ORN_OF[o].size;
+	double x = shelf_place_x(p), y = RM_SH_BAY_B, z = RM_SH_ZF - 1.6;
+	double u, v, ul, vl, ur, vr;
+	if (!room_project(&rr->shelf_cam, v3(x, y, z), &u, &v)
+		|| !room_project(&rr->shelf_cam, v3(x - units * 0.5, y, z), &ul, &vl)
+		|| !room_project(&rr->shelf_cam, v3(x + units * 0.5, y, z), &ur, &vr)) {
+		return false;
+	}
+	*fx = ox + u * sw;
+	*fy = oy + v * sh;
+	*fw = hypot((ur - ul) * sw, (vr - vl) * sh);
+	*s = *fw / art->foot_px;
+	return true;
+}
+
+int desk_shelf_frame_hit(int w, int h, double x, double y)
+{
+	for (int o = 0; o < ORN_N; o++) {
+		double fx, fy, fw, s;
+		if (!ORN_OF[o].photo || !orn_picture(ORN_OF[o].art) || !orn_at(w, h, o, &fx, &fy, &fw, &s)) {
+			continue;
+		}
+		const struct orn_art *art = &ORN_ART[ORN_OF[o].art];
+		/* the photo's window and the frame round it: its quad, half as big again about its middle */
+		double cx = 0.0, cy = 0.0;
+		for (int i = 0; i < 4; i++) {
+			cx += ORN_PHOTO[i][0] * 0.25;
+			cy += ORN_PHOTO[i][1] * 0.25;
+		}
+		double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+		for (int i = 0; i < 4; i++) {
+			double px = cx + (ORN_PHOTO[i][0] - cx) * 1.5, py = cy + (ORN_PHOTO[i][1] - cy) * 1.5;
+			double sx = fx + (px - art->foot[0]) * s, sy = fy + (py - art->foot[1]) * s;
+			x0 = fmin(x0, sx);
+			y0 = fmin(y0, sy);
+			x1 = fmax(x1, sx);
+			y1 = fmax(y1, sy);
+		}
+		if (x >= x0 && x <= x1 && y >= y0 && y <= fmin(y1, fy)) {
+			return ORN_OF[o].photo;
+		}
+	}
+	return 0;
+}
+
+void desk_draw_shelf_ornaments(cairo_t *cr, int screen_w, int screen_h)
+{
+	for (int o = 0; o < ORN_N; o++) {
+		int k = ORN_OF[o].art;
+		cairo_surface_t *im = orn_picture(k);
+		double fx, fy, fw, s;
+		if (!im || !orn_at(screen_w, screen_h, o, &fx, &fy, &fw, &s)) {
+			continue;
+		}
+		const struct orn_art *art = &ORN_ART[k];
+		/* its shadow on the board */
+		cairo_save(cr);
+		cairo_translate(cr, fx + fw * 0.06, fy - fw * 0.01);
+		cairo_scale(cr, fw * 0.60, fw * 0.11);
+		cairo_pattern_t *sp = cairo_pattern_create_radial(0, 0, 0, 0, 0, 1);
+		cairo_pattern_add_color_stop_rgba(sp, 0.0, 0, 0, 0, 0.55);
+		cairo_pattern_add_color_stop_rgba(sp, 1.0, 0, 0, 0, 0.0);
+		cairo_set_source(cr, sp);
+		cairo_arc(cr, 0, 0, 1, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_pattern_destroy(sp);
+		cairo_restore(cr);
+		cairo_save(cr);
+		cairo_translate(cr, fx, fy);
+		cairo_scale(cr, s, s);
+		cairo_translate(cr, -art->foot[0], -art->foot[1]);
+		if (ORN_OF[o].photo) {
+			/* the photo, under the picture's own print and glass: the picture laid over it is
+			 * clear where the print is not quite, so the photo is put in its quad first and the
+			 * frame's light on top */
+			const double (*q)[2] = ORN_PHOTO;
+			cairo_save(cr);
+			cairo_move_to(cr, q[0][0], q[0][1]);
+			for (int i = 1; i < 4; i++) {
+				cairo_line_to(cr, q[i][0], q[i][1]);
+			}
+			cairo_close_path(cr);
+			cairo_clip(cr);
+			double pw = hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]);
+			double ph = hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+			cairo_matrix_t m;
+			cairo_matrix_init(&m, (q[1][0] - q[0][0]) / pw, (q[1][1] - q[0][1]) / pw,
+				(q[3][0] - q[0][0]) / ph, (q[3][1] - q[0][1]) / ph, q[0][0], q[0][1]);
+			cairo_transform(cr, &m);
+			orn_photo_in(cr, ORN_OF[o].photo, pw, ph);
+			cairo_restore(cr);
+		}
+		cairo_set_source_surface(cr, im, 0, 0);
+		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+		if (ORN_OF[o].photo) {
+			/* the frame over the photo: all but the print, which only lends it a little of its
+			 * light (the glass) */
+			cairo_save(cr);
+			const double (*q)[2] = ORN_PHOTO;
+			cairo_move_to(cr, q[0][0], q[0][1]);
+			for (int i = 1; i < 4; i++) {
+				cairo_line_to(cr, q[i][0], q[i][1]);
+			}
+			cairo_close_path(cr);
+			cairo_rectangle(cr, 0, 0, art->w, art->h);
+			cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+			cairo_clip(cr);
+			cairo_paint(cr);
+			cairo_restore(cr);
+			cairo_paint_with_alpha(cr, 0.10);
+		} else {
+			cairo_paint(cr);
+		}
+		/* the bookcase's shade over it: a little darker than the lamp it was rendered under */
+		cairo_set_source_rgba(cr, 0.02, 0.012, 0.006, 0.16);
+		cairo_mask_surface(cr, im, 0, 0);
+		cairo_restore(cr);
+	}
+}
+
 bool desk_shelf_gadget_box(int w, int h, int i, double box[4])
 {
 	struct room_render *rr;
@@ -40742,11 +50542,17 @@ void desk_draw_shelf_gadget(cairo_t *cr, int w, int h, int i, time_t now)
 uint64_t desk_shelf_gadget_key(int i, time_t now)
 {
 	if (i == DESK_GADGET_DESKCLOCK) {
-		/* the seconds hand is thrown at each mark and rings about it, so
-		 * the face is new every time it is looked at */
+		/* The seconds hand is thrown at each mark and rings about it for a
+		 * tenth of a second (gadget_deskclock), and is still for the rest
+		 * of it: a new face for every 4 ms of the throw, the same one for
+		 * the rest of the second. (Keyed on the nanosecond, the bookcase's
+		 * clock was drawn and handed over again every time the bookcase was
+		 * painted, several times a frame while a book moved --
+		 * 2026-12-17.) On the same clock the hand is timed by. */
 		struct timespec t;
-		clock_gettime(CLOCK_MONOTONIC, &t);
-		return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec + 1u;
+		clock_gettime(CLOCK_REALTIME, &t);
+		uint64_t ring = t.tv_nsec < 105000000 ? (uint64_t)(t.tv_nsec / 4000000) + 1u : 0u;
+		return ((uint64_t)t.tv_sec * 32u + ring) * 2u + 1u;
 	}
 	struct tm tmv;
 	localtime_r(&now, &tmv);
@@ -40770,7 +50576,7 @@ static void desk_gadget_face(cairo_t *cr, const struct room_xf *xf, int i, time_
 	 * full strength dims it towards the body underneath, which is
 	 * already lit correctly -- the clock's, a picture of it laid under
 	 * this one (DESK_OVL_CASES). */
-	double lit = room_lamp_at(v3(g->x, g->h, gadget_z(g)));
+	double lit = room_lamp_at(v3(gadget_x(g), g->h, gadget_z(g)));
 	gadget_face_paint(cr, g, i, &rr->cam, xf->ox, xf->oy,
 		rr->w * xf->scale, rr->h * xf->scale, now,
 		clampf(0.42 + 0.58 * lit, 0.38, 1.0));
@@ -43012,9 +52818,14 @@ uint64_t desk_overlay_key(int which, time_t now, int unread)
 	case DESK_OVL_CLOCK:
 		return desk_clock_key(now);
 	case DESK_OVL_POST:
-		return 1u + (uint64_t)(unread > 0 ? unread : 0);
+		return 1u + (uint64_t)(unread > 0 ? unread : 0) + (g_post_quiet ? UINT64_C(1) << 24 : 0);
 	case DESK_OVL_SLIPS:
 		return desk_slips_key();
+	case DESK_OVL_ALLAPPS: {
+		/* (which of the three it is before along the back: 1 as made) */
+		int at = allapps_plate_at();
+		return at >= 3 ? 1u : 2u + (uint64_t)at;
+	}
 	default:
 		return 1u;   /* the plates: they never change */
 	}
@@ -43362,6 +53173,7 @@ struct lk_rig {
 	double exposure;
 	unsigned decor;
 	int year;
+	unsigned door;             /* the door as chosen (DESK_DOOR_LOOK), whatever the weather */
 	unsigned key;              /* what a picture of it depends on, to keep it by */
 };
 
@@ -43395,12 +53207,14 @@ struct lk_scene {
 	struct lk_rig rig;
 	struct lkd_group deco[LKD_MAX];   /* what the door is dressed in */
 	int ndeco, wreath;
+	int shape, colour, wall;   /* the door as chosen (DESK_DOOR_*, DESK_DOOR_C_*, DESK_WALL_*) */
 	bool rough;                /* a frame on the way somewhere: the dressing in its big shapes */
 	double door;               /* how far the door has swung in, radians */
 	double cd, sd;             /* and its cosine and sine */
 	double key;                /* how far the key is turned, radians */
 	double lamp;               /* how lit the room behind the glass is */
 	double open;               /* the doorway: how much of the room's light is out */
+	double glow;               /* light, not a room, behind the door (desk_lock_look) */
 	double room_hx, room_y0, room_y1;      /* the room inside */
 	double pic_x0, pic_y0, pic_w, pic_h;   /* the picture of it on its far wall */
 	struct lk_tex sign, gold, plate, pic;
@@ -43454,6 +53268,13 @@ static double cloud_of(int wx)
 }
 
 /* the rig for a mood (see struct lk_rig) */
+/* the door as chosen (DESK_DOOR_LOOK), or as it was made if it is not one there is */
+static unsigned lk_door_look(unsigned d)
+{
+	return d / 64u < DESK_DOOR_SHAPES && d / 8u % 8u < DESK_DOOR_COLOURS && d % 8u < DESK_WALL_KINDS
+		? d : 0u;
+}
+
 static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 {
 	memset(r, 0, sizeof *r);
@@ -43468,7 +53289,11 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 	r->exposure = LK_EXPOSURE;
 	r->sun_soft = 0.0093;
 	r->key = 1;
+	r->door = m ? lk_door_look(m->door) : 0;
 	if (!m || !m->set) {
+		if (r->door) {
+			r->key = ((2166136261u ^ r->door) * 16777619u) | 2u;
+		}
 		return;
 	}
 	r->decor = m->decor;
@@ -43561,7 +53386,7 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 	 * minutes all night for nothing. */
 	unsigned k = 2166136261u;
 	int q[8] = { (int)lround(fmax(el, -13.5) / 1.5), up > 0.0 ? (int)lround(az / 6.0) : 0, wx,
-		(int)lround(heavy * 4.0), (int)m->decor, 0, (int)lround(moon * 4.0), m->year };
+		(int)lround(heavy * 4.0), (int)m->decor, (int)r->door, (int)lround(moon * 4.0), m->year };
 	for (int i = 0; i < 8; i++) {
 		k = (k ^ (unsigned)q[i]) * 16777619u;
 	}
@@ -45419,7 +55244,8 @@ static vec3 lk_shade(const struct lk_scene *sc, vec3 p, vec3 v, const struct lk_
 				vec3 c = vadd(p, vmul(l, fmax(s0, 0.0)));
 				sh = smoothstepf(-0.02, 0.02, fmin(LK_OW - fabs(c.x), LK_OH - c.y));
 			}
-			vec3 E = vmul(v3(0.95, 0.70, 0.42), 0.55 * sc->open * sh * nol / fmax(d2, 0.15));
+			vec3 E = vmul(v3(0.95, 0.70, 0.42), 0.55 * (1.0 + 2.5 * sc->glow) * sc->open * sh * nol
+				/ fmax(d2, 0.15));
 			col = vadd(col, vmul3(vmul(diff, 1.0 / M_PI), E));
 		}
 	}
@@ -45529,116 +55355,307 @@ static double lk_rect_d(double x, double y, double x0, double y0, double x1, dou
 	return d;
 }
 
+/* oak (DESK_DOOR_C_OAK): paler than walnut, its rings wider, its pores open in lines along the
+ * grain and the rays of the quarter-sawn board across it */
+static vec3 lk_oak(double u, double v, int piece, double *rough)
+{
+	double s = room_seed(piece, 11);
+	double x = u + (room_noise(v * 2.2 + s * 31.0, u * 6.0 + s * 5.0) - 0.5) * 0.030;
+	double ring = x * (70.0 + s * 35.0) + room_noise(x * 18.0 + s * 4.0, v * 0.8 + s * 9.0) * 2.6;
+	double g = 0.5 + 0.5 * sin(ring * 2.0 * M_PI);
+	g = g * g;
+	double fig = room_noise(x * 11.0 + s * 3.0, v * 1.0 + s);
+	double tone = 0.90 + s * 0.20;
+	vec3 c = vmix(vmul(v3(0.50, 0.33, 0.165), tone), vmul(v3(0.30, 0.18, 0.080), tone),
+		clampf(g * 0.55 + fig * 0.35, 0.0, 1.0));
+	double pore = room_noise(u * 520.0 + s * 17.0, v * 26.0);
+	pore = pore * pore * pore;
+	c = vmul(c, 1.0 - pore * 0.34);
+	double ray = smoothstepf(0.80, 0.95, room_noise(u * 60.0 + s, v * 6.0));
+	c = vmix(c, vmul(c, 1.18), ray * 0.5);
+	*rough = 0.40 + g * 0.08 + pore * 0.14;
+	return c;
+}
+
+/* the door's wood: oak, or walnut -- under a paint, too, its grain showing through it */
+static vec3 lk_wood_of(int colour, double u, double v, int piece, double *rough)
+{
+	return colour == DESK_DOOR_C_OAK ? lk_oak(u, v, piece, rough) : lk_wood(u, v, piece, rough);
+}
+
+/* the door's paints (DESK_DOOR_C_GREEN on), in linear light */
+static const vec3 LK_PAINT[DESK_DOOR_COLOURS] = {
+	{ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 },
+	{ 0.030, 0.080, 0.046 },   /* green, a deep one */
+	{ 0.016, 0.038, 0.088 },   /* blue, navy */
+	{ 0.150, 0.017, 0.015 },   /* red, the red of old blood */
+	{ 0.580, 0.555, 0.490 },   /* white, a warm one */
+	{ 0.013, 0.013, 0.015 },   /* black */
+	{ 0.150, 0.188, 0.205 },   /* grey, with blue in it */
+};
+
+/* A paint over the wood: the grain under it showing through a little, satin, and worn back to the
+ * wood on the door's very edges (rim: how far the edge is), where hands and the frame rub it. */
+static void lk_paint(int colour, vec3 wood, double rim, double x, double y, struct lk_mat *m)
+{
+	double lum = wood.x * 0.30 + wood.y * 0.59 + wood.z * 0.11;
+	double grain = clampf((lum - 0.035) / 0.09, 0.0, 1.0);
+	vec3 c = vmul(LK_PAINT[colour], 0.95 + 0.09 * grain);
+	double wear = exp(-rim / 0.0035) * smoothstepf(0.45, 0.75, room_noise(x * 45.0, y * 45.0));
+	m->albedo = vmix(c, vmul(wood, 1.4), 0.55 * wear);
+	m->rough = 0.30 + 0.08 * (1.0 - grain);
+	m->coat = 0.42;
+}
+
 /* The face of the door as relief: how far each point stands proud of the
  * stiles and rails (or sinks below them), what it is, and the nearest
  * edge of what it is in, which way its grain runs. */
-enum { LK_DF_FRAME, LK_DF_PANEL, LK_DF_MOULD, LK_DF_GLASS, LK_DF_BEAD, LK_DF_MUNTIN };
+enum { LK_DF_FRAME, LK_DF_PANEL, LK_DF_MOULD, LK_DF_GLASS, LK_DF_BEAD, LK_DF_MUNTIN, LK_DF_BOARD,
+	LK_DF_IRON };
 
-static double lk_relief(double x, double y, int *what, int *edge, double *dist)
+/* what a point of the door's face is (lk_relief) */
+struct lk_df {
+	int what;            /* LK_DF_* */
+	int edge;            /* the nearest edge of what it is in (lk_rect_d's); of a board, which */
+	double dist;         /* and how far that edge is */
+};
+
+/* the six panels' rows (DESK_DOOR_PANELLED): two under the lock rail, one tall one over it */
+static const double LK_SIX_Y[3][2] = { { 0.240, 0.550 }, { 0.650, 0.960 }, { 1.360, 1.890 } };
+/* the slit of glass up a flush door's hinge side (DESK_DOOR_FLUSH) */
+#define LK_SLIT_X0 0.105
+#define LK_SLIT_X1 0.185
+#define LK_SLIT_Y1 1.860
+/* a door of boards (DESK_DOOR_PLANKS): how many, and the iron straps across them -- their middles,
+ * half their height, where the point of each starts and how long it is, the bolts through them */
+#define LK_BOARDS 6
+static const double LK_STRAP_Y[2] = { 0.330, 1.760 };
+#define LK_STRAP_H 0.024
+#define LK_STRAP_X 0.560
+#define LK_STRAP_TIP 0.070
+static const double LK_BOLT_X[3] = { 0.065, 0.250, 0.430 };
+
+/* a raised panel over x0..x1, y0..y1: its relief, if the point is in it */
+static bool lk_panel(double x, double y, double x0, double y0, double x1, double y1, double *h,
+	struct lk_df *f)
 {
 	int e;
-	*what = LK_DF_FRAME;
-	*edge = -1;
-	*dist = 1.0;
-	double d = lk_rect_d(x, y, LK_STILE, LK_GLASS0, LK_DW - LK_STILE, LK_GLASS1, &e);
-	if (d >= 0.0) {
-		*edge = e;
-		*dist = d;
-		if (d < 0.008) {
-			*what = LK_DF_BEAD;
-			return 0.0032 * sin(M_PI * d / 0.008);
-		}
-		if (d < 0.016) {
-			*what = LK_DF_BEAD;
-			double s = (d - 0.008) / 0.008;
-			return -0.016 + 0.016 * sqrt(fmax(0.0, 1.0 - s * s));
-		}
-		double dv = fabs(x - LK_DW * 0.5), dh = fabs(y - LK_MUNTIN);
-		double dm = fmin(dv, dh);
-		if (dm < 0.013) {
-			*what = LK_DF_MUNTIN;
-			*edge = dv < dh ? 0 : 2;
-			return -0.016 + 0.015 * sqrt(fmax(0.0, 1.0 - lk_sq(dm / 0.013)));
-		}
-		*what = LK_DF_GLASS;
-		*dist = fmin(d, dm);
-		return -0.016;
+	double d = lk_rect_d(x, y, x0, y0, x1, y1, &e);
+	if (d < 0.0) {
+		return false;
 	}
+	f->edge = e;
+	f->dist = d;
+	if (d < 0.010) {
+		f->what = LK_DF_MOULD;
+		*h = -0.010 + sqrt(fmax(0.0, 0.0001 - d * d));
+		return true;
+	}
+	f->what = LK_DF_PANEL;
+	if (d < 0.016) {
+		*h = -0.010;
+	} else if (d < 0.060) {
+		*h = -0.010 + 0.007 * (d - 0.016) / 0.044;
+	} else if (d < 0.064) {
+		*h = -0.003 + 0.003 * smoothstepf(0.060, 0.064, d);
+	} else {
+		*h = 0.0;
+	}
+	return true;
+}
+
+/* glass in its beads over x0..x1, y0..y1, with muntins across it at x mx and y my (far off for
+ * none): its relief, if the point is in it */
+static bool lk_glass(double x, double y, double x0, double y0, double x1, double y1, double mx,
+	double my, double *h, struct lk_df *f)
+{
+	int e;
+	double d = lk_rect_d(x, y, x0, y0, x1, y1, &e);
+	if (d < 0.0) {
+		return false;
+	}
+	f->edge = e;
+	f->dist = d;
+	if (d < 0.008) {
+		f->what = LK_DF_BEAD;
+		*h = 0.0032 * sin(M_PI * d / 0.008);
+		return true;
+	}
+	if (d < 0.016) {
+		f->what = LK_DF_BEAD;
+		double s = (d - 0.008) / 0.008;
+		*h = -0.016 + 0.016 * sqrt(fmax(0.0, 1.0 - s * s));
+		return true;
+	}
+	double dv = fabs(x - mx), dh = fabs(y - my);
+	double dm = fmin(dv, dh);
+	if (dm < 0.013) {
+		f->what = LK_DF_MUNTIN;
+		f->edge = dv < dh ? 0 : 2;
+		*h = -0.016 + 0.015 * sqrt(fmax(0.0, 1.0 - lk_sq(dm / 0.013)));
+		return true;
+	}
+	f->what = LK_DF_GLASS;
+	f->dist = fmin(d, dm);
+	*h = -0.016;
+	return true;
+}
+
+/* how far the bottom of strap i is over the point's height x along (none past its point) */
+static double lk_strap_half(double x)
+{
+	return x < LK_STRAP_X ? LK_STRAP_H
+		: x < LK_STRAP_X + LK_STRAP_TIP ? LK_STRAP_H * (1.0 - (x - LK_STRAP_X) / LK_STRAP_TIP) : 0.0;
+}
+
+/* a door of boards: the boards, a V between each two; over them the straps, iron, standing off
+ * them and rounded over, bolted through */
+static double lk_planks(double x, double y, struct lk_df *f)
+{
+	double half = lk_strap_half(x);
 	for (int i = 0; i < 2; i++) {
-		double x0 = i ? LK_DW * 0.5 + LK_MID : LK_STILE;
-		double x1 = i ? LK_DW - LK_STILE : LK_DW * 0.5 - LK_MID;
-		d = lk_rect_d(x, y, x0, LK_PANEL0, x1, LK_RAIL0, &e);
-		if (d < 0.0) {
-			continue;
+		double dy = fabs(y - LK_STRAP_Y[i]);
+		if (dy < half) {
+			f->what = LK_DF_IRON;
+			f->edge = i;
+			f->dist = half - dy;
+			double h = 0.004 * smoothstepf(0.0, 0.005, half - dy);
+			for (int k = 0; k < 3; k++) {
+				double r = hypot(x - LK_BOLT_X[k], y - LK_STRAP_Y[i]);
+				if (r < 0.010) {
+					h += 0.004 * sqrt(1.0 - lk_sq(r / 0.010));
+				}
+			}
+			return h;
 		}
-		*edge = e;
-		*dist = d;
-		if (d < 0.010) {
-			*what = LK_DF_MOULD;
-			return -0.010 + sqrt(fmax(0.0, 0.0001 - d * d));
+	}
+	double bw = LK_DW / LK_BOARDS;
+	int b = (int)clampf(floor(x / bw), 0.0, LK_BOARDS - 1);
+	double dl = x - b * bw, dr = (b + 1) * bw - x;
+	/* (the door's own edges are not a V) */
+	double db = fmin(b > 0 ? dl : 1.0, b < LK_BOARDS - 1 ? dr : 1.0);
+	f->what = LK_DF_BOARD;
+	f->edge = b;
+	f->dist = db;
+	return db < 0.005 ? -0.004 * (1.0 - db / 0.005) : 0.0;
+}
+
+static double lk_relief(int shape, double x, double y, struct lk_df *f)
+{
+	f->what = LK_DF_FRAME;
+	f->edge = -1;
+	f->dist = 1.0;
+	double h = 0.0;
+	switch (shape) {
+	case DESK_DOOR_PANELLED:
+		for (int i = 0; i < 6; i++) {
+			double x0 = i & 1 ? LK_DW * 0.5 + LK_MID : LK_STILE;
+			double x1 = i & 1 ? LK_DW - LK_STILE : LK_DW * 0.5 - LK_MID;
+			if (lk_panel(x, y, x0, LK_SIX_Y[i >> 1][0], x1, LK_SIX_Y[i >> 1][1], &h, f)) {
+				return h;
+			}
 		}
-		*what = LK_DF_PANEL;
-		if (d < 0.016) {
-			return -0.010;
+		return 0.0;
+	case DESK_DOOR_PLANKS:
+		return lk_planks(x, y, f);
+	case DESK_DOOR_FLUSH:
+		return lk_glass(x, y, LK_SLIT_X0, LK_PANEL0, LK_SLIT_X1, LK_SLIT_Y1, 1e9, 1e9, &h, f) ? h : 0.0;
+	default:
+		if (lk_glass(x, y, LK_STILE, LK_GLASS0, LK_DW - LK_STILE, LK_GLASS1, LK_DW * 0.5, LK_MUNTIN,
+				&h, f)) {
+			return h;
 		}
-		if (d < 0.060) {
-			return -0.010 + 0.007 * (d - 0.016) / 0.044;
-		}
-		if (d < 0.064) {
-			return -0.003 + 0.003 * smoothstepf(0.060, 0.064, d);
+		for (int i = 0; i < 2; i++) {
+			double x0 = i ? LK_DW * 0.5 + LK_MID : LK_STILE;
+			double x1 = i ? LK_DW - LK_STILE : LK_DW * 0.5 - LK_MID;
+			if (lk_panel(x, y, x0, LK_PANEL0, x1, LK_RAIL0, &h, f)) {
+				return h;
+			}
 		}
 		return 0.0;
 	}
-	return 0.0;
+}
+
+/* which board of the door a point of its face is in (its grain's seed), and whether that grain runs
+ * up the door: the stiles' and the panels' do, the rails' across it; a flush door's veneer runs
+ * across all of it */
+static int lk_grain_of(int shape, double x, double y, const struct lk_df *f, bool *along_y)
+{
+	switch (f->what) {
+	case LK_DF_PANEL:
+		*along_y = true;
+		return (x < LK_DW * 0.5 ? 7 : 8) + (shape != DESK_DOOR_PANELLED || y < LK_SIX_Y[1][0] ? 0
+			: y < LK_SIX_Y[2][0] ? 2 : 9);
+	case LK_DF_MOULD:
+	case LK_DF_BEAD:
+		*along_y = f->edge < 2;
+		return 20 + f->edge;
+	case LK_DF_MUNTIN:
+		*along_y = f->edge == 0;
+		return 12 + f->edge;
+	case LK_DF_BOARD:
+		*along_y = true;
+		return 50 + f->edge;
+	case LK_DF_IRON:
+		*along_y = false;
+		return 0;
+	default:
+		break;
+	}
+	if (shape == DESK_DOOR_FLUSH) {
+		*along_y = false;
+		return 60;
+	}
+	bool mid = fabs(x - LK_DW * 0.5) < LK_MID + 0.001 && (shape == DESK_DOOR_PANELLED
+		? (y > LK_SIX_Y[0][0] && y < LK_SIX_Y[0][1]) || (y > LK_SIX_Y[1][0] && y < LK_SIX_Y[1][1])
+			|| (y > LK_SIX_Y[2][0] && y < LK_SIX_Y[2][1])
+		: y > LK_PANEL0 && y < LK_RAIL0);
+	if (x < LK_STILE || x > LK_DW - LK_STILE || mid) {
+		*along_y = true;
+		return x < LK_STILE ? 1 : x > LK_DW - LK_STILE ? 2 : 6;
+	}
+	*along_y = false;
+	if (shape == DESK_DOOR_PANELLED && y > LK_SIX_Y[0][1] && y < LK_SIX_Y[1][0]) {
+		return 11;
+	}
+	return y > LK_GLASS1 ? 3 : y > LK_PANEL0 ? 4 : 5;
 }
 
 static void lk_door_face(const struct lk_scene *sc, vec3 q, struct lk_mat *m)
 {
 	double x = q.x, y = q.y;
-	int what, edge;
-	double dist;
-	double h0 = lk_relief(x, y, &what, &edge, &dist);
+	struct lk_df f, f2;
+	double h0 = lk_relief(sc->shape, x, y, &f);
 	const double e = 0.0006;
-	int w2, e2;
-	double d2;
-	double hx = lk_relief(x + e, y, &w2, &e2, &d2), hy = lk_relief(x, y + e, &w2, &e2, &d2);
+	double hx = lk_relief(sc->shape, x + e, y, &f2), hy = lk_relief(sc->shape, x, y + e, &f2);
 	vec3 nl = vnorm(v3(-(hx - h0) / e, -(hy - h0) / e, 1.0));
 	m->n = lk_door_dir_out(sc, nl);
-	m->sub = what;
+	m->sub = f.what;
+	int what = f.what;
+	double dist = f.dist;
 	/* which board, and which way its grain goes */
 	bool along_y;
-	int piece;
-	switch (what) {
-	case LK_DF_PANEL:
-		along_y = true;
-		piece = x < LK_DW * 0.5 ? 7 : 8;
-		break;
-	case LK_DF_MOULD:
-	case LK_DF_BEAD:
-		along_y = edge < 2;
-		piece = 20 + edge;
-		break;
-	case LK_DF_MUNTIN:
-		along_y = edge == 0;
-		piece = 12 + edge;
-		break;
-	default:
-		if (x < LK_STILE || x > LK_DW - LK_STILE || (fabs(x - LK_DW * 0.5) < LK_MID + 0.001
-			&& y > LK_PANEL0 && y < LK_RAIL0)) {
-			along_y = true;
-			piece = x < LK_STILE ? 1 : x > LK_DW - LK_STILE ? 2 : 6;
-		} else {
-			along_y = false;
-			piece = y > LK_GLASS1 ? 3 : y > LK_PANEL0 ? 4 : 5;
-		}
-		break;
-	}
+	int piece = lk_grain_of(sc->shape, x, y, &f, &along_y);
 	double rough;
-	m->albedo = along_y ? lk_wood(x + piece * 0.37, y, piece, &rough)
-		: lk_wood(y + piece * 0.37, x, piece, &rough);
+	vec3 wood = along_y ? lk_wood_of(sc->colour, x + piece * 0.37, y, piece, &rough)
+		: lk_wood_of(sc->colour, y + piece * 0.37, x, piece, &rough);
+	m->albedo = wood;
 	m->rough = rough;
 	m->coat = 0.55;
 	m->metal = 0.0;
+	double rim = fmin(fmin(x, LK_DW - x), LK_DY + LK_DH - y);
+	if (sc->colour >= DESK_DOOR_C_GREEN) {
+		lk_paint(sc->colour, wood, rim, x, y, m);
+	}
+	if (what == LK_DF_IRON) {
+		/* black iron, the black worn off its edges and bolt heads to the iron */
+		double worn = smoothstepf(0.004, 0.0, dist) * 0.6 + 0.4 * smoothstepf(0.65, 0.85,
+			room_noise(x * 120.0, y * 120.0));
+		m->albedo = vmix(v3(0.030, 0.028, 0.027), v3(0.11, 0.10, 0.095), worn * 0.5);
+		m->metal = 0.6;
+		m->rough = 0.42 - 0.12 * worn;
+		m->coat = 0.0;
+	}
 	/* shut in: the grooves, and round the frame while it is shut */
 	double ao = 1.0;
 	if (what == LK_DF_PANEL && dist < 0.016) {
@@ -45647,8 +55664,19 @@ static void lk_door_face(const struct lk_scene *sc, vec3 q, struct lk_mat *m)
 		ao = 0.60 + 0.40 * smoothstepf(0.016, 0.060, dist);
 	} else if (what == LK_DF_MOULD) {
 		ao = 0.70 + 0.30 * (1.0 - dist / 0.010);
+	} else if (what == LK_DF_BOARD && dist < 0.005) {
+		ao = 0.55 + 0.45 * dist / 0.005;
 	}
-	double rim = fmin(fmin(x, LK_DW - x), LK_DY + LK_DH - y);
+	if (sc->shape == DESK_DOOR_PLANKS && what != LK_DF_IRON) {
+		/* under a strap, its shadow on the boards */
+		double half = lk_strap_half(x);
+		for (int i = 0; i < 2 && half > 0.0; i++) {
+			double under = LK_STRAP_Y[i] - half - y;
+			if (under > 0.0 && under < 0.008) {
+				ao *= 0.62 + 0.38 * under / 0.008;
+			}
+		}
+	}
 	ao *= 1.0 - 0.55 * exp(-rim / 0.030) * (1.0 - sc->open);
 	if (what == LK_DF_GLASS) {
 		/* frosted, and the room's light coming through it */
@@ -45709,6 +55737,227 @@ static void lk_brick(vec3 p, struct lk_mat *m)
 		m->rough = 0.82;
 		m->sub = 0;
 		m->ao = 0.85 + 0.15 * smoothstepf(0.0, 0.010, edge);
+	}
+}
+
+/* ---- the wall round the door, as chosen (DESK_WALL_*) ----
+ *
+ * Each of them, like the brick, a relief only -- the wall is as flat to the tracer as it ever was --
+ * that shades it, and what it is made of; the casing's shadow on it (lk_wall) and the weather on
+ * it (lk_weather_on) are the brick's. */
+
+/* brick painted over: the paint thinned here and there to the brick under it, the joints painted
+ * too, deeper */
+static void lk_brick_white(vec3 p, struct lk_mat *m)
+{
+	lk_brick(p, m);
+	vec3 brick = m->albedo;
+	double thin = smoothstepf(0.60, 0.82, room_noise(p.x * 7.0 + 3.0, p.y * 9.0))
+		* (0.55 + 0.45 * room_noise(p.x * 60.0, p.y * 60.0));
+	vec3 paint = m->sub ? v3(0.47, 0.455, 0.425) : v3(0.60, 0.585, 0.545);
+	paint = vmul(paint, 0.93 + 0.10 * room_noise(p.x * 180.0, p.y * 180.0));
+	m->albedo = vmix(paint, brick, m->sub ? 0.0 : 0.65 * thin);
+	m->rough = 0.88;
+}
+
+/* stone cut square, laid in courses of four heights over and over, each stone as long as it came
+ * from the quarry -- half as long again as the next, or half as short; its face dressed rough, its
+ * arrises taken off, the joints deep in lime */
+static const double LK_COURSE[4] = { 0.240, 0.165, 0.300, 0.195 };
+#define LK_STONE_L 0.46
+
+static double lk_stone_joint(int row, double k)
+{
+	return (k + (room_seed(row * 131 + (int)k, 41) - 0.5) * 0.5) * LK_STONE_L;
+}
+
+static double lk_stone_h(double x, double y, int *id, double *edge)
+{
+	const double J = 0.012, P = LK_COURSE[0] + LK_COURSE[1] + LK_COURSE[2] + LK_COURSE[3];
+	double py = floor(y / P), yy = y - py * P, y0 = 0.0;
+	int r = 0;
+	while (r < 3 && yy >= y0 + LK_COURSE[r]) {
+		y0 += LK_COURSE[r];
+		r++;
+	}
+	int row = (int)py * 4 + r;
+	double y1 = y0 + LK_COURSE[r];
+	double k = floor(x / LK_STONE_L);
+	double j0 = lk_stone_joint(row, k), j1 = lk_stone_joint(row, k + 1.0);
+	if (x < j0) {
+		k -= 1.0;
+		j1 = j0;
+		j0 = lk_stone_joint(row, k);
+	} else if (x >= j1) {
+		k += 1.0;
+		j0 = j1;
+		j1 = lk_stone_joint(row, k + 1.0);
+	}
+	double e = fmin(fmin(x - j0, j1 - x), fmin(yy - y0, y1 - yy)) - J * 0.5;
+	e += (room_noise(x * 90.0, y * 90.0) - 0.5) * 0.004;
+	*id = row * 977 + (int)k * 61;
+	*edge = e;
+	if (e < 0.0) {
+		return -0.011 - room_noise(x * 300.0, y * 300.0) * 0.002;
+	}
+	return -0.007 * (1.0 - smoothstepf(0.0, 0.016, e))
+		+ (room_noise(x * 22.0 + *id, y * 22.0) - 0.5) * 0.005
+		+ (room_noise(x * 95.0, y * 95.0 + *id) - 0.5) * 0.0015;
+}
+
+static void lk_stone(vec3 p, struct lk_mat *m)
+{
+	int id, i2;
+	double edge, e2;
+	const double e = 0.0007;
+	double h0 = lk_stone_h(p.x, p.y, &id, &edge);
+	double hx = lk_stone_h(p.x + e, p.y, &i2, &e2), hy = lk_stone_h(p.x, p.y + e, &i2, &e2);
+	m->n = vnorm(v3(-(hx - h0) / e, -(hy - h0) / e, 1.0));
+	if (edge < 0.0) {
+		m->albedo = vmul(v3(0.42, 0.40, 0.36), 0.80 + 0.30 * room_noise(p.x * 200.0, p.y * 200.0));
+		m->rough = 0.95;
+		m->sub = 1;
+		m->ao = 0.62;
+		return;
+	}
+	double s0 = room_seed(id, 43), s1 = room_seed(id, 44);
+	vec3 c = vmix(v3(0.36, 0.32, 0.26), v3(0.48, 0.435, 0.355), s0);
+	if (s1 > 0.82) {
+		c = vmul(c, 0.72);
+	}
+	c = vmul(c, 0.85 + 0.25 * room_noise(p.x * 9.0 + id, p.y * 9.0));
+	double speck = room_noise(p.x * 240.0, p.y * 240.0);
+	c = vmul(c, 1.0 - 0.30 * smoothstepf(0.80, 0.95, speck));
+	m->albedo = c;
+	m->rough = 0.86;
+	m->sub = 0;
+	m->ao = 0.85 + 0.15 * smoothstepf(0.0, 0.014, edge);
+}
+
+/* plaster, rendered smooth by a trowel and limewashed: a little of the street splashed up it */
+static double lk_plaster_h(double x, double y)
+{
+	return (room_noise(x * 7.0, y * 7.0) - 0.5) * 0.0022 + (room_noise(x * 38.0, y * 24.0) - 0.5) * 0.0014
+		+ (room_noise(x * 160.0, y * 160.0) - 0.5) * 0.0006;
+}
+
+static void lk_plaster(vec3 p, struct lk_mat *m)
+{
+	const double e = 0.0015;
+	double h0 = lk_plaster_h(p.x, p.y);
+	double hx = lk_plaster_h(p.x + e, p.y), hy = lk_plaster_h(p.x, p.y + e);
+	m->n = vnorm(v3(-(hx - h0) / e, -(hy - h0) / e, 1.0));
+	vec3 c = vmul(v3(0.46, 0.43, 0.37), 0.88 + 0.18 * room_noise(p.x * 1.6 + 5.0, p.y * 1.6));
+	c = vmul(c, 1.0 - 0.18 * (1.0 - smoothstepf(0.0, 0.35, p.y))
+		* (0.6 + 0.4 * room_noise(p.x * 14.0, p.y * 6.0)));
+	m->albedo = c;
+	m->rough = 0.93;
+	m->sub = 0;
+	m->ao = 1.0;
+}
+
+/* boards laid along the wall, each over the top of the one under it, and painted: how much of a
+ * board shows, its grain under the paint, and where two of them end end to end */
+#define LK_LAP 0.135
+
+static double lk_boards_h(double x, double y, int *board, double *t)
+{
+	double b = floor(y / LK_LAP), f = y / LK_LAP - b;
+	*board = (int)b;
+	*t = f;
+	/* (thick at its lower edge, which is rounded off, and thin where it goes under the next) */
+	double h = -0.011 * f;
+	if (f < 0.06) {
+		h -= 0.003 * lk_sq(1.0 - f / 0.06);
+	}
+	if (fabs(x - (room_seed((int)b, 47) - 0.5) * 2.6) < 0.002) {
+		h -= 0.004;
+	}
+	return h;
+}
+
+static void lk_boards(vec3 p, struct lk_mat *m)
+{
+	int b, b2;
+	double t, t2;
+	const double e = 0.0008;
+	double h0 = lk_boards_h(p.x, p.y, &b, &t);
+	double hx = lk_boards_h(p.x + e, p.y, &b2, &t2), hy = lk_boards_h(p.x, p.y + e, &b2, &t2);
+	m->n = vnorm(v3(-(hx - h0) / e, -(hy - h0) / e, 1.0));
+	double grain = room_noise(p.x * 2.0 + b * 13.0, p.y * 60.0) * 0.6
+		+ room_noise(p.x * 9.0 + b * 5.0, p.y * 180.0) * 0.4;
+	m->albedo = vmul(v3(0.22, 0.275, 0.235), (0.92 + 0.10 * grain) * (0.97 + 0.06 * room_seed(b, 48)));
+	m->rough = 0.55;
+	m->coat = 0.15;
+	m->sub = 0;
+	/* in the shadow of the one over it */
+	m->ao = 1.0 - 0.38 * smoothstepf(0.78, 1.0, t);
+}
+
+/* concrete cast against boards: their seams and their grain in it, a board's worth darker or lighter
+ * than the next, and the holes the ties went through, plugged */
+static double lk_concrete_h(double x, double y, int *row, double *hole)
+{
+	const double B = 0.125;
+	double r = floor(y / B), f = y / B - r;
+	*row = (int)r;
+	double h = (room_seed((int)r, 53) - 0.5) * 0.0024 + (room_noise(x * 2.5 + r * 7.0, y * 55.0) - 0.5)
+		* 0.0012;
+	if (f < 0.03 || f > 0.97) {
+		h -= 0.0008;
+	}
+	double hx = (x / 0.60 - floor(x / 0.60) - 0.5) * 0.60;
+	double hy = ((y - 0.20) / 0.50 - floor((y - 0.20) / 0.50) - 0.5) * 0.50;
+	double rr = hypot(hx, hy);
+	*hole = rr;
+	if (rr < 0.013) {
+		h -= 0.006 * sqrt(1.0 - lk_sq(rr / 0.013));
+	}
+	return h;
+}
+
+static void lk_concrete(vec3 p, struct lk_mat *m)
+{
+	int r, r2;
+	double hole, h2;
+	const double e = 0.0008;
+	double h0 = lk_concrete_h(p.x, p.y, &r, &hole);
+	double hx = lk_concrete_h(p.x + e, p.y, &r2, &h2), hy = lk_concrete_h(p.x, p.y + e, &r2, &h2);
+	m->n = vnorm(v3(-(hx - h0) / e, -(hy - h0) / e, 1.0));
+	vec3 c = vmul(v3(0.33, 0.325, 0.31), (0.86 + 0.22 * room_noise(p.x * 2.2, p.y * 2.2))
+		* (0.96 + 0.08 * room_seed(r, 54)));
+	c = vmul(c, 1.0 - 0.25 * smoothstepf(0.70, 0.92, room_noise(p.x * 150.0, p.y * 150.0)));
+	m->sub = 0;
+	m->ao = 1.0;
+	if (hole < 0.013) {
+		c = vmix(v3(0.16, 0.16, 0.155), c, smoothstepf(0.008, 0.013, hole));
+		m->ao = 0.75 + 0.25 * smoothstepf(0.0, 0.013, hole);
+	}
+	m->albedo = c;
+	m->rough = 0.88;
+}
+
+static void lk_wall(const struct lk_scene *sc, vec3 p, struct lk_mat *m)
+{
+	switch (sc->wall) {
+	case DESK_WALL_WHITE_BRICK:
+		lk_brick_white(p, m);
+		break;
+	case DESK_WALL_STONE:
+		lk_stone(p, m);
+		break;
+	case DESK_WALL_PLASTER:
+		lk_plaster(p, m);
+		break;
+	case DESK_WALL_BOARDS:
+		lk_boards(p, m);
+		break;
+	case DESK_WALL_CONCRETE:
+		lk_concrete(p, m);
+		break;
+	default:
+		lk_brick(p, m);
+		break;
 	}
 	/* the casing standing off the wall beside it */
 	double dx = fabs(p.x) - (LK_OW + LK_CW), dy = p.y - (LK_OH + LK_CW);
@@ -46677,7 +56926,7 @@ static void lk_material(const struct lk_scene *sc, const struct lk_hit *h, vec3 
 	m->rough = 0.5;
 	switch (h->id) {
 	case LK_WALL_ID:
-		lk_brick(p, m);
+		lk_wall(sc, p, m);
 		break;
 	case LK_CASING:
 		lk_casing(h, p, m);
@@ -46738,9 +56987,14 @@ static void lk_material(const struct lk_scene *sc, const struct lk_hit *h, vec3 
 		break;
 	case LK_DOOR_EDGE: {
 		double rough;
-		m->albedo = vmul(lk_wood(h->q.z * 3.0, h->q.y, 30 + h->face, &rough), 0.85);
+		vec3 wood = lk_wood_of(sc->colour, h->q.z * 3.0, h->q.y, 30 + h->face, &rough);
+		m->albedo = vmul(wood, 0.85);
 		m->rough = rough;
 		m->coat = 0.3;
+		if (sc->colour >= DESK_DOOR_C_GREEN) {
+			lk_paint(sc->colour, wood, 1.0, h->q.z * 30.0, h->q.y, m);
+			m->albedo = vmul(m->albedo, 0.90);
+		}
 		break;
 	}
 	case LK_SIGN:
@@ -46817,6 +57071,184 @@ static void lk_material(const struct lk_scene *sc, const struct lk_hit *h, vec3 
 	if (!m->unlit && !lit_or_aloft && (sc->rig.wet > 0.0 || sc->rig.snow > 0.0) && p.z > -0.01) {
 		lk_weather_on(sc, h, p, m);
 	}
+}
+
+/* ---- the front door as chosen, in shell.conf's words; and its samples ---- */
+
+static const char *const DOOR_WORDS[3][DESK_DOOR_COLOURS + 1] = {
+	{ "glazed", "panelled", "planks", "flush", NULL },
+	{ "walnut", "oak", "green", "blue", "red", "white", "black", "grey", NULL },
+	{ "brick", "white_brick", "stone", "plaster", "boards", "concrete", NULL },
+};
+
+bool desk_door_parse(int which, const char *val, int *out)
+{
+	if (which < 0 || which > 2 || !val) {
+		return false;
+	}
+	for (int i = 0; DOOR_WORDS[which][i]; i++) {
+		if (!strcasecmp(val, DOOR_WORDS[which][i])) {
+			*out = i;
+			return true;
+		}
+	}
+	/* (as it might be written) */
+	if (which == 0 && !strcasecmp(val, "paneled")) {
+		*out = DESK_DOOR_PANELLED;
+		return true;
+	}
+	if (which == 1 && !strcasecmp(val, "gray")) {
+		*out = DESK_DOOR_C_GREY;
+		return true;
+	}
+	if (which == 2 && (!strcasecmp(val, "white brick") || !strcasecmp(val, "white-brick"))) {
+		*out = DESK_WALL_WHITE_BRICK;
+		return true;
+	}
+	return false;
+}
+
+const char *desk_door_word(int which, int v)
+{
+	static const int N[3] = { DESK_DOOR_SHAPES, DESK_DOOR_COLOURS, DESK_WALL_KINDS };
+	return which >= 0 && which <= 2 && v >= 0 && v < N[which] ? DOOR_WORDS[which][v] : NULL;
+}
+
+#define DOOR_SAMPLES_KEPT 24
+static struct {
+	int swatch, k, w, h;      /* (k: the look it shows, DESK_DOOR_LOOK) */
+	cairo_surface_t *s;
+} g_door_samples[DOOR_SAMPLES_KEPT];
+static int g_door_samples_next;
+
+/* what a point of a sample is, in the lamp of the samples (up to the left, in front) */
+static vec3 door_sample_at(const struct lk_scene *sc, int swatch, double x, double y)
+{
+	struct lk_mat m;
+	memset(&m, 0, sizeof m);
+	m.n = v3(0.0, 0.0, 1.0);
+	m.ao = 1.0;
+	bool door = x >= LK_HX && x <= LK_HX + LK_DW && y >= LK_DY && y <= LK_DY + LK_DH;
+	if (swatch == DESK_SWATCH_DOOR_COLOUR || door) {
+		lk_door_face(sc, v3(x - LK_HX, y, LK_DT), &m);
+	} else if (swatch == DESK_SWATCH_DOOR && fabs(x) < LK_OW + LK_CW && y < LK_OH + LK_CW
+		&& (fabs(x) > LK_OW || y > LK_OH)) {
+		struct lk_hit hh;
+		memset(&hh, 0, sizeof hh);
+		hh.face = 5;
+		hh.n = v3(0.0, 0.0, 1.0);
+		lk_casing(&hh, v3(x, y, LK_CZ), &m);
+	} else if (y < 0.0) {
+		/* the step, and the porch under it */
+		m.albedo = vmul(v3(0.30, 0.285, 0.265), (0.80 + 0.30 * room_noise(x * 30.0, y * 30.0))
+			* (y > -0.12 ? 1.0 : 0.55));
+		m.rough = 0.8;
+	} else if (swatch == DESK_SWATCH_DOOR && fabs(x) < LK_OW + LK_CW && y < LK_OH + LK_CW) {
+		/* (the gap round the door, into the jamb) */
+		return v3(0.012, 0.010, 0.008);
+	} else {
+		lk_wall(sc, v3(x, y, 0.0), &m);
+	}
+	const vec3 L = vnorm(v3(-0.42, 0.55, 0.72));
+	vec3 n = m.n;
+	double nl = fmax(0.0, vdot(n, L));
+	vec3 hv = vnorm(vadd(L, v3(0.0, 0.0, 1.0)));
+	double sp = pow(fmax(0.0, vdot(n, hv)), 40.0) * (0.10 * m.coat + 0.35 * m.metal)
+		+ pow(fmax(0.0, vdot(n, hv)), 8.0) * 0.04 * (1.0 - m.rough);
+	vec3 c = vmul(m.albedo, (0.30 + 0.95 * nl) * m.ao * (1.0 - 0.5 * m.metal));
+	c = vadd(c, vmul(v3(1.0, 0.95, 0.86), sp * m.ao));
+	return vadd(c, vmul(m.emit, 0.8));
+}
+
+cairo_surface_t *desk_door_sample(int swatch, int k, int with, int w, int h)
+{
+	w = w < 4 ? 4 : w > 512 ? 512 : w;
+	h = h < 4 ? 4 : h > 1024 ? 1024 : h;
+	with = with < 0 ? 0 : with;
+	int a = with / 16, b = with % 16;
+	int door = swatch == DESK_SWATCH_DOOR ? k : a;
+	int colour = swatch == DESK_SWATCH_DOOR_COLOUR ? k : swatch == DESK_SWATCH_DOOR ? a : b;
+	int wall = swatch == DESK_SWATCH_DOOR_WALL ? k : b;
+	door = door >= 0 && door < DESK_DOOR_SHAPES ? door : DESK_DOOR_GLAZED;
+	colour = colour >= 0 && colour < DESK_DOOR_COLOURS ? colour : DESK_DOOR_C_WALNUT;
+	wall = wall >= 0 && wall < DESK_WALL_KINDS ? wall : DESK_WALL_BRICK;
+	/* (kept by what each shows: a door and its colour, the door's foot on the step; a wall alone) */
+	if (swatch == DESK_SWATCH_DOOR_WALL) {
+		door = colour = 0;
+	} else {
+		wall = 0;
+	}
+	int look = (int)DESK_DOOR_LOOK(door, colour, wall);
+	for (int i = 0; i < DOOR_SAMPLES_KEPT; i++) {
+		if (g_door_samples[i].s && g_door_samples[i].swatch == swatch && g_door_samples[i].k == look
+			&& g_door_samples[i].w == w && g_door_samples[i].h == h) {
+			return cairo_surface_reference(g_door_samples[i].s);
+		}
+	}
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	struct lk_scene *sc = calloc(1, sizeof *sc);
+	if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS || !sc) {
+		free(sc);
+		return s;
+	}
+	sc->shape = door;
+	sc->colour = colour;
+	sc->wall = wall;
+	sc->cd = 1.0;
+	sc->lamp = 1.0;
+	sc->rig.glass = 1.0;
+	/* what of it shows (metres): the door from its foot to its head and from its hinge side two
+	 * thirds of the way across -- a sample is narrower than a door, and the glass, the straps and
+	 * the slit are that side of the board; a stile, a panel's edge and the rails at the door's
+	 * foot; a piece of the wall left of it */
+	double x0, y0, span;
+	if (swatch == DESK_SWATCH_DOOR) {
+		span = (LK_DH + 0.06) * w / h;
+		x0 = LK_HX + 0.05;
+		y0 = LK_DY - 0.03;
+	} else if (swatch == DESK_SWATCH_DOOR_COLOUR) {
+		span = 0.30;
+		x0 = LK_HX;
+		y0 = 0.14;
+	} else {
+		span = 0.45;
+		x0 = -1.25;
+		y0 = 0.10;
+	}
+	double mpp = span / w;
+	cairo_surface_flush(s);
+	unsigned char *px = cairo_image_surface_get_data(s);
+	int stride = cairo_image_surface_get_stride(s);
+	for (int j = 0; j < h; j++) {
+		uint32_t *row = (uint32_t *)(px + (size_t)j * (size_t)stride);
+		for (int i = 0; i < w; i++) {
+			/* (four to a pixel: a brick is a few pixels long in a fan) */
+			vec3 c = v3(0.0, 0.0, 0.0);
+			for (int q = 0; q < 4; q++) {
+				double x = x0 + (i + 0.25 + 0.5 * (q & 1)) * mpp;
+				double y = y0 + (h - j - 0.75 + 0.5 * (q >> 1)) * mpp;
+				c = vadd(c, door_sample_at(sc, swatch, x, y));
+			}
+			c = tonemap(vmul(c, 0.25 * 1.25));
+			uint32_t r = (uint32_t)lround(clampf(c.x, 0.0, 1.0) * 255.0);
+			uint32_t g = (uint32_t)lround(clampf(c.y, 0.0, 1.0) * 255.0);
+			uint32_t bb = (uint32_t)lround(clampf(c.z, 0.0, 1.0) * 255.0);
+			row[i] = 0xff000000u | r << 16 | g << 8 | bb;
+		}
+	}
+	cairo_surface_mark_dirty(s);
+	free(sc);
+	int n = g_door_samples_next;
+	g_door_samples_next = (g_door_samples_next + 1) % DOOR_SAMPLES_KEPT;
+	if (g_door_samples[n].s) {
+		cairo_surface_destroy(g_door_samples[n].s);
+	}
+	g_door_samples[n].swatch = swatch;
+	g_door_samples[n].k = look;
+	g_door_samples[n].w = w;
+	g_door_samples[n].h = h;
+	g_door_samples[n].s = cairo_surface_reference(s);
+	return s;
 }
 
 /* What a point in the room looks like: the picture of it, from the first
@@ -46992,6 +57424,16 @@ static void lk_camera_to(int w, int h, const struct desk_lock_look *lk,
 	double push = clampf(lk->push, 0.0, 1.0);
 	struct lk_pose p = lk_pose_mix(LK_REST, LK_LEAN, lean);
 	p = lk_pose_mix(p, LK_BACK, back);
+	if (lk->away > 0.0) {
+		/* further back, down the path (for a login screen): straight
+		 * back from a step away, the head a little higher, the eye
+		 * coming round to the middle of the door */
+		double a = fmin(lk->away, 6.0);
+		p.eye.z += a;
+		p.eye.x /= 1.0 + a;
+		p.eye.y += 0.04 * a;
+		p.yaw /= 1.0 + a;
+	}
 	double bob = 1.0 - clampf(lk->steady, 0.0, 1.0);
 	p.eye.y -= 0.010 * bob * fabs(sin(back * 2.0 * M_PI));
 	double f0 = h * 0.5 / lk_tan_v(w, h) * p.zoom;
@@ -47189,6 +57631,9 @@ static void lk_scene_for(struct lk_scene *sc, int w, int h, const struct desk_lo
 {
 	memset(sc, 0, sizeof *sc);
 	lk_rig_for(&lk->mood, &sc->rig);
+	sc->shape = (int)(sc->rig.door / 64u);
+	sc->colour = (int)(sc->rig.door / 8u % 8u);
+	sc->wall = (int)(sc->rig.door % 8u);
 	lkd_dress(sc);
 	double open = clampf(lk->open, 0.0, 1.0);
 	sc->door = open * LK_SWING;
@@ -47197,6 +57642,7 @@ static void lk_scene_for(struct lk_scene *sc, int w, int h, const struct desk_lo
 	sc->key = -clampf(lk->turn, -0.5, 1.2) * M_PI * 0.5;
 	sc->lamp = 1.0 - 0.35 * open;
 	sc->open = open;
+	sc->glow = fmax(lk->glow, 0.0);
 	sc->post = smoothstepf(1.0, 0.55, clampf(lk->push, 0.0, 1.0));
 	/* inside: the far wall is exactly what the eye sees from where the walk
 	 * ends, so the last frame is the picture of the room */
@@ -47264,8 +57710,8 @@ static bool lk_room_build(struct lk_room *rm, int w, int h, int view, cairo_surf
 	if (view == DESK_VIEW_CONSOLE) {
 		/* the Control Panel, out, as it is looked at */
 		double dz = cc_dz(1.0, aspect);
-		LK_RM_BOX(RM_CC_X0, 0.0, RM_CC_ZB + dz, RM_CC_X1, RM_CC_TY1, RM_CC_PZ0 + dz,
-			LK_RM_CONSOLE);
+		LK_RM_BOX(cc_kx(RM_CC_X0), 0.0, RM_CC_ZB + dz, cc_kx(RM_CC_X1), cc_ky(RM_CC_TY1),
+			cc_kz(RM_CC_PZ0) + dz, LK_RM_CONSOLE);
 	}
 #undef LK_RM_BOX
 	rm->nbox = n;
@@ -47672,7 +58118,7 @@ static void lk_paint_sign(cairo_t *c, cairo_t *gold, double tw, double th, const
 	desk_font_select(c, DESK_FONT_DISPLAY, nm, true, false);
 	cairo_set_font_size(c, size);
 	cairo_text_extents_t te;
-	cairo_text_extents(c, nm, &te);
+	desk_text_extents(c, nm, &te);
 	if (te.x_advance > tw * 0.80) {
 		size *= tw * 0.80 / te.x_advance;
 	}
@@ -47847,7 +58293,7 @@ static double lk_now(void)
  * machine, behind a door dressed for a day, it is many seconds, and the
  * coarse frames that went at its pace and the frame that waited for it
  * stood the door still for that long (seven seconds, Halloween's, at 2010's
- * speed in the lab). */
+ * speed, when tried). */
 static struct {
 	pthread_t th;
 	bool running;
@@ -48111,6 +58557,11 @@ struct lkf_key {
 	int view;                 /* the room it opens on (OPEN, OUT): -1 none */
 	double k, steady;
 	unsigned sign, mood, room;
+	/* of the mood, what changes the door and not only its light: the weather,
+	 * what is hung on it, the year written on it (lkf_key_near) */
+	unsigned decor;
+	int weather, year;
+	unsigned door;            /* the door as chosen: never another one's picture */
 };
 
 /* where a point a frame saw is: fixed, on the door, on the key */
@@ -48164,7 +58615,21 @@ static bool lkf_key_eq(const struct lkf_key *a, const struct lkf_key *b)
 {
 	return a->w == b->w && a->h == b->h && a->level == b->level && a->view == b->view
 		&& fabs(a->k - b->k) < 1e-9 && a->steady == b->steady && a->sign == b->sign
-		&& a->mood == b->mood && a->room == b->room;
+		&& a->mood == b->mood && a->room == b->room && a->decor == b->decor
+		&& a->weather == b->weather && a->year == b->year && a->door == b->door;
+}
+
+/* The same door in another light: all of it as it was but where the sun is.
+ * A film or a still made so is laid until the one for the light as it is now
+ * has been made -- rather than the moves being traced as they go, coarse, a
+ * frame or two a second on a laptop, every time the sun had moved a degree
+ * and a half since the door was filmed: after a laptop had slept, say, its
+ * lid opened and the password typed straight away (2026-12-17). */
+static bool lkf_key_near(const struct lkf_key *a, const struct lkf_key *b)
+{
+	struct lkf_key x = *a;
+	x.mood = b->mood;
+	return lkf_key_eq(&x, b);
 }
 
 static unsigned lkf_hash(unsigned h, const void *p, size_t n)
@@ -48200,6 +58665,12 @@ static void lkf_key_of(struct lkf_key *key, int w, int h, double k, const struct
 	key->sign = lkf_sign_key(lk->name ? lk->name : "", lk->picture,
 		lk->mood.set && (lk->mood.decor & DESK_DECOR_BIRTHDAY));
 	key->mood = mood;
+	key->door = lk_door_look(lk->mood.door);
+	if (lk->mood.set) {
+		key->decor = lk->mood.decor;
+		key->weather = lk->mood.weather;
+		key->year = lk->mood.year;
+	}
 }
 
 /* and for a move, the room it opens on, as it is built */
@@ -48680,13 +59151,17 @@ static struct lkf_film *lkf_bake_film(const struct lkf_job *job, int move,
 }
 
 /* the next thing wanted and not there, stills first and then the moves
- * in the order they come once the door is down (under the lock) */
+ * in the order they come once the door is down (under the lock) -- the walk
+ * up to it, four frames, straight after the still it ends on: the first
+ * wanted when the door comes down, and unlocked the ways back in are made
+ * ahead now too (2026-12-17), which on a slow machine kept it waiting
+ * behind them (under the lock) */
 static int lkf_next(void)
 {
-	static const int ORDER[LKF_JOBS] = { LKF_REST, LKF_HOLD,
+	static const int ORDER[LKF_JOBS] = { LKF_REST, LKF_JOB_OF(DESK_LOCK_MOVE_WALK), LKF_HOLD,
 		LKF_JOB_OF(DESK_LOCK_MOVE_LEAN), LKF_JOB_OF(DESK_LOCK_MOVE_OPEN),
 		LKF_JOB_OF(DESK_LOCK_MOVE_FAIL), LKF_JOB_OF(DESK_LOCK_MOVE_OUT),
-		LKF_JOB_OF(DESK_LOCK_MOVE_WALK), LKF_JOB_OF(DESK_LOCK_MOVE_NONE) };
+		LKF_JOB_OF(DESK_LOCK_MOVE_NONE) };
 	for (int i = 0; i < LKF_JOBS; i++) {
 		int j = ORDER[i];
 		const struct lkf_job *job = &g_lkf.job[j];
@@ -48838,14 +59313,15 @@ static void lkf_tidy(void)
 {
 	for (int s = 0; s < LKF_STILLS; s++) {
 		const struct lkf_job *job = &g_lkf.job[s];
-		if (g_lkf.still[s] && (!job->want || !lkf_key_eq(&g_lkf.still_key[s], &job->key))) {
+		/* (made in another light, kept until it is made again: lkf_key_near) */
+		if (g_lkf.still[s] && (!job->want || !lkf_key_near(&g_lkf.still_key[s], &job->key))) {
 			lkf_frame_free(g_lkf.still[s]);
 			g_lkf.still[s] = NULL;
 		}
 	}
 	for (int m = 1; m < DESK_LOCK_MOVES; m++) {
 		const struct lkf_job *job = &g_lkf.job[LKF_JOB_OF(m)];
-		if (g_lkf.film[m] && (!job->want || !lkf_key_eq(&g_lkf.film[m]->key, &job->key))) {
+		if (g_lkf.film[m] && (!job->want || !lkf_key_near(&g_lkf.film[m]->key, &job->key))) {
 			lkf_film_free(g_lkf.film[m]);
 			g_lkf.film[m] = NULL;
 		}
@@ -48862,7 +59338,8 @@ static void lkf_tidy(void)
 	}
 }
 
-unsigned desk_lock_films(int w, int h, const struct desk_lock_look *look, unsigned moves)
+unsigned desk_lock_films(int w, int h, const struct desk_lock_look *look, unsigned moves,
+	bool any_light)
 {
 	/* DESK_LOCK_FILMS=off: traced as they go, as they were */
 	const char *off = getenv("DESK_LOCK_FILMS");
@@ -48893,6 +59370,19 @@ unsigned desk_lock_films(int w, int h, const struct desk_lock_look *look, unsign
 		struct lk_rig rig;
 		lk_rig_for(&look->mood, &rig);
 		lkf_key_of(&base, w, h, k, look, rig.key);
+		/* Not looked at (any_light: the door is not down), a set made in
+		 * another light does: all of it in the light the still at the door
+		 * was made in, if there is one, and nothing made again only because
+		 * the sun has moved -- a film's every frame traced again every
+		 * quarter of an hour of the day, on a laptop's battery, for a door
+		 * nobody was at. One light for all of it, or a film would wait for
+		 * stills of its own light that are not to be made. */
+		pthread_mutex_lock(&g_lkf.lock);
+		if (any_light && g_lkf.still[LKF_REST]
+			&& lkf_key_near(&g_lkf.still_key[LKF_REST], &base)) {
+			base.mood = g_lkf.still_key[LKF_REST].mood;
+		}
+		pthread_mutex_unlock(&g_lkf.lock);
 	}
 	unsigned missing = 0;
 	pthread_mutex_lock(&g_lkf.lock);
@@ -49049,8 +59539,6 @@ struct lkf_warp {
 	const double *x, *y;          /* where each point of the grid lands, in dst */
 	const bool *ok;
 	double cw, ch;                /* a cell of the grid, in src's pixels */
-	int next;
-	pthread_mutex_t lock;
 };
 
 static inline uint32_t lkf_mix(uint32_t a, uint32_t b, unsigned t)
@@ -49121,33 +59609,23 @@ static void lkf_warp_tri(const struct lkf_warp *wp, int a, int b, int c, int y0,
 	}
 }
 
-static void *lkf_warp_worker(void *arg)
+/* rows y0 to y1 of a frame laid by its grid: a band of them (par_rows) */
+static void lkf_warp_rows(void *arg, int y0, int y1)
 {
-	struct lkf_warp *wp = arg;
-	const int band = 16;
-	for (;;) {
-		pthread_mutex_lock(&wp->lock);
-		int y0 = wp->next;
-		wp->next += band;
-		pthread_mutex_unlock(&wp->lock);
-		if (y0 >= wp->dh) {
-			return NULL;
-		}
-		int y1 = y0 + band < wp->dh ? y0 + band : wp->dh;
-		for (int j = 0; j + 1 < LKF_GY; j++) {
-			for (int i = 0; i + 1 < LKF_GX; i++) {
-				int a = j * LKF_GX + i, b = a + 1, c = a + LKF_GX + 1, d = a + LKF_GX;
-				if (!wp->ok[a] || !wp->ok[b] || !wp->ok[c] || !wp->ok[d]) {
-					continue;
-				}
-				double v0 = fmin(fmin(wp->y[a], wp->y[b]), fmin(wp->y[c], wp->y[d]));
-				double v1 = fmax(fmax(wp->y[a], wp->y[b]), fmax(wp->y[c], wp->y[d]));
-				if (v1 < y0 || v0 > y1) {
-					continue;
-				}
-				lkf_warp_tri(wp, a, b, c, y0, y1);
-				lkf_warp_tri(wp, a, c, d, y0, y1);
+	const struct lkf_warp *wp = arg;
+	for (int j = 0; j + 1 < LKF_GY; j++) {
+		for (int i = 0; i + 1 < LKF_GX; i++) {
+			int a = j * LKF_GX + i, b = a + 1, c = a + LKF_GX + 1, d = a + LKF_GX;
+			if (!wp->ok[a] || !wp->ok[b] || !wp->ok[c] || !wp->ok[d]) {
+				continue;
 			}
+			double v0 = fmin(fmin(wp->y[a], wp->y[b]), fmin(wp->y[c], wp->y[d]));
+			double v1 = fmax(fmax(wp->y[a], wp->y[b]), fmax(wp->y[c], wp->y[d]));
+			if (v1 < y0 || v0 > y1) {
+				continue;
+			}
+			lkf_warp_tri(wp, a, b, c, y0, y1);
+			lkf_warp_tri(wp, a, c, d, y0, y1);
 		}
 	}
 }
@@ -49169,20 +59647,9 @@ static void lkf_warp(cairo_surface_t *dst, cairo_surface_t *src, const double *x
 	};
 	wp.cw = (double)wp.sw / (LKF_GX - 1);
 	wp.ch = (double)wp.sh / (LKF_GY - 1);
-	pthread_mutex_init(&wp.lock, NULL);
-	int n = bake_threads();
-	pthread_t th[8];
-	int started = 0;
-	for (int i = 0; i + 1 < n; i++) {
-		if (pthread_create(&th[started], NULL, lkf_warp_worker, &wp) == 0) {
-			started++;
-		}
-	}
-	lkf_warp_worker(&wp);
-	for (int i = 0; i < started; i++) {
-		pthread_join(th[i], NULL);
-	}
-	pthread_mutex_destroy(&wp.lock);
+	/* by the hands kept for it, sixteen rows at a time, as the threads started
+	 * for every frame did them (2026-12-17) */
+	par_rows(0, wp.dh, 16, lkf_warp_rows, &wp);
 	cairo_surface_mark_dirty(dst);
 }
 
@@ -49194,41 +59661,30 @@ struct lkf_merge {
 	const uint32_t *b;      /* NULL: a alone */
 	int w, h, stride;
 	unsigned t;             /* 0..256, of b */
-	int next;
-	pthread_mutex_t lock;
 };
 
-static void *lkf_merge_worker(void *arg)
+/* rows y0 to y1 of two frames laid into one: a band of them (par_rows) */
+static void lkf_merge_rows(void *arg, int y0, int y1)
 {
-	struct lkf_merge *m = arg;
-	for (;;) {
-		pthread_mutex_lock(&m->lock);
-		int y0 = m->next;
-		m->next += 32;
-		pthread_mutex_unlock(&m->lock);
-		if (y0 >= m->h) {
-			return NULL;
-		}
-		int y1 = y0 + 32 < m->h ? y0 + 32 : m->h;
-		for (int y = y0; y < y1; y++) {
-			uint32_t *ra = m->a + (size_t)y * m->stride;
-			const uint32_t *rb = m->b ? m->b + (size_t)y * m->stride : NULL;
-			for (int x = 0; x < m->w; x++) {
-				uint32_t pa = ra[x], pb = rb ? rb[x] : 0;
-				unsigned aa = pa >> 24, ab = pb >> 24;
-				unsigned wa = (256u - m->t) * aa, wb = rb ? m->t * ab : 0u;
-				if (wa + wb == 0) {
-					ra[x] = 0;
-					continue;
-				}
-				unsigned al = aa > ab ? aa : ab;
-				uint32_t out = 0;
-				for (int c = 0; c < 24; c += 8) {
-					unsigned v = (((pa >> c) & 0xffu) * wa + ((pb >> c) & 0xffu) * wb) / (wa + wb);
-					out |= ((v * al + 127u) / 255u) << c;
-				}
-				ra[x] = out | (al << 24);
+	const struct lkf_merge *m = arg;
+	for (int y = y0; y < y1; y++) {
+		uint32_t *ra = m->a + (size_t)y * m->stride;
+		const uint32_t *rb = m->b ? m->b + (size_t)y * m->stride : NULL;
+		for (int x = 0; x < m->w; x++) {
+			uint32_t pa = ra[x], pb = rb ? rb[x] : 0;
+			unsigned aa = pa >> 24, ab = pb >> 24;
+			unsigned wa = (256u - m->t) * aa, wb = rb ? m->t * ab : 0u;
+			if (wa + wb == 0) {
+				ra[x] = 0;
+				continue;
 			}
+			unsigned al = aa > ab ? aa : ab;
+			uint32_t out = 0;
+			for (int c = 0; c < 24; c += 8) {
+				unsigned v = (((pa >> c) & 0xffu) * wa + ((pb >> c) & 0xffu) * wb) / (wa + wb);
+				out |= ((v * al + 127u) / 255u) << c;
+			}
+			ra[x] = out | (al << 24);
 		}
 	}
 }
@@ -49242,20 +59698,9 @@ static void lkf_merge(cairo_surface_t *a, cairo_surface_t *b, double mix)
 		.stride = cairo_image_surface_get_stride(a) / 4,
 		.t = (unsigned)lround(clampf(mix, 0.0, 1.0) * 256.0),
 	};
-	pthread_mutex_init(&m.lock, NULL);
-	int n = bake_threads();
-	pthread_t th[8];
-	int started = 0;
-	for (int i = 0; i + 1 < n; i++) {
-		if (pthread_create(&th[started], NULL, lkf_merge_worker, &m) == 0) {
-			started++;
-		}
-	}
-	lkf_merge_worker(&m);
-	for (int i = 0; i < started; i++) {
-		pthread_join(th[i], NULL);
-	}
-	pthread_mutex_destroy(&m.lock);
+	/* by the hands kept for it, as the threads started for every frame did
+	 * it (2026-12-17) */
+	par_rows(0, m.h, 32, lkf_merge_rows, &m);
 	cairo_surface_mark_dirty(a);
 }
 
@@ -49367,7 +59812,7 @@ static const struct lkf_film *lkf_film_for(int w, int h, double kn, const struct
 		lkf_key_room(&key, lk->inside ? lk->inside_view : -1, w, h);
 	}
 	const struct lkf_film *film = g_lkf.film[move];
-	return lkf_key_eq(&film->key, &key) ? film : NULL;
+	return lkf_key_near(&film->key, &key) ? film : NULL;
 }
 
 bool desk_lock_filmed(int w, int h, const struct desk_lock_look *lk)
@@ -49446,7 +59891,7 @@ static bool lkf_paint(cairo_t *cr, int w, int h, double kn, double kd,
 		bool hold = lk->back == 0.0 && lk->lean == 1.0 && lk->turn == DESK_LOCK_TRY
 			&& lk->open == 0.0 && lk->push == 0.0;
 		int s = rest ? LKF_REST : hold ? LKF_HOLD : -1;
-		if (s >= 0 && g_lkf.still[s] && lkf_key_eq(&g_lkf.still_key[s], &key)) {
+		if (s >= 0 && g_lkf.still[s] && lkf_key_near(&g_lkf.still_key[s], &key)) {
 			lkf_still(cr, w, h, g_lkf.still[s]->img);
 			painted = true;
 		} else if (s >= 0 && g_lkf.job[s].want && lkf_key_eq(&g_lkf.job[s].key, &key)
@@ -49729,6 +60174,11 @@ void desk_draw_lock(cairo_t *cr, int w, int h, const struct desk_lock_look *lk)
 		lk_tex_of(&sc.pic, lk->inside);
 		if (lk->open > 0.0 || lk->push > 0.0) {
 			lk_edges(lk->inside, sc.edge);
+		}
+	} else if (sc.glow > 0.0) {
+		/* light behind the door, not a room (for a login screen) */
+		for (int i = 0; i < 5; i++) {
+			sc.edge[i] = vmul(v3(1.00, 0.82, 0.60), sc.glow);
 		}
 	}
 	/* through the doorway, the room itself, built */
@@ -50303,3 +60753,665 @@ void desk_draw_lock_fx(cairo_t *cr, int w, int h, const struct desk_lock_look *l
 		}
 	}
 }
+
+
+/* ---- the key card (2026-12-16) ----
+ *
+ * The desk's keys printed on a card, as the cards that came with keyboards and programs once were, to
+ * keep by the keys: under headings in red each row is its keys, as little caps, and what they do. It
+ * comes up from the foot of the screen while Super is held alone (wm.c, kcard_*). A card that has been
+ * in a box: folded once across, the fold still in it, and the red printed a hair off the black, as cheap
+ * two-colour printing is. In points. */
+#define KC_PAD 20.0       /* the card's edge to what is printed on it */
+#define KC_TITLE 44.0     /* the title and the line under it */
+#define KC_FOOT 22.0      /* the line at its foot */
+#define KC_ROW 20.0
+#define KC_HEAD 25.0      /* a heading, and the room over it after another group */
+#define KC_COL_GAP 26.0
+#define KC_CAP_H 14.5
+#define KC_CAP_GAP 2.5
+#define KC_WHAT_MAX 230.0 /* a row's words longer than this are cut */
+#define KC_COLS_MAX 4
+
+static const char *const KC_HEADS[DESK_KC_GROUPS] = { "keys|PAPERS", "keys|THE ROOM", "keys|DESKS", "keys|GAMES",
+	"keys|YOUR OWN" };
+
+/* a cap's word: a key's name as a key is printed */
+static void kc_cap_font(cairo_t *cr, const char *word)
+{
+	desk_font_select(cr, DESK_FONT_ENGRAVE, word, true, false);
+	cairo_set_font_size(cr, 8.2);
+}
+
+static void kc_what_font(cairo_t *cr, const char *text)
+{
+	desk_font_select(cr, DESK_FONT_PRINT, text, false, false);
+	cairo_set_font_size(cr, 10.6);
+}
+
+/* each part of "Super+Shift+S" (a part may be "+" itself: "Ctrl++") into parts, how many */
+static int kc_parts(const char *keys, char part[6][24])
+{
+	int n = 0;
+	const char *p = keys;
+	while (*p && n < 6) {
+		const char *e = strchr(p + 1, '+');
+		size_t len = e ? (size_t)(e - p) : strlen(p);
+		if (len >= 24) {
+			len = 23;
+		}
+		memcpy(part[n], p, len);
+		part[n][len] = '\0';
+		n++;
+		if (!e) {
+			break;
+		}
+		p = e + 1;
+	}
+	return n;
+}
+
+static double kc_cap_w(cairo_t *cr, const char *word)
+{
+	kc_cap_font(cr, word);
+	cairo_text_extents_t e;
+	desk_text_extents(cr, word, &e);
+	return fmax(e.x_advance + 9.0, KC_CAP_H + 1.0);
+}
+
+static double kc_caps_w(cairo_t *cr, const char *keys)
+{
+	char part[6][24];
+	int n = kc_parts(keys, part);
+	double w = 0.0;
+	for (int i = 0; i < n; i++) {
+		w += kc_cap_w(cr, part[i]) + (i ? KC_CAP_GAP : 0.0);
+	}
+	return w;
+}
+
+/* the caps, their tops at y */
+static void kc_caps(cairo_t *cr, const char *keys, double x, double y)
+{
+	char part[6][24];
+	int n = kc_parts(keys, part);
+	for (int i = 0; i < n; i++) {
+		double w = kc_cap_w(cr, part[i]), h = KC_CAP_H;
+		/* its shadow on the card, its sides, its face */
+		desk_rounded_path(cr, x + 0.3, y + 0.9, w, h, 3.0);
+		cairo_set_source_rgba(cr, 0.10, 0.08, 0.05, 0.16);
+		cairo_fill(cr);
+		desk_rounded_path(cr, x, y, w, h, 3.0);
+		cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
+		cairo_pattern_add_color_stop_rgb(g, 0.0, 0.985, 0.978, 0.962);
+		cairo_pattern_add_color_stop_rgb(g, 0.70, 0.925, 0.915, 0.892);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, 0.840, 0.828, 0.800);
+		cairo_set_source(cr, g);
+		cairo_fill_preserve(cr);
+		cairo_pattern_destroy(g);
+		cairo_set_line_width(cr, 0.7);
+		cairo_set_source_rgba(cr, 0.16, 0.14, 0.12, 0.55);
+		cairo_stroke(cr);
+		kc_cap_font(cr, part[i]);
+		cairo_text_extents_t e;
+		desk_text_extents(cr, part[i], &e);
+		cairo_move_to(cr, x + (w - e.x_advance) * 0.5, y + h * 0.5 + 3.0);
+		cairo_set_source_rgb(cr, 0.20, 0.19, 0.18);
+		desk_text_show(cr, part[i]);
+		x += w + KC_CAP_GAP;
+	}
+}
+
+/* a row's words, cut to fit with an ellipsis */
+static void kc_fit(cairo_t *cr, const char *text, double max, char *out, size_t n)
+{
+	snprintf(out, n, "%s", text);
+	cairo_text_extents_t e;
+	desk_text_extents(cr, out, &e);
+	if (e.x_advance <= max) {
+		return;
+	}
+	size_t len = strlen(out);
+	while (len > 1) {
+		/* back a whole letter */
+		do {
+			len--;
+		} while (len > 0 && ((unsigned char)out[len] & 0xc0) == 0x80);
+		char t[160];
+		snprintf(t, sizeof t, "%.*s\xe2\x80\xa6", (int)len, out);
+		desk_text_extents(cr, t, &e);
+		if (e.x_advance <= max) {
+			snprintf(out, n, "%s", t);
+			return;
+		}
+	}
+}
+
+struct kc_item {
+	int row;              /* the row, or -1 - group for a heading */
+	double h;
+};
+
+struct kc_lay {
+	int cols;
+	int first[KC_COLS_MAX + 1];   /* each column's first item; first[cols] the end */
+	double caps_w[KC_COLS_MAX], what_w[KC_COLS_MAX], col_h[KC_COLS_MAX];
+	struct kc_item item[DESK_KC_ROWS + DESK_KC_GROUPS];
+	int n;
+	double w, h;
+};
+
+static void kc_layout(cairo_t *cr, const struct desk_key_card *kc, struct kc_lay *L)
+{
+	memset(L, 0, sizeof *L);
+	/* the items: each group's heading, then its rows */
+	double total = 0.0;
+	for (int g = 0; g < DESK_KC_GROUPS; g++) {
+		bool any = false;
+		for (int i = 0; i < kc->n; i++) {
+			if (kc->row[i].group != g) {
+				continue;
+			}
+			if (!any) {
+				L->item[L->n].row = -1 - g;
+				L->item[L->n].h = KC_HEAD;
+				total += KC_HEAD;
+				L->n++;
+				any = true;
+			}
+			L->item[L->n].row = i;
+			L->item[L->n].h = KC_ROW;
+			total += KC_ROW;
+			L->n++;
+		}
+	}
+	/* in three columns (two with few rows), each about as long as the others; a heading never the
+	 * last thing in a column */
+	L->cols = L->n > 14 ? 3 : L->n > 6 ? 2 : 1;
+	double target = total / L->cols;
+	int c = 0;
+	double h = 0.0;
+	L->first[0] = 0;
+	for (int k = 0; k < L->n; k++) {
+		double need = L->item[k].h + (L->item[k].row < 0 && k + 1 < L->n ? L->item[k + 1].h : 0.0);
+		/* nor a group's last row or two on their own at the head of the next column, nor its first one
+		 * or two left behind: the column a little longer instead */
+		bool may = true;
+		if (L->item[k].row >= 0) {
+			int left = 0, before = 0;
+			for (int j = k; j < L->n && L->item[j].row >= 0; j++) {
+				left++;
+			}
+			for (int j = k - 1; j >= 0 && L->item[j].row >= 0; j--) {
+				before++;
+			}
+			may = left > 2 && before >= 2;
+		}
+		if (may && c + 1 < L->cols && h > 0.0 && h + need > target + KC_ROW * 0.6) {
+			L->col_h[c] = h;
+			c++;
+			L->first[c] = k;
+			h = 0.0;
+		}
+		/* a heading at a column's head needs no room over it */
+		h += L->item[k].row < 0 && h == 0.0 ? KC_HEAD - 7.0 : L->item[k].h;
+	}
+	L->col_h[c] = h;
+	L->cols = c + 1;
+	L->first[L->cols] = L->n;
+	double tallest = 0.0, wide = 0.0;
+	for (c = 0; c < L->cols; c++) {
+		for (int k = L->first[c]; k < L->first[c + 1]; k++) {
+			int r = L->item[k].row;
+			if (r < 0) {
+				desk_font_select(cr, DESK_FONT_DISPLAY, NULL, true, false);
+				cairo_set_font_size(cr, 9.6);
+				cairo_text_extents_t e;
+				desk_text_extents(cr, TR(KC_HEADS[-1 - r]), &e);
+				L->what_w[c] = fmax(L->what_w[c], e.x_advance * 1.12 - L->caps_w[c]);
+				continue;
+			}
+			L->caps_w[c] = fmax(L->caps_w[c], kc_caps_w(cr, kc->row[r].keys));
+			kc_what_font(cr, kc->row[r].what);
+			cairo_text_extents_t e;
+			desk_text_extents(cr, kc->row[r].what, &e);
+			L->what_w[c] = fmax(L->what_w[c], fmin(e.x_advance, KC_WHAT_MAX));
+		}
+		L->what_w[c] = fmax(L->what_w[c], 0.0);
+		wide += L->caps_w[c] + 10.0 + L->what_w[c] + (c ? KC_COL_GAP : 0.0);
+		tallest = fmax(tallest, L->col_h[c]);
+	}
+	/* and the title's line, as wide as it needs */
+	desk_font_select(cr, DESK_FONT_DISPLAY, NULL, true, false);
+	cairo_set_font_size(cr, 15.0);
+	cairo_text_extents_t te;
+	desk_text_extents(cr, TR("keys|THE DESK'S KEYS"), &te);
+	kc_what_font(cr, NULL);
+	cairo_set_font_size(cr, 9.4);
+	cairo_text_extents_t se;
+	desk_text_extents(cr, TR("keys|Let go of Super and the card is put away."), &se);
+	wide = fmax(wide, te.x_advance + se.x_advance + 40.0);
+	L->w = ceil(wide + 2.0 * KC_PAD);
+	L->h = ceil(KC_PAD + KC_TITLE + tallest + KC_FOOT);
+}
+
+void desk_key_card_size(const struct desk_key_card *kc, double *w, double *h)
+{
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+	cairo_t *cr = cairo_create(s);
+	struct kc_lay *L = calloc(1, sizeof *L);
+	if (L) {
+		kc_layout(cr, kc, L);
+		*w = L->w;
+		*h = L->h;
+		free(L);
+	} else {
+		*w = *h = 0.0;
+	}
+	cairo_destroy(cr);
+	cairo_surface_destroy(s);
+}
+
+void desk_draw_key_card(cairo_t *cr, const struct desk_key_card *kc, unsigned seed)
+{
+	struct kc_lay *L = calloc(1, sizeof *L);
+	if (!L) {
+		return;
+	}
+	kc_layout(cr, kc, L);
+	double W = L->w, H = L->h, m = DESK_KC_MARGIN;
+	/* how it happens to lie: a little off square, the fold a little off the middle */
+	unsigned r = seed * 2654435761u + 0x9e3779b9u;
+	double turn = ((double)(r % 1000) / 1000.0 - 0.5) * 0.010;
+	double fold = 0.40 + (double)((r >> 10) % 1000) / 1000.0 * 0.12;
+	double rx = 0.45 + (double)((r >> 20) % 100) / 100.0 * 0.25, ry = -0.30;
+	cairo_save(cr);
+	cairo_translate(cr, m + W * 0.5, m + H * 0.5);
+	cairo_rotate(cr, turn);
+	cairo_translate(cr, -W * 0.5, -H * 0.5);
+	/* its shadow on whatever is under it */
+	for (int k = 6; k >= 1; k--) {
+		desk_rounded_path(cr, -k * 0.9 + 1.5, -k * 0.6 + 4.0, W + k * 1.8, H + k * 1.2, 5.0 + k);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.035);
+		cairo_fill(cr);
+	}
+	/* the card: a warm white, a little darker toward its foot */
+	desk_rounded_path(cr, 0, 0, W, H, 4.0);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, 0, H);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.962, 0.947, 0.912);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.928, 0.910, 0.868);
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	cairo_set_line_width(cr, 0.8);
+	cairo_set_source_rgba(cr, 0.30, 0.25, 0.18, 0.45);
+	cairo_stroke(cr);
+	/* the fold across it: a shade on one side, a light on the other */
+	double fx = W * fold;
+	cairo_pattern_t *f = cairo_pattern_create_linear(fx - 6.0, 0, fx + 6.0, 0);
+	cairo_pattern_add_color_stop_rgba(f, 0.0, 0.0, 0.0, 0.0, 0.0);
+	cairo_pattern_add_color_stop_rgba(f, 0.48, 0.25, 0.20, 0.12, 0.10);
+	cairo_pattern_add_color_stop_rgba(f, 0.52, 1.0, 1.0, 1.0, 0.30);
+	cairo_pattern_add_color_stop_rgba(f, 1.0, 1.0, 1.0, 1.0, 0.0);
+	cairo_rectangle(cr, fx - 6.0, 0.5, 12.0, H - 1.0);
+	cairo_set_source(cr, f);
+	cairo_fill(cr);
+	cairo_pattern_destroy(f);
+	/* the red, printed a hair off the black: the rule round it, the headings */
+	const double RED[3] = { 0.64, 0.13, 0.10 };
+	cairo_save(cr);
+	cairo_translate(cr, rx, ry);
+	cairo_set_source_rgba(cr, RED[0], RED[1], RED[2], 0.85);
+	cairo_set_line_width(cr, 1.2);
+	desk_rounded_path(cr, 7.0, 7.0, W - 14.0, H - 14.0, 2.5);
+	cairo_stroke(cr);
+	cairo_set_line_width(cr, 0.5);
+	desk_rounded_path(cr, 9.5, 9.5, W - 19.0, H - 19.0, 2.0);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+	/* the title, and what to do with the card */
+	double x0 = KC_PAD, y = KC_PAD + 16.0;
+	desk_font_select(cr, DESK_FONT_DISPLAY, NULL, true, false);
+	cairo_set_font_size(cr, 15.0);
+	cairo_move_to(cr, x0, y);
+	cairo_set_source_rgb(cr, 0.13, 0.12, 0.11);
+	desk_text_show(cr, TR("keys|THE DESK'S KEYS"));
+	kc_what_font(cr, NULL);
+	cairo_set_font_size(cr, 9.4);
+	const char *sub = TR("keys|Let go of Super and the card is put away.");
+	cairo_text_extents_t se;
+	desk_text_extents(cr, sub, &se);
+	cairo_move_to(cr, W - KC_PAD - se.x_advance, y);
+	cairo_set_source_rgba(cr, 0.13, 0.12, 0.11, 0.62);
+	desk_text_show(cr, sub);
+	cairo_rectangle(cr, x0, y + 8.0, W - 2.0 * KC_PAD, 0.8);
+	cairo_set_source_rgba(cr, 0.13, 0.12, 0.11, 0.55);
+	cairo_fill(cr);
+	/* the columns */
+	double cx = x0;
+	for (int c = 0; c < L->cols; c++) {
+		double cy = KC_PAD + KC_TITLE;
+		for (int k = L->first[c]; k < L->first[c + 1]; k++) {
+			int ri = L->item[k].row;
+			if (ri < 0) {
+				if (k != L->first[c]) {
+					cy += KC_HEAD - KC_ROW;
+				}
+				desk_font_select(cr, DESK_FONT_DISPLAY, NULL, true, false);
+				cairo_set_font_size(cr, 9.6);
+				const char *head = TR(KC_HEADS[-1 - ri]);
+				/* letter spaced */
+				double hx = cx + rx;
+				char one[8];
+				for (const char *p = head; *p;) {
+					p += cal_letter(p, one);
+					cairo_text_extents_t e;
+					desk_text_extents(cr, one, &e);
+					cairo_move_to(cr, hx, cy + 11.0 + ry);
+					cairo_set_source_rgba(cr, RED[0], RED[1], RED[2], 0.92);
+					desk_text_show(cr, one);
+					hx += e.x_advance + 1.1;
+				}
+				cy += KC_ROW - 2.0;
+				continue;
+			}
+			const struct desk_kc_row *row = &kc->row[ri];
+			if (row->keys[0]) {
+				kc_caps(cr, row->keys, cx, cy + (KC_ROW - KC_CAP_H) * 0.5 - 1.0);
+			}
+			kc_what_font(cr, row->what);
+			char t[200];
+			kc_fit(cr, row->what, KC_WHAT_MAX, t, sizeof t);
+			cairo_move_to(cr, cx + (row->keys[0] ? L->caps_w[c] + 10.0 : 0.0), cy + KC_ROW * 0.5 + 3.4);
+			cairo_set_source_rgba(cr, 0.13, 0.12, 0.11, row->faint ? 0.55 : 0.92);
+			desk_text_show(cr, t);
+			cy += KC_ROW;
+		}
+		cx += L->caps_w[c] + 10.0 + L->what_w[c] + KC_COL_GAP;
+	}
+	/* the foot: DEsk, as a card from a box is printed */
+	desk_font_select(cr, DESK_FONT_DISPLAY, "DEsk", true, false);
+	cairo_set_font_size(cr, 8.6);
+	cairo_move_to(cr, x0, H - 11.0);
+	cairo_set_source_rgba(cr, 0.13, 0.12, 0.11, 0.45);
+	desk_text_show(cr, "DEsk");
+	cairo_restore(cr);
+	free(L);
+}
+
+/* ---- a letter read at the post box (2026-12-16, GitHub #87) ----
+ *
+ * READ on a letter's corner at the open box: the letter is opened out and held up in front of the box, as
+ * you would read your post standing by the box, a little off square; under it three tags -- back in the
+ * box (read), thrown away, down to the desk (as clicking it there always did). The wheel or the arrows go
+ * to the letter before or after, Esc puts it back (wm.c, pbr_*). */
+#define PBR_TAG_W 150.0   /* points */
+#define PBR_TAG_H 34.0
+#define PBR_TAG_GAP 14.0
+#define PBR_UNDER 16.0    /* the sheet to the tags */
+
+static const char *const PBR_WORDS[DESK_PBR_TAGS] = { "Back in the box", "Discard", "To the desk" };
+
+void desk_post_reading_place(int w, int h, double sw, double sh, double sheet[4],
+	double tag[DESK_PBR_TAGS][4], double row[4])
+{
+	double pt = desk_px_per_pt(w);
+	double tw = PBR_TAG_W * pt, th = PBR_TAG_H * pt, gap = PBR_TAG_GAP * pt, under = PBR_UNDER * pt;
+	/* as big as on the desk, or as will go with the tags under it */
+	double k = fmin(1.0, fmin(w * 0.86 / fmax(sw, 1.0), (h * 0.90 - th - under) / fmax(sh, 1.0)));
+	sheet[2] = sw * k;
+	sheet[3] = sh * k;
+	sheet[0] = floor((w - sheet[2]) * 0.5);
+	sheet[1] = floor(fmax((h - sheet[3] - th - under) * 0.42, h * 0.03));
+	double rw = DESK_PBR_TAGS * tw + (DESK_PBR_TAGS - 1) * gap;
+	row[0] = floor((w - rw) * 0.5);
+	row[1] = floor(sheet[1] + sheet[3] + under);
+	row[2] = ceil(rw);
+	row[3] = ceil(th + 6.0 * pt);
+	for (int i = 0; i < DESK_PBR_TAGS; i++) {
+		tag[i][0] = row[0] + i * (tw + gap);
+		tag[i][1] = row[1];
+		tag[i][2] = tw;
+		tag[i][3] = th;
+	}
+}
+
+int desk_post_reading_hit(int w, int h, double sw, double sh, double px, double py)
+{
+	double sheet[4], tag[DESK_PBR_TAGS][4], row[4];
+	desk_post_reading_place(w, h, sw, sh, sheet, tag, row);
+	for (int i = 0; i < DESK_PBR_TAGS; i++) {
+		if (px >= tag[i][0] && px < tag[i][0] + tag[i][2] && py >= tag[i][1] - 4.0
+			&& py < tag[i][1] + tag[i][3] + 4.0) {
+			return i;
+		}
+	}
+	if (px >= sheet[0] && px < sheet[0] + sheet[2] && py >= sheet[1] && py < sheet[1] + sheet[3]) {
+		return -2;
+	}
+	return -1;
+}
+
+void desk_draw_post_reading_tags(cairo_t *cr, int w, int h, double sw, double sh, int hot)
+{
+	double sheet[4], tag[DESK_PBR_TAGS][4], row[4];
+	desk_post_reading_place(w, h, sw, sh, sheet, tag, row);
+	double pt = desk_px_per_pt(w);
+	for (int i = 0; i < DESK_PBR_TAGS; i++) {
+		double x = tag[i][0] - row[0], y = (i == hot ? -2.0 * pt : 0.0), tw = tag[i][2], th = tag[i][3];
+		/* a tag of card, its shadow under it (further when lifted) */
+		double lift = i == hot ? 3.0 : 1.5;
+		desk_rounded_path(cr, x + 1.0, y + lift * pt, tw, th, 5.0 * pt);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.28);
+		cairo_fill(cr);
+		desk_rounded_path(cr, x, y, tw, th, 5.0 * pt);
+		cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + th);
+		double k = i == hot ? 1.0 : 0.955;
+		cairo_pattern_add_color_stop_rgb(g, 0.0, 0.965 * k, 0.950 * k, 0.910 * k);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, 0.905 * k, 0.885 * k, 0.840 * k);
+		cairo_set_source(cr, g);
+		cairo_fill_preserve(cr);
+		cairo_pattern_destroy(g);
+		cairo_set_line_width(cr, 0.8);
+		cairo_set_source_rgba(cr, 0.30, 0.25, 0.18, 0.5);
+		cairo_stroke(cr);
+		const char *word = TR(PBR_WORDS[i]);
+		desk_font_select(cr, DESK_FONT_TYPE, word, true, false);
+		double size = 12.5 * pt;
+		cairo_set_font_size(cr, size);
+		cairo_text_extents_t e;
+		desk_text_extents(cr, word, &e);
+		if (e.x_advance > tw - 14.0 * pt) {
+			size *= (tw - 14.0 * pt) / e.x_advance;
+			cairo_set_font_size(cr, size);
+			desk_text_extents(cr, word, &e);
+		}
+		cairo_move_to(cr, x + (tw - e.x_advance) * 0.5, y + th * 0.5 + size * 0.36);
+		if (i == DESK_PBR_DISCARD) {
+			cairo_set_source_rgb(cr, 0.55, 0.12, 0.09);
+		} else {
+			cairo_set_source_rgb(cr, 0.14, 0.12, 0.10);
+		}
+		desk_text_show(cr, word);
+	}
+	(void)h;
+}
+
+cairo_surface_t *desk_post_reading_sheet(cairo_surface_t *sheet, double margin)
+{
+	int sw = cairo_image_surface_get_width(sheet), sh = cairo_image_surface_get_height(sheet);
+	int W = sw + (int)ceil(2.0 * margin), H = sh + (int)ceil(2.0 * margin);
+	cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, W, H);
+	cairo_t *cr = cairo_create(out);
+	/* held up, a little off square, its shadow on what is behind it */
+	cairo_translate(cr, W * 0.5, H * 0.5);
+	cairo_rotate(cr, -0.006);
+	cairo_translate(cr, -sw * 0.5, -sh * 0.5);
+	for (int b = 6; b >= 1; b--) {
+		desk_rounded_path(cr, -b * 1.6 + 4.0, -b * 1.2 + 9.0, sw + b * 3.2, sh + b * 2.4, 4.0 + b * 2.0);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.045);
+		cairo_fill(cr);
+	}
+	cairo_set_source_surface(cr, sheet, 0, 0);
+	cairo_paint(cr);
+	cairo_destroy(cr);
+	cairo_surface_flush(out);
+	return out;
+}
+
+/* ---- a glass paperweight (2026-12-16) ----
+ *
+ * Put on a sheet from its corner (Paperweight): the sheet stays over the others while it is on it. Seen
+ * from above, lying on the paper: a dome of clear glass, a flower of coloured glass in it -- canes cut
+ * across, as the old ones from Murano and Clichy have -- the window light caught on its top, its edge a
+ * darker ring where the glass is thickest, and its shadow and its light under it on the paper. Each has
+ * its own flower (seed). */
+void desk_draw_paperweight(cairo_t *cr, double d, unsigned seed)
+{
+	double m = d * DESK_WEIGHT_MARGIN, r = d * 0.5, cx = m + r, cy = m + r;
+	unsigned q = seed * 2654435761u + 0x51ed27u;
+	cairo_save(cr);
+	/* its shadow on the sheet, cast down and to the right, and the light gathered through it */
+	cairo_pattern_t *sh = cairo_pattern_create_radial(cx + r * 0.16, cy + r * 0.22, r * 0.2, cx + r * 0.16,
+		cy + r * 0.22, r * 1.18);
+	cairo_pattern_add_color_stop_rgba(sh, 0.0, 0.08, 0.06, 0.04, 0.42);
+	cairo_pattern_add_color_stop_rgba(sh, 0.70, 0.08, 0.06, 0.04, 0.22);
+	cairo_pattern_add_color_stop_rgba(sh, 1.0, 0.08, 0.06, 0.04, 0.0);
+	cairo_set_source(cr, sh);
+	cairo_arc(cr, cx + r * 0.16, cy + r * 0.22, r * 1.18, 0, 2 * M_PI);
+	cairo_fill(cr);
+	cairo_pattern_destroy(sh);
+	cairo_pattern_t *caustic = cairo_pattern_create_radial(cx + r * 0.30, cy + r * 0.42, 0, cx + r * 0.30,
+		cy + r * 0.42, r * 0.34);
+	cairo_pattern_add_color_stop_rgba(caustic, 0.0, 1.0, 0.98, 0.90, 0.45);
+	cairo_pattern_add_color_stop_rgba(caustic, 1.0, 1.0, 0.98, 0.90, 0.0);
+	cairo_set_source(cr, caustic);
+	cairo_arc(cr, cx + r * 0.30, cy + r * 0.42, r * 0.34, 0, 2 * M_PI);
+	cairo_fill(cr);
+	cairo_pattern_destroy(caustic);
+	/* the glass: clear, a little green in its depth, darker at the edge where it is thickest */
+	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
+	cairo_pattern_t *g = cairo_pattern_create_radial(cx - r * 0.15, cy - r * 0.2, r * 0.1, cx, cy, r);
+	cairo_pattern_add_color_stop_rgba(g, 0.0, 0.96, 0.99, 0.97, 0.10);
+	cairo_pattern_add_color_stop_rgba(g, 0.75, 0.70, 0.82, 0.78, 0.16);
+	cairo_pattern_add_color_stop_rgba(g, 1.0, 0.28, 0.38, 0.36, 0.55);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	/* the flower in it: a ring of petals round a heart, colours of its own */
+	static const double PAL[6][3] = { { 0.16, 0.34, 0.74 }, { 0.70, 0.12, 0.16 }, { 0.10, 0.52, 0.44 },
+		{ 0.88, 0.58, 0.12 }, { 0.48, 0.20, 0.58 }, { 0.92, 0.92, 0.88 } };
+	const double *pc = PAL[q % 6], *hc = PAL[(q / 6 + 3) % 6];
+	int petals = 6 + (int)((q >> 8) % 4);
+	double turn = (double)((q >> 12) % 100) / 100.0 * M_PI;
+	double fr = r * 0.60;
+	for (int i = 0; i < petals; i++) {
+		double a = turn + i * 2.0 * M_PI / petals;
+		double px = cx + cos(a) * fr * 0.55, py = cy + sin(a) * fr * 0.55;
+		cairo_save(cr);
+		cairo_translate(cr, px, py);
+		cairo_rotate(cr, a);
+		cairo_scale(cr, 1.0, 0.55);
+		cairo_arc(cr, 0, 0, fr * 0.46, 0, 2 * M_PI);
+		cairo_restore(cr);
+		cairo_pattern_t *pg = cairo_pattern_create_radial(px, py, 0, px, py, fr * 0.5);
+		cairo_pattern_add_color_stop_rgba(pg, 0.0, pc[0] * 1.15, pc[1] * 1.15, pc[2] * 1.15, 0.92);
+		cairo_pattern_add_color_stop_rgba(pg, 1.0, pc[0] * 0.7, pc[1] * 0.7, pc[2] * 0.7, 0.85);
+		cairo_set_source(cr, pg);
+		cairo_fill(cr);
+		cairo_pattern_destroy(pg);
+		/* each petal a cane cut across: a pale star in it */
+		cairo_arc(cr, cx + cos(a) * fr * 0.62, cy + sin(a) * fr * 0.62, fr * 0.07, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 0.98, 0.92, 0.75);
+		cairo_fill(cr);
+	}
+	cairo_arc(cr, cx, cy, fr * 0.28, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, hc[0], hc[1], hc[2], 0.95);
+	cairo_fill(cr);
+	cairo_arc(cr, cx, cy, fr * 0.12, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 1.0, 0.96, 0.80, 0.9);
+	cairo_fill(cr);
+	/* the glass over the flower: its top catches the window, a long light, and a small hard one */
+	cairo_save(cr);
+	cairo_translate(cr, cx - r * 0.30, cy - r * 0.38);
+	cairo_rotate(cr, -0.55);
+	cairo_scale(cr, 1.0, 0.45);
+	cairo_arc(cr, 0, 0, r * 0.42, 0, 2 * M_PI);
+	cairo_restore(cr);
+	cairo_pattern_t *hi = cairo_pattern_create_radial(cx - r * 0.30, cy - r * 0.38, 0, cx - r * 0.30,
+		cy - r * 0.38, r * 0.42);
+	cairo_pattern_add_color_stop_rgba(hi, 0.0, 1.0, 1.0, 1.0, 0.70);
+	cairo_pattern_add_color_stop_rgba(hi, 1.0, 1.0, 1.0, 1.0, 0.0);
+	cairo_set_source(cr, hi);
+	cairo_fill(cr);
+	cairo_pattern_destroy(hi);
+	cairo_arc(cr, cx - r * 0.42, cy - r * 0.46, r * 0.07, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95);
+	cairo_fill(cr);
+	/* the side away from the window in the glass's own shade */
+	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
+	cairo_pattern_t *dk = cairo_pattern_create_linear(cx - r, cy - r, cx + r, cy + r);
+	cairo_pattern_add_color_stop_rgba(dk, 0.0, 0.0, 0.0, 0.0, 0.0);
+	cairo_pattern_add_color_stop_rgba(dk, 0.62, 0.0, 0.0, 0.0, 0.0);
+	cairo_pattern_add_color_stop_rgba(dk, 1.0, 0.05, 0.10, 0.09, 0.30);
+	cairo_set_source(cr, dk);
+	cairo_fill(cr);
+	cairo_pattern_destroy(dk);
+	/* its rim, and the light along the far edge through the glass */
+	cairo_arc(cr, cx, cy, r - 0.6, 0, 2 * M_PI);
+	cairo_set_line_width(cr, fmax(1.0, r * 0.05));
+	cairo_set_source_rgba(cr, 0.16, 0.22, 0.21, 0.55);
+	cairo_stroke(cr);
+	cairo_arc(cr, cx, cy, r * 0.90, 0.15 * M_PI, 0.62 * M_PI);
+	cairo_set_line_width(cr, fmax(1.0, r * 0.06));
+	cairo_set_source_rgba(cr, 1.0, 1.0, 0.96, 0.45);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+/* ---- the flag a sheet's corner sticks on (2026-12-16) ----
+ *
+ * Favorite, on the back of a sheet's corner, puts the sheet's program in the favourites the way the
+ * bookcase does it (binder_flag): a strip of the favourites binder's mustard film stuck on the sheet's
+ * edge a little below the corner, most of it standing out past the paper. Here it is only stuck on for
+ * a moment to be seen, and goes (wm.c). */
+
+void desk_draw_sheet_flag(cairo_t *cr, double w, double h)
+{
+	double edge = w * (1.0 - DESK_FLAG_OUT), r = h * 0.16;
+	cairo_save(cr);
+	/* its shadow, past the paper, on whatever is behind */
+	for (int b = 3; b >= 1; b--) {
+		desk_rounded_path(cr, edge + 1.0, 1.5 + b * 0.5, w - edge + b * 0.6, h, r + b * 0.5);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.06);
+		cairo_fill(cr);
+	}
+	/* on the paper the film lets the paper through; past it, it is its own colour, held up to the
+	 * light */
+	desk_rounded_path(cr, 0.0, 0.0, edge + r, h, r * 0.6);
+	cairo_set_source_rgba(cr, 0.93, 0.70, 0.16, 0.52);
+	cairo_fill(cr);
+	desk_rounded_path(cr, edge - 0.5, 0.0, w - edge + 0.5, h, r);
+	cairo_pattern_t *g = cairo_pattern_create_linear(edge, 0, w, 0);
+	cairo_pattern_add_color_stop_rgba(g, 0.0, 0.90, 0.66, 0.13, 0.94);
+	cairo_pattern_add_color_stop_rgba(g, 1.0, 0.97, 0.78, 0.24, 0.94);
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	cairo_set_line_width(cr, 0.8);
+	cairo_set_source_rgba(cr, 0.46, 0.32, 0.04, 0.55);
+	cairo_stroke(cr);
+	/* the light along its top edge, and the film's edge on the paper */
+	cairo_move_to(cr, r, 0.9);
+	cairo_line_to(cr, w - r, 0.9);
+	cairo_set_line_width(cr, 0.9);
+	cairo_set_source_rgba(cr, 1.0, 0.96, 0.80, 0.40);
+	cairo_stroke(cr);
+	cairo_move_to(cr, 0.5, 1.0);
+	cairo_line_to(cr, 0.5, h - 1.0);
+	cairo_set_line_width(cr, 0.8);
+	cairo_set_source_rgba(cr, 0.55, 0.40, 0.08, 0.35);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+

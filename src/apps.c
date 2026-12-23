@@ -829,6 +829,13 @@ bool desk_icon_path(const char *name, const char *extra_dir, char *out, size_t n
 				tray_svg_under(root, name, svg, sizeof svg);
 			}
 		}
+		/* and an SVG left loose in pixmaps (nwg-look has nothing else, 2026-12-19) */
+		for (size_t i = 0; i < sizeof PIXMAPS / sizeof *PIXMAPS && !svg[0]; i++) {
+			snprintf(path, sizeof path, "%s/%s.svg", PIXMAPS[i], name);
+			if (file_ok(path)) {
+				str_copy(svg, sizeof svg, path);
+			}
+		}
 	}
 	if (!svg[0]) {
 		return false;
@@ -2461,6 +2468,35 @@ pid_t desk_app_launch(const struct desk_app *app)
 pid_t desk_exec_launch(char **argv, const char *workdir)
 {
 	return launch_argv(argv, workdir);
+}
+
+pid_t desk_terminal_launch(char **argv)
+{
+	char tpool[1024];
+	char *targv[DESK_APP_ARGV_MAX * 2 + 4];
+	const int cap = (int)(sizeof targv / sizeof *targv) - 1;
+	const struct desk_app_list *l = desk_apps_acquire();
+	const struct desk_app *term = desk_apps_for_std(l, DESK_STD_TERMINAL);
+	int nt = term && !term->terminal ? desk_app_build_argv(term, targv,
+		DESK_APP_ARGV_MAX, tpool, sizeof tpool) : -1;
+	if (nt > 0) {
+		const char *words[2];
+		int nw = term_exec_words(term->id, words);
+		for (int i = 0; i < nw; i++) {
+			targv[nt++] = (char *)words[i];
+		}
+	} else {
+		nt = 0;
+		targv[nt++] = "xterm";
+		targv[nt++] = "-e";
+	}
+	for (int i = 0; argv[i] && nt < cap; i++) {
+		targv[nt++] = argv[i];
+	}
+	targv[nt] = NULL;
+	pid_t pid = launch_argv(targv, NULL);
+	desk_apps_release(l);
+	return pid;
 }
 
 void desk_close_from(int lowest)

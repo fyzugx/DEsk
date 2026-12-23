@@ -1337,19 +1337,19 @@ static bool draw_bench_make(struct draw_bench *b)
 	b->fold = desk_fold_new(b->letter, 7u, 120.0, NULL, "Letter");
 	b->ball = desk_crumple_new(b->letter, 11u);
 	static const char *const OPTS[] = { "Brisk", "Normal", "Gentle", NULL };
-	b->rows[0] = (struct desk_form_row){ DESK_FORM_SECTION, "WINDOWS", NULL, NULL, 0, NULL, NULL, 0, 0 };
+	b->rows[0] = (struct desk_form_row){ DESK_FORM_SECTION, "WINDOWS", NULL, NULL, 0, NULL, NULL, 0, 0, 0 };
 	b->rows[1] = (struct desk_form_row){ DESK_FORM_CHECK, "Lay every window on paper",
 		"Programs that draw their own frame and buttons get the shell's paper too.",
-		NULL, 1, NULL, NULL, 0, 0 };
+		NULL, 1, NULL, NULL, 0, 0, 0 };
 	b->rows[2] = (struct desk_form_row){ DESK_FORM_CHECK, "Screw up a closed window",
-		"Off, a window that is closed simply goes.", NULL, 0, NULL, NULL, 0, 0 };
-	b->rows[3] = (struct desk_form_row){ DESK_FORM_SECTION, "DESK", NULL, NULL, 0, NULL, NULL, 0, 0 };
+		"Off, a window that is closed simply goes.", NULL, 0, NULL, NULL, 0, 0, 0 };
+	b->rows[3] = (struct desk_form_row){ DESK_FORM_SECTION, "DESK", NULL, NULL, 0, NULL, NULL, 0, 0, 0 };
 	b->rows[4] = (struct desk_form_row){ DESK_FORM_CHOICE, "Motion",
-		"How long everything that moves takes.", OPTS, 1, NULL, NULL, 0, 0 };
+		"How long everything that moves takes.", OPTS, 1, NULL, NULL, 0, 0, 0 };
 	b->rows[5] = (struct desk_form_row){ DESK_FORM_CHECK, "Bring the lamp up slowly",
-		"The room starts dark and the lamp comes up as it is made.", NULL, 1, NULL, NULL, 0, 0 };
+		"The room starts dark and the lamp comes up as it is made.", NULL, 1, NULL, NULL, 0, 0, 0 };
 	b->rows[6] = (struct desk_form_row){ DESK_FORM_CHOICE, "Sounds",
-		"What each thing on the desk sounds like.", OPTS, 2, NULL, NULL, 0, 0 };
+		"What each thing on the desk sounds like.", OPTS, 2, NULL, NULL, 0, 0, 0 };
 	b->form.rows = b->rows;
 	b->form.n = 7;
 	b->form.hover = 4;
@@ -1594,6 +1594,31 @@ static double cpu_march_rate(struct meter *m, int threads)
 	return meter_stopped(m) || took <= 0.0 ? 0.0 : atomic_load(&job.pixels) / took / 1e6;
 }
 
+/* The render node of the card the screens are drawn by -- the one the machine
+ * showed its start on (boot_vga) -- or "" if none says so. The desk traces its
+ * room on the GPU that draws (desk_gpu_prefer, from its renderer's node), so
+ * that is the one to time: timed on the first node there was, a laptop's
+ * NVIDIA beside its Intel had Ultra suggested for graphics that then drew on
+ * the Intel and traced the room on the processor (2026-12-17: a ZenBook Duo). */
+static void screen_gpu_node(char *out, size_t n)
+{
+	out[0] = '\0';
+	for (int i = 128; i < 136; i++) {
+		char p[96];
+		snprintf(p, sizeof p, "/sys/class/drm/renderD%d/device/boot_vga", i);
+		FILE *f = fopen(p, "re");
+		if (!f) {
+			continue;
+		}
+		int c = fgetc(f);
+		fclose(f);
+		if (c == '1') {
+			snprintf(out, n, "/dev/dri/renderD%d", i);
+			return;
+		}
+	}
+}
+
 static bool measure_gpu(struct meter *m, struct rating *r)
 {
 	r->gpu_kind = GPU_NONE;
@@ -1601,6 +1626,12 @@ static bool measure_gpu(struct meter *m, struct rating *r)
 	snprintf(r->gpu_name, sizeof r->gpu_name, "%s", "none");
 #ifdef DESK_HAVE_GPU
 	meter_say(m, P_GPU, 0.02, 0.0);
+	char node[64];
+	screen_gpu_node(node, sizeof node);
+	if (node[0]) {
+		desk_gpu_prefer(node);
+		fprintf(stderr, "desk-index: the screens are drawn by %s; that is the one timed\n", node);
+	}
 	struct desk_gpu *g = desk_gpu_open();
 	if (g) {
 		gpu_short(desk_gpu_name(g), r->gpu_name, sizeof r->gpu_name);
@@ -2302,7 +2333,7 @@ static double text_w(cairo_t *cr, enum desk_font f, const char *s, double size, 
 	cairo_save(cr);
 	face(cr, f, s, size, bold);
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, s, &e);
+	desk_text_extents(cr, s, &e);
 	cairo_restore(cr);
 	return e.x_advance;
 }
@@ -2316,11 +2347,11 @@ static void text_at(cairo_t *cr, enum desk_font f, const char *s, double x, doub
 	face(cr, f, s, size, bold);
 	if (align > 0.0) {
 		cairo_text_extents_t e;
-		cairo_text_extents(cr, s, &e);
+		desk_text_extents(cr, s, &e);
 		x -= e.x_advance * align;
 	}
 	cairo_move_to(cr, x, y);
-	cairo_show_text(cr, s);
+	desk_text_show(cr, s);
 	/* the path is not part of what save and restore keep: a current point
 	 * left at the end of the text would join whatever is drawn next to it */
 	cairo_new_path(cr);
@@ -2394,7 +2425,7 @@ static int wrap(cairo_t *cr, const char *s, double size, bool bold, double w, ch
 			memcpy(buf, line, len);
 			buf[len] = '\0';
 			cairo_text_extents_t e;
-			cairo_text_extents(cr, buf, &e);
+			desk_text_extents(cr, buf, &e);
 			if (e.x_advance > w && end > line) {
 				break;
 			}

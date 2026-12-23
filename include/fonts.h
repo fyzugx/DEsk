@@ -47,3 +47,19 @@ void desk_font_set_region(enum desk_lang lang);
 
 /* What was chosen for each role, for the log: "ui=Noto Sans CJK JP/..." */
 void desk_font_describe(char *buf, size_t n);
+
+/* Text DEsk draws itself, in place of cairo's cairo_show_text,
+ * cairo_text_path and cairo_text_extents, and taking the same: the face,
+ * weight, slant and size selected on cr (desk_font_select,
+ * cairo_set_font_size), the current point on the baseline, which ends up
+ * where the text ends. Text in a script whose letters join, or that runs
+ * right to left, or that sets its marks around its letters -- Arabic,
+ * Hebrew, the scripts of India and South-East Asia (desk_text_shaped) --
+ * is set by Pango: joined up and in its own direction. Anything else is
+ * printed a letter at a time, as cairo always has, so it looks the same to
+ * the pixel. Never other programs' text: only what DEsk draws (PR #28,
+ * barenakedchicken). */
+bool desk_text_shaped(const char *text);
+void desk_text_show(cairo_t *cr, const char *text);
+void desk_text_path(cairo_t *cr, const char *text);
+void desk_text_extents(cairo_t *cr, const char *text, cairo_text_extents_t *e);

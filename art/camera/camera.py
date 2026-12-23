@@ -19,12 +19,19 @@ in it and where it goes on the camera into camera-map.h, for
 desk_draw_finder_camera (draw.c) to lay together.
 
     blender -b --factory-startup -P art/camera/camera.py -- art/camera [--quick]
-        [--samples N] [--only base | --only top]
+        [--samples N] [--only base | --only top | --only flash | --only fire]
+        [--device OPTIX]
 
 --quick renders with few samples, to look at; --only base renders the
 camera whole and nothing else (and says where it put it, not packed);
 --only top just the camera as it lies in the drawer (camera-top.png and
-camera-top.h), its lens on it. Made with
+camera-top.h), its lens on it; --only flash just the flash on its shoe,
+for Photocopy, with its shadow on the camera (camera-flash.png and
+camera-flash.h); --only fire the light the flash adds as it goes off:
+on the camera and the flash, from behind, and on what it is taken of,
+square on (camera-fire.png, camera-beam.png and camera-fire.h).
+--device renders on that kind of GPU (OPTIX, CUDA, ...) instead of the
+processor. Made with
 Blender 4.5. The sizes are in centimetres; the camera is original --
 nothing on it is a make's, and nothing on it is a word: the dial has
 pictures, the power lever I and O, the self-timer and the film's box their
@@ -48,6 +55,7 @@ OUT = os.path.abspath(ARGV[0] if ARGV and not ARGV[0].startswith('--')
 QUICK = '--quick' in ARGV
 ONLY = ARGV[ARGV.index('--only') + 1] if '--only' in ARGV else None
 SAMPLES = int(ARGV[ARGV.index('--samples') + 1]) if '--samples' in ARGV else (24 if QUICK else 384)
+DEVICE = (ARGV[ARGV.index('--device') + 1] if '--device' in ARGV else 'CPU').upper()
 
 # ---- the view: draw.c's, its camera 600 by 480 units, PX pixels to the unit
 PX = 3
@@ -859,6 +867,52 @@ lens_part(cylinder('lens-filter', 2.70, 5.58, 5.76, 'black', n=96, axis='y', loc
 lens_part(cylinder('lens-glass', 2.30, 5.70, 5.72, 'glass', n=96, axis='y', loc=(0.0, 0.0, LENS_Z)))
 
 
+# ---- the flash, on the shoe: for Photocopy (wm.c, view_copy), the camera
+# held up to the sheet and the flash going off at it -- a small one, black,
+# its head's frosted face turned away to what is taken; on its back, to
+# the eye, the lamp that says it is ready, its switch and a bolt. Not on
+# the camera Print puts up to the eye: rendered alone (render_flash).
+
+flash_parts = []
+
+
+def flash_part(o):
+    flash_parts.append(o)
+    o.hide_render = True
+    return o
+
+
+FY = 0.08                    # its middle, front to back, over the shoe's
+FBACK = FY - 1.02            # its back, to the eye
+FLASH_HW = 2.05              # its head's half width
+FLASH_HEAD_Z0, FLASH_HEAD_Z1 = 11.34, 13.32
+FLASH_FACE_Y = FY + 1.50     # its face
+flash_part(box('flash-foot', -0.64, 0.64, -0.36, 0.50, 8.065, 8.11, 'chrome', r=0.01))
+flash_part(box('flash-collar', -0.95, 0.95, FY - 0.62, FY + 0.62, 8.11, 8.46, 'plastic', r=0.10))
+flash_part(box('flash-body', -1.62, 1.62, FBACK, FY + 1.02, 8.46, 11.22, 'plastic', r=0.22))
+flash_part(box('flash-neck', -1.48, 1.48, FY - 0.92, FY + 0.92, 11.20, 11.36, 'black', r=0.06))
+flash_part(box('flash-head', -FLASH_HW, FLASH_HW, FY - 1.20, FLASH_FACE_Y - 0.02, FLASH_HEAD_Z0,
+               FLASH_HEAD_Z1, 'plastic', r=0.26))
+flash_part(box('flash-face', -1.72, 1.72, FLASH_FACE_Y - 0.05, FLASH_FACE_Y + 0.03, 11.62, 13.04,
+               'white', r=0.08))
+# the seam round the head where its two halves meet
+flash_part(ring('flash-seam', rrect(FLASH_HW + 0.004, 1.34 + 0.004, 0.26, cy=FY + 0.14),
+                rrect(FLASH_HW - 0.03, 1.34 - 0.03, 0.24, cy=FY + 0.14), 12.30, 12.33, 'black'))
+# on its back: the ready lamp in its bezel, over the switch in its slot, a bolt beside the lamp
+FLAMP_X, FLAMP_Z = -0.62, 10.42
+flash_part(ring('flash-lamp-bezel', circle(0.24, 48), circle(0.17, 48), FBACK - 0.06, FBACK + 0.01,
+                'chrome', axis='y', loc=(FLAMP_X, 0.0, FLAMP_Z)))
+bm = bmesh.new()
+bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.18)
+flash_part(put('flash-lamp', bm, 'lamp', loc=(FLAMP_X, FBACK - 0.03, FLAMP_Z)))
+flash_part(extrude('flash-bolt', [(0.07, 0.30), (-0.12, -0.02), (0.0, -0.02), (-0.07, -0.30),
+                                  (0.12, 0.04), (0.0, 0.04)],
+                   FBACK - 0.004, FBACK + 0.002, 'white', axis='y', loc=(0.30, 0.0, FLAMP_Z)))
+flash_part(box('flash-slot', -0.62, 0.62, FBACK - 0.01, FBACK + 0.05, 9.34, 9.56, 'hole', r=0.04))
+flash_part(box('flash-switch', 0.10, 0.52, FBACK - 0.12, FBACK + 0.02, 9.31, 9.59, 'chrome', r=0.05))
+flash_part(box('flash-switch-ridge', 0.18, 0.44, FBACK - 0.13, FBACK - 0.10, 9.43, 9.47, 'black'))
+
+
 # ---- the light: the desk's lamp from above and a little left, a soft box
 # over and in front for the metal's tops, a strip at the back right for
 # its edges, and the desk's own light, dim, from behind the eye
@@ -933,6 +987,17 @@ r.image_settings.color_depth = '8'
 r.use_persistent_data = True
 c = SCENE.cycles
 c.device = 'CPU'
+if DEVICE != 'CPU':
+    cprefs = bpy.context.preferences.addons['cycles'].preferences
+    cprefs.compute_device_type = DEVICE
+    cprefs.get_devices()
+    gpus = [dv for dv in cprefs.devices if dv.type == DEVICE]
+    if not gpus:
+        sys.exit('camera.py: there is no %s device here' % DEVICE)
+    for dv in cprefs.devices:
+        dv.use = dv.type == DEVICE
+    c.device = 'GPU'
+    print('camera.py: rendering on %s' % ', '.join(dv.name for dv in gpus))
 c.samples = SAMPLES
 c.use_adaptive_sampling = False
 c.seed = 0
@@ -1078,8 +1143,217 @@ def render_top():
     print('camera.py: camera-top.png %d by %d' % (tw, th))
 
 
+# ---- the flash on the shoe, alone, for Photocopy: its shadow on the camera
+# (the prism and the shoe catching it -- the lamp is over it to the left,
+# and none of it falls on the top plate), in a picture
+# reaching up over the camera's own top -- camera-flash.png, and where it
+# goes and what draw.c needs to know of it in camera-flash.h
+
+FLASH_V0, FLASH_V1 = -240.0, 160.0   # the picture's top and foot, in the camera's units
+
+
+def render_flash():
+    tape_show(False)
+    set_state()
+    catch = [o for o in bpy.data.objects
+             if o.type == 'MESH' and o.name.startswith(('prism', 'shoe'))]
+    for o in bpy.data.objects:
+        if o.type in ('MESH', 'FONT'):
+            o.hide_render = not (o in flash_parts or o in catch)
+    for o in catch:
+        o.is_shadow_catcher = True
+    hf = int(round((FLASH_V1 - FLASH_V0) * PX))
+    r.resolution_x, r.resolution_y = W, hf
+    cam.location = up * ((V0 - (FLASH_V0 + FLASH_V1) * 0.5) / UNITS) - look * 60.0
+    # the part of it the flash and its shadow can be in
+    x0, x1 = int((300.0 - (FLASH_HW + 1.6) * UNITS) * PX), int((300.0 + (FLASH_HW + 2.4) * UNITS) * PX)
+    y0 = 0
+    y1 = hf
+    r.use_border = True
+    r.use_crop_to_border = True
+    r.border_min_x, r.border_max_x = x0 / W, x1 / W
+    r.border_min_y, r.border_max_y = 1.0 - y1 / hf, 1.0 - y0 / hf
+    tmp = tempfile.mkdtemp(prefix='desk-flash-')
+    r.filepath = os.path.join(tmp, 'flash.png')
+    bpy.ops.render.render(write_still=True)
+    img = load(r.filepath)
+    img[img[:, :, 3] <= 10] = 0   # (the denoiser's specks in the empty air, and the shadow's last breath)
+    ys, xs = np.nonzero(img[:, :, 3] > 0)
+    cy0, cy1, cx0, cx1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    img = img[cy0:cy1, cx0:cx1]
+    ih, iw = img.shape[:2]
+    im = bpy.data.images.new('flash', iw, ih, alpha=True)
+    im.pixels.foreach_set((np.flipud(img).astype(np.float32) / 255.0).ravel())
+    im.filepath_raw = os.path.join(OUT, 'camera-flash.png')
+    im.file_format = 'PNG'
+    im.save()
+    shutil.rmtree(tmp, ignore_errors=True)
+    # where its picture's top left goes, in the camera's units (over its top: less than 0)
+    px0 = (x0 + cx0) / PX
+    py0 = FLASH_V0 + cy0 / PX
+    lamp = proj((FLAMP_X, FBACK - 0.03, FLAMP_Z))
+    face = proj((0.0, FLASH_FACE_Y, (FLASH_HEAD_Z0 + FLASH_HEAD_Z1) * 0.5))
+    top = proj((0.0, FY - 1.20, FLASH_HEAD_Z1))
+    edge = proj((0.0, FLASH_FACE_Y, FLASH_HEAD_Z1))
+    with open(os.path.join(OUT, 'camera-flash.h'), 'w') as f:
+        f.write('\n'.join([
+            '/* camera-flash.h: made by camera.py with camera-flash.png -- do not edit, make again.',
+            ' * The flash on the camera\'s shoe, for Photocopy: where its picture\'s top left goes on',
+            ' * the camera, in the camera\'s units (CAMERA_PX pixels to one; over the camera\'s own top,',
+            ' * so less than 0), how far up over that top it reaches, the ready lamp on its back, and',
+            ' * its head\'s face -- turned away, to what is taken -- where its light comes from. */',
+            '',
+            '#define CAMERA_FLASH_X %.1f' % px0,
+            '#define CAMERA_FLASH_Y %.1f' % py0,
+            '#define CAMERA_FLASH_UP %.1f' % max(0.0, -py0),
+            '#define CAMERA_FLASH_TOP %.1f   /* its head\'s top, near the eye */' % top[1],
+            '#define CAMERA_FLASH_LAMP_X %.1f' % lamp[0],
+            '#define CAMERA_FLASH_LAMP_Y %.1f' % lamp[1],
+            '#define CAMERA_FLASH_LAMP_R %.1f' % (0.18 * UNITS),
+            '#define CAMERA_FLASH_FACE_X %.1f' % face[0],
+            '#define CAMERA_FLASH_FACE_Y %.1f' % face[1],
+            '#define CAMERA_FLASH_FACE_W %.1f   /* its face, across */' % (3.44 * UNITS),
+            '#define CAMERA_FLASH_EDGE_Y %.1f   /* its head\'s far edge, over the face: where its light' % edge[1],
+            '                                 * is seen going off, from behind */',
+            '',
+        ]))
+    print('camera.py: camera-flash.png %d by %d, at %.1f, %.1f' % (iw, ih, px0, py0))
+
+
+# ---- the flash going off, for Photocopy: only the light it adds -- black
+# where it adds none -- for draw.c to add to what is there. On the camera
+# and the flash, seen from behind as they are drawn: lit by the flash
+# thrown back off what it is taken of, a white sheet a little way in front
+# that is not itself seen (the top plate's chrome showing it, the edges
+# facing it catching it), camera-fire.png; and on that sheet, seen square
+# on, the light falling off from the middle of the flash's beam,
+# camera-beam.png -- laid over the real sheet on the desk.
+
+FIRE_PX = 2            # camera-fire.png's pixels to the camera's unit
+FIRE_V0 = -180.0       # and its top, in the camera's units (over the flash's head)
+SHEET_D = 38.0         # the sheet taken, this far in front of the flash's face (cm)
+BEAM_W, BEAM_H = 120.0, 90.0   # camera-beam.png: so much of it, in cm
+BEAM_PX = 6            # its pixels to the cm
+FLASH_RAD = float(ARGV[ARGV.index('--flash') + 1]) if '--flash' in ARGV else 160.0   # its face's radiance
+
+
+def light_only(path):
+    """A render's light as draw.c adds it: its colour where there is any,
+    black where there is none (premultiplied), opaque."""
+    img = load(path).astype(np.float32)
+    rgb = img[:, :, :3] * (img[:, :, 3:4] / 255.0)
+    out = np.empty(img.shape, dtype=np.uint8)
+    out[:, :, :3] = (rgb + 0.5).clip(0, 255).astype(np.uint8)
+    out[:, :, 3] = 255
+    return out
+
+
+def save_png(img, path):
+    h, w = img.shape[:2]
+    im = bpy.data.images.new(os.path.basename(path), w, h, alpha=True)
+    im.pixels.foreach_set((np.flipud(img).astype(np.float32) / 255.0).ravel())
+    im.filepath_raw = path
+    im.file_format = 'PNG'
+    im.save()
+    bpy.data.images.remove(im)
+
+
+def render_fire():
+    tape_show(False)
+    set_state()
+    for o in flash_parts:
+        o.hide_render = False
+    # only the flash's light: the lamp and the soft boxes out, the room dark
+    for o in bpy.data.objects:
+        if o.type == 'LIGHT':
+            o.hide_render = True
+    bg.inputs['Strength'].default_value = 0.0
+    # its face aglow, and its light thrown forward through it, a little cold
+    mid_z = (FLASH_HEAD_Z0 + FLASH_HEAD_Z1) * 0.5
+    glow = bpy.data.materials.new('flash-glow')
+    glow.use_nodes = True
+    gn = glow.node_tree.nodes
+    for n in list(gn):
+        if n.type != 'OUTPUT_MATERIAL':
+            gn.remove(n)
+    em = gn.new('ShaderNodeEmission')
+    em.inputs['Color'].default_value = (0.95, 0.97, 1.0, 1.0)
+    em.inputs['Strength'].default_value = FLASH_RAD
+    glow.node_tree.links.new(em.outputs['Emission'], gn['Material Output'].inputs['Surface'])
+    bpy.data.objects['flash-face'].data.materials[0] = glow
+    fl = area('flash-tube', (0.0, FLASH_FACE_Y + 0.06, mid_z), (0.0, FLASH_FACE_Y + 10.0, mid_z), 3.44, 1.42,
+              FLASH_RAD, (0.95, 0.97, 1.0))
+    fl.data.spread = math.radians(100.0)   # (as a small flash set for a wide lens throws it: soft, no edge)
+    fl.visible_camera = False
+    fl.hide_render = False
+    # the sheet it is taken of, square to it
+    bm = bmesh.new()
+    sy = FLASH_FACE_Y + SHEET_D
+    vs = [bm.verts.new((x, sy, mid_z + z)) for x, z in ((-150.0, -110.0), (150.0, -110.0), (150.0, 110.0),
+                                                       (-150.0, 110.0))]
+    bm.faces.new(vs)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    sheet = put('fire-sheet', bm, 'white', smooth=False)
+    sheet.visible_camera = False
+    tmp = tempfile.mkdtemp(prefix='desk-fire-')
+    # (1) the camera and the flash, as it lights them, from behind
+    w, h = int(CW * FIRE_PX), int(round((CH - FIRE_V0) * FIRE_PX))
+    r.use_border = False
+    r.resolution_x, r.resolution_y = w, h
+    cam.location = up * ((V0 - (FIRE_V0 + CH) * 0.5) / UNITS) - look * 60.0
+    SCENE.camera = cam
+    r.filepath = os.path.join(tmp, 'fire.png')
+    bpy.ops.render.render(write_still=True)
+    save_png(light_only(r.filepath), os.path.join(OUT, 'camera-fire.png'))
+    # (2) the sheet, square on, as it lights it
+    sheet.visible_camera = True
+    for o in bpy.data.objects:
+        if o.type in ('MESH', 'FONT') and o is not sheet:
+            o.visible_camera = False
+    sd = bpy.data.cameras.new('square')
+    sd.type = 'ORTHO'
+    sd.ortho_scale = BEAM_W
+    sd.sensor_fit = 'HORIZONTAL'
+    sd.clip_start = 1.0
+    sd.clip_end = 200.0
+    sq = bpy.data.objects.new('square', sd)
+    COLL.objects.link(sq)
+    sq.location = (0.0, FLASH_FACE_Y + 1.0, mid_z)
+    sq.rotation_euler = (math.pi * 0.5, 0.0, 0.0)
+    SCENE.camera = sq
+    r.resolution_x, r.resolution_y = int(BEAM_W * BEAM_PX), int(BEAM_H * BEAM_PX)
+    r.filepath = os.path.join(tmp, 'beam.png')
+    bpy.ops.render.render(write_still=True)
+    beam = light_only(r.filepath)
+    save_png(beam, os.path.join(OUT, 'camera-beam.png'))
+    shutil.rmtree(tmp, ignore_errors=True)
+    with open(os.path.join(OUT, 'camera-fire.h'), 'w') as f:
+        f.write('\n'.join([
+            '/* camera-fire.h: made by camera.py with camera-fire.png and camera-beam.png -- do not edit,',
+            ' * make again. The light the flash adds as it goes off, black where it adds none: on the',
+            ' * camera and the flash from behind (camera-fire.png: the camera\'s width across, CAMERA_FIRE_PX',
+            ' * pixels to its unit, its top this far over the camera\'s own), and on what it is taken of, square',
+            ' * on, the middle of its beam in the middle (camera-beam.png: so many cm across, that far in front',
+            ' * of the flash). */',
+            '',
+            '#define CAMERA_FIRE_PX %d' % FIRE_PX,
+            '#define CAMERA_FIRE_Y %.1f' % FIRE_V0,
+            '#define CAMERA_BEAM_CM %.1f' % BEAM_W,
+            '#define CAMERA_BEAM_D_CM %.1f' % SHEET_D,
+            '',
+        ]))
+    print('camera.py: camera-fire.png %d by %d, camera-beam.png %d by %d (the beam\'s middle %d of 255)'
+          % (w, h, beam.shape[1], beam.shape[0], int(beam[beam.shape[0] // 2, beam.shape[1] // 2, 1])))
+
+
 if ONLY == 'top':
     render_top()
+    sys.exit(0)
+if ONLY == 'flash':
+    render_flash()
+    sys.exit(0)
+if ONLY == 'fire':
+    render_fire()
     sys.exit(0)
 
 TMP = tempfile.mkdtemp(prefix='desk-camera-')   # (the renders, before they are packed)

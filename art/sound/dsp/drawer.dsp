@@ -47,13 +47,13 @@ out_ = dir > 0.5;
 k1 = st * hard;
 k2 = (st : @(ba.sec2samp(0.016))) * hard * 0.22 * out_;
 kn = k1 + k2;
-// ドン 2 (11/15, the owner on set 3: "高い音に感じるのが良くない。開ける、閉じる音代わりました？" -- set 3's ドン was all
+// The thump, second take (11/15: set 3's thump was all
 // under 250 Hz, where an ear at a quiet level and a laptop's speakers hear next to nothing: as heard it added
 // 0.7 dB). Struck by a single sample, the box and the carcass gave their click to every octave, and the
 // carcass (72..300 Hz) was heard at 700 Hz. "heavy": the drawer heavier and the blow softer -- what strikes
 // rises and falls over a few ms (the strike through a lowpass, mixed in), so they ring at their own notes;
 // the tick goes. "weight": the carcass struck harder and a dull blow of 100..500 Hz, where it is heard (and
-// set 3's ドン, "don", under them).
+// set 3's thump, "don", under them).
 kns = kn : fi.lowpass(2, 330.0);
 ke = kn * (1 - hv) + kns * hv;
 wt = hslider("weight", 0, 0, 4, 0.01);
@@ -75,8 +75,7 @@ blowa = n(1) : fi.lowpass(4, 380.0) : fi.highpass(2, 80.0) : *(st : ar(0.0025, 0
 BA = hslider("ba", 1, 0, 8, 0.01);
 whump = n(4) : fi.lowpass(2, 110.0) : *(st : ar(0.004, 0.05)) : *(hard * 1.4 * (1 - out_)) * gwh;
 
-// ドン (11/15; the owner on set 1: "1が一番良いが、気持ちもう少しドン！という感じかな。", and shutting "開けるときと
-// 同様"): the weight of the drawer and what is in it landing on the stop through the whole carcass -- a low,
+// The thump (11/15, opening and shutting alike): the weight of the drawer and what is in it landing on the stop through the whole carcass -- a low,
 // short, round thud, 58..178 Hz and a dull blow under 220 Hz, so that small speakers still carry some of it.
 // Home it is a little lower. "don" 0 is set 1's drawer, unchanged.
 don = hslider("don", 0, 0, 4, 0.01);
@@ -94,7 +93,7 @@ gdt = hslider("g_donthud", 1, 0, 4, 0.01);
 donl = dbody * 0.00023 * gdb + dthud * gdt;   // (the round part 2 dB over the blow, loudest 30 ms; pm.modeFilter rings
 	// 74 dB high this low)
 
-// (the ドン turned over, in phase with the knock's own body: the other way round it took 0.5 dB off 120..300 Hz
+// (the thump turned over, in phase with the knock's own body: the other way round it took 0.5 dB off 120..300 Hz
 // at the stop, where small speakers hear a thud; this way it adds 2.7 dB there. Delayed 3..10 ms it did less.)
 dry = run * 0.5 * gru + chat * 0.148 * gch + contents * 0.46 * (1 - 0.4 * hv) * gco + (knock + whump) * 0.055 * gk - donl * don
 	+ blowa * BA * wt * gba;

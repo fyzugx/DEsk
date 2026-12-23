@@ -1,5 +1,5 @@
 project('desk', 'c',
-  version: '0.2.2',
+  version: '0.3.0',
   default_options: [
     'buildtype=debugoptimized',
     'c_std=c11',
@@ -15,7 +15,7 @@ add_project_arguments(
 )
 # what this release is called, as --version and the session log say it,
 # and its number, as the notification server tells programs that ask
-add_project_arguments('-DDESK_RELEASE="DEsk v0.2.2 (BETA)"',
+add_project_arguments('-DDESK_RELEASE="DEsk v0.3 (BETA)"',
   '-DDESK_VERSION="@0@"'.format(meson.project_version()), language: 'c')
 # a variable initialised from itself (x = x) is uninitialised, and in C
 # -Wall does not say so: a keysym once read as garbage that way
@@ -64,6 +64,8 @@ foreach spec : [
     wp / 'unstable/relative-pointer/relative-pointer-unstable-v1.xml'],
   # and its tablet header, one for what it says to a pen
   ['tablet-v2-protocol.h', wp / 'stable/tablet/tablet-v2.xml'],
+  # and its tearing-control header, a game asking for its frames at once
+  ['tearing-control-v1-protocol.h', wp / 'staging/tearing-control/tearing-control-v1.xml'],
   # the screens for display tools (wlr-randr, kanshi, wdisplays) and their
   # power (wlopm): wlr-protocols, which wayland-protocols does not carry,
   # kept in protocols/ -- wlroots' own header for the power one includes it
@@ -81,7 +83,7 @@ endforeach
 
 draw_sources = ['src/draw.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
   'src/memo.c', 'src/user.c', 'src/calc.c', 'src/calcart.c', 'src/keyboardart.c', 'src/notebook.c', 'src/nbink.c', 'src/phone.c',
-  'src/looks.c', 'src/lookfile.c', 'src/clipart.c']
+  'src/looks.c', 'src/lookfile.c', 'src/clipart.c', 'src/games.c', 'src/gamespace.c']
 draw_deps = [cairo, pangocairo, fontconfig, math, threads]
 # The room is a distance field marched once per pixel, which is what
 # graphics hardware is for. Without EGL we simply do not build that path
@@ -98,19 +100,51 @@ room_key_h = custom_target('room_key.h',
 )
 draw_sources += [room_key_h]
 # The camera Print puts up to the eye, rendered in Blender
-# (art/camera/camera.py) into one picture, and as it lies in the drawer,
-# seen from above; and the things on the desk, rendered in Blender
+# (art/camera/camera.py) into one picture, as it lies in the drawer,
+# seen from above, and the flash on its shoe for Photocopy and the light it adds; and the things on the desk, rendered in Blender
 # (art/case.py, and the script for each): pictures of each through the
 # room's camera for the shapes of screen and widths of desk, one PNG after
 # another. Where the pieces are in them, and where each goes in the room's
-# frame, is built in (art/camera/camera-map.h, camera-top.h,
+# frame, is built in (art/camera/camera-map.h, camera-top.h, camera-flash.h, camera-fire.h,
 # art/clock/clock-case.h, art/post/post-case.h, art/console/console-case.h);
 # the pictures are DEsk's data, read when they are wanted (draw.c
 # desk_art_find): built in, the four programs that link the drawing each
 # carried all 17 MB of them. Blender is not needed to build; only to make
 # them again.
-install_data('art/camera/camera.png', 'art/camera/camera-top.png',
+install_data('art/camera/camera.png', 'art/camera/camera-top.png', 'art/camera/camera-flash.png',
+  'art/camera/camera-fire.png', 'art/camera/camera-beam.png',
   install_dir: get_option('datadir') / 'desk' / 'camera')
+# The game space (2026-12-11): the wall to the right of the desk with
+# its TV, bookcase, console and clock, rendered in Blender
+# (art/gamespace/gamespace.py, cut by cut.py); where everything is in it is
+# built in (art/gamespace/gamespace-art.h).
+# For each TV look (flat, tube, cabinet): the wall with that TV on the board
+# made for it, the bays with a blank case in every place, the console up
+# close (the disc going in, 12/12); and the case open. 2026-12-15 (made more
+# real): the cases' shine and their sides, the stand's cover's shine, the
+# open case's shine, the disc alone and its shine.
+gs_looks = ['flat', 'tube', 'cabinet']
+gs_art = ['art/gamespace/gs-case.png', 'art/gamespace/gs-case-gloss.png', 'art/gamespace/gs-disc.png',
+  'art/gamespace/gs-disc-gloss.png', 'art/gamespace/gs-sign-wall.png', 'art/gamespace/gs-sign-games.png',
+  'art/gamespace/gs-board.png']
+foreach l : gs_looks
+  foreach n : ['base', 'cases', 'cases-gloss', 'cases-sides', 'stand-gloss', 'turned', 'turned-gloss', 'turned-shadow',
+      'near']
+    gs_art += 'art/gamespace/gs-' + n + '-' + l + '.png'
+  endforeach
+endforeach
+install_data(gs_art, install_dir: get_option('datadir') / 'desk' / 'gamespace')
+# The blueprint's paper (2026-12-13), rendered in Blender (art/blueprint/paper.py): its colour, and
+# the lamp's light on it -- one of each for each sheet of the set, folded and worn its own way (2026-12-14).
+install_data('art/blueprint/bp-albedo-0.png', 'art/blueprint/bp-light-0.png',
+  'art/blueprint/bp-albedo-1.png', 'art/blueprint/bp-light-1.png',
+  'art/blueprint/bp-albedo-2.png', 'art/blueprint/bp-light-2.png',
+  'art/blueprint/bp-albedo-3.png', 'art/blueprint/bp-light-3.png',
+  install_dir: get_option('datadir') / 'desk' / 'blueprint')
+# What can stand on the bookcase's lower board besides the memo pad, the calendar and the clock
+# (2026-12-13): a pot plant, a photo frame, an hourglass, rendered in Blender (art/shelf/ornaments.py).
+install_data('art/shelf/orn-plant.png', 'art/shelf/orn-frame.png', 'art/shelf/orn-hourglass.png',
+  install_dir: get_option('datadir') / 'desk' / 'shelf')
 # The calculator, rendered in Blender (art/calc/calc.py): open, shut, its keys
 # held down, the lid on its way, and as it lies in the drawer. Where it all is
 # is built in (art/calc/calc-map.h).
@@ -155,9 +189,31 @@ install_data('art/looks/bake.py', 'art/kit.py', install_dir: get_option('datadir
 # (art/phone/phone.py).
 install_data('art/phone/ph-slab.png', 'art/phone/ph-ear.png', 'art/phone/ph-deck.png', 'art/phone/ph-keys.png',
   install_dir: get_option('datadir') / 'desk' / 'phone')
-foreach thing : ['clock', 'post', 'console']
-  install_data('art' / thing / thing + '-case.bin',
-    install_dir: get_option('datadir') / 'desk' / thing)
+# Each where it was made, and where the other orders on the blueprint put it
+# (art/case.py --at; draw.c g_cases).
+foreach tp : [['clock', ''], ['clock', '_left'], ['clock', '_right'], ['clock', '_mid'],
+              ['post', ''], ['post', '_left'], ['post', '_mid'],
+              ['console', ''], ['console', '_right'], ['console', '_mida'], ['console', '_midb'],
+              # (2026-12-16) the clock of the other makes (art/clock/clock.py --finish), at each of its places
+              ['clock', '_teak'], ['clock', '_left_teak'], ['clock', '_right_teak'], ['clock', '_mid_teak'],
+              ['clock', '_aluminium'], ['clock', '_left_aluminium'], ['clock', '_right_aluminium'],
+              ['clock', '_mid_aluminium'],
+              ['clock', '_ivory'], ['clock', '_left_ivory'], ['clock', '_right_ivory'], ['clock', '_mid_ivory'],
+              # (2026-12-22) each moved over for the ALL APPS plate (art/case.py --at PLACE_over)
+              ['clock', '_over'], ['clock', '_left_over'], ['clock', '_right_over'], ['clock', '_mid_over'],
+              ['clock', '_over_teak'], ['clock', '_left_over_teak'], ['clock', '_right_over_teak'],
+              ['clock', '_mid_over_teak'],
+              ['clock', '_over_aluminium'], ['clock', '_left_over_aluminium'], ['clock', '_right_over_aluminium'],
+              ['clock', '_mid_over_aluminium'],
+              ['clock', '_over_ivory'], ['clock', '_left_over_ivory'], ['clock', '_right_over_ivory'],
+              ['clock', '_mid_over_ivory'],
+              ['post', '_over'], ['post', '_left_over'], ['post', '_mid_over'],
+              ['console', '_over'], ['console', '_right_over'], ['console', '_mida_over'], ['console', '_midb_over']]
+  # (2026-12-19) and in the light of the lamp at the near left and in the middle (art/case.py --lamp)
+  foreach lamp : ['', '_lampleft', '_lampmiddle']
+    install_data('art' / tp[0] / tp[0] + tp[1] + lamp + '-case.bin',
+      install_dir: get_option('datadir') / 'desk' / tp[0])
+  endforeach
 endforeach
 # The views' faces, pictured once for every shape of room
 # (desk-gputest --faces-bake): what the desk's own view and its drawer, the
@@ -173,8 +229,13 @@ foreach thing : ['console', 'post']
   endforeach
 endforeach
 install_data(room_faces, install_dir: get_option('datadir') / 'desk' / 'room')
+# The computer's start (2026-12-21/22): DEsk's boot screen, a Plymouth theme (art/plymouth/clock, made by
+# make.py): the desk's clock alone in the dark room, counting the start (of the three made). Here in DEsk's own share; the installers put it where Plymouth
+# looks and switch to it where Plymouth shows the start (/usr/share/plymouth/themes, scripts/install_boot_screen.sh).
+install_subdir('art/plymouth/clock', install_dir: get_option('datadir') / 'desk' / 'plymouth' / 'desk-clock',
+  strip_directory: true)
 draw_includes = include_directories('include', 'art/keyboard', 'art/calc', 'art/camera', 'art/clock', 'art/post', 'art/phone',
-  'art/console', 'art/notebook')
+  'art/console', 'art/notebook', 'art/gamespace', 'art/shelf')
 if have_gpu
   # The room's shader, as a string for draw.c to compile at run time.
   room_glsl_h = custom_target('room_glsl.h',
@@ -202,6 +263,8 @@ if libpulse.found()
   sound_deps += libpulse
   sound_args += '-DDESK_HAVE_PULSE=1'
 endif
+# the things of Shell Settings' contents (art/icons/contents.py made them, 2026-12-20)
+install_subdir('art/contents', install_dir: get_option('datadir') / 'desk')
 # (the baked takes, not what bakes them)
 install_subdir('art/sound', install_dir: get_option('datadir') / 'desk',
   exclude_files: ['bake.py', 'render.c'], exclude_directories: ['dsp'])
@@ -237,8 +300,9 @@ executable('desk-preview',
   install: true,
 )
 
-wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
-  'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c']
+wm_sources = proto_headers + ['src/wm.c', 'src/shortcuts.c', 'src/touch.c', 'src/pad.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-blueprint.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-matcase.c', 'src/thing-desks.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c', 'src/rest.c',
+  'src/camera.c', 'src/occasion.c', 'src/update.c', 'src/cards.c', 'src/rec.c', 'src/gamemode.c', 'src/pads.c',
+  'src/devices.c', 'src/zones.c']
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
 # the screen lock checks the password as login does
 pam = dependency('pam', required: false)
@@ -354,6 +418,16 @@ if wayland_client.found()
   install_data('session/desk-settings.png',
     install_dir: get_option('datadir') / 'icons/hicolor/128x128/apps',
   )
+  # the room's layout on a blueprint (src/blueprint.c), opened from Shell
+  # Settings' LAYOUT by the desk (wm.c termites_requests)
+  executable('desk-blueprint',
+    ['src/blueprint.c', 'src/lettering.c'] + client_protos,
+    c_args: settings_args,
+    include_directories: include_directories('include'),
+    link_with: [draw_lib, sound_lib],
+    dependencies: settings_deps + sound_deps + [xkbcommon],
+    install: true,
+  )
   # the DEsk Experience Index: how this machine does at what the desk asks
   # of it (src/index.c)
   executable('desk-index',
@@ -419,9 +493,16 @@ install_data('session/desk-mimeapps.list',
 )
 
 # The look of other programs in a DEsk session: its icons (themes/icons,
-# drawn by themes/make-icons.py) and its GTK theme (themes/gtk), given to
-# the session's own layer of settings by desk-session (desk-dconf-profile)
-install_subdir('themes/icons/DEsk', install_dir: get_option('datadir') / 'icons')
+# made by themes/make-icons.py) and its GTK theme (themes/gtk), given to
+# the session's own layer of settings by desk-session (desk-dconf-profile).
+# An icon with more than one name is one picture and links to it: the
+# links are installed as links where Meson can say so (1.3 on), as copies before.
+if meson.version().version_compare('>=1.3.0')
+  install_subdir('themes/icons/DEsk', install_dir: get_option('datadir') / 'icons',
+    follow_symlinks: false)
+else
+  install_subdir('themes/icons/DEsk', install_dir: get_option('datadir') / 'icons')
+endif
 install_subdir('themes/gtk/DEsk', install_dir: get_option('datadir') / 'themes')
 install_data('session/desk-dconf-profile',
   install_dir: get_option('datadir') / 'desk',
@@ -446,8 +527,8 @@ install_data(
 # the screen lock's PAM service (it includes "login"); PAM reads only /etc
 install_data('session/pam/desk', install_dir: '/etc/pam.d')
 install_data('scripts/desk-session-helper', 'scripts/desk-screenshot', 'scripts/desk-record',
-  'scripts/desk-ctl',
-  'scripts/desk-report', 'scripts/desk-screen-chooser',
+  'scripts/desk-ctl', 'scripts/desk-display-settings',
+  'scripts/desk-report', 'scripts/desk-screen-chooser', 'scripts/desk-update',
   install_dir: get_option('bindir'),
   install_mode: 'rwxr-xr-x',
 )
@@ -499,7 +580,7 @@ if gtk3.found()
   executable('desk-look',
     ['src/look.c', 'src/lookfile.c', 'src/i18n.c', 'src/fonts.c'],
     include_directories: include_directories('include'),
-    dependencies: [gtk3, fontconfig, cairo],
+    dependencies: [gtk3, fontconfig, cairo, math],
     c_args: ['-DDESK_DATADIR="' + (get_option('prefix') / get_option('datadir')) + '"'],
     install: true,
   )
@@ -523,6 +604,12 @@ test('touch', executable('touch-test', ['tests/touch-test.c', 'src/touch.c'],
   dependencies: math,
   install: false,
 ))
+# and so are a touchpad's fingers, said as a hand (tests/pad-test.c)
+test('pad', executable('pad-test', ['tests/pad-test.c', 'src/pad.c'],
+  include_directories: include_directories('include'),
+  dependencies: math,
+  install: false,
+))
 # and what is written with a pen is read as what it is (tests/handwriting-test.c)
 test('handwriting', executable('handwriting-test', ['tests/handwriting-test.c', 'src/handwriting.c'],
   include_directories: include_directories('include'),
@@ -535,3 +622,22 @@ test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   dependencies: math,
   install: false,
 ))
+# and what is behind the Control Panel's levers and knob is read and done apart, a network being
+# joined keeping no sound waiting (tests/devices-test.c, after PR #71, DaeTheDruid)
+test('devices', executable('devices-test', ['tests/devices-test.c', 'src/devices.c'],
+  include_directories: include_directories('include'),
+  dependencies: [wayland_server, threads],
+  install: false,
+), timeout: 60)
+# and the desk's keys moved in shell.conf are read as they should be (tests/shortcuts.c,
+# after PR #8, JBMolotov)
+test('shortcuts', executable('shortcuts-test', ['tests/shortcuts.c', 'src/shortcuts.c'],
+  include_directories: include_directories('include'),
+  install: false,
+))
+# and the clock's WORLD page has the time it is in the towns it offers, as the C library has it
+# (tests/zones-test.c, 2026-12-16)
+test('zones', executable('zones-test', ['tests/zones-test.c', 'src/zones.c'],
+  include_directories: include_directories('include'),
+  install: false,
+), timeout: 120)

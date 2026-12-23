@@ -1,0 +1,313 @@
+# desk.script -- DEsk's boot screen (2026-12-21), for Plymouth's script plugin.
+#
+# The desk's clock as it was made -- its Bakelite case, its red display -- alone in the dark room before anyone is
+# at the door, counting the computer's start the way the room's own start is counted on it: a word over a row of
+# blocks, and how far, large, with the sign for per cent. Shutting down it says OFF (restarting, RESTART), a light
+# running along the blocks; an update, UPDATE and how far; a disk to unlock, LOCKED, a block lit for each letter
+# typed, and the question under the clock. What else the computer has to say goes small along the foot.
+#
+# The pictures are the clock's own (desk-preview --plymouth, art/plymouth/make.py); where each goes on clock.png is
+# written below by make.py from its layout.txt.
+
+# ---- where each picture goes on clock.png, in its pixels (make.py, from layout.txt: do not edit by hand) ----
+glow_at.x = -340.00; glow_at.y = -80.00;
+word_at.x = 110.00; word_at.y = 70.00;
+digit_at[0].x = 605.00; digit_at[1].x = 680.00; digit_at[2].x = 755.00; digit_at[0].y = 75.00;
+percent_at.x = 827.50; percent_at.y = 152.50;
+block_at.x = 110.00; block_at.y = 147.50; block_at.pitch = 18.9687;
+blocks = 24;
+# ---- (end of what make.py writes) ----
+
+# ---- the room: dark, the wall a little darker than the desk ----
+Window.SetBackgroundTopColor(0.040, 0.028, 0.020);
+Window.SetBackgroundBottomColor(0.075, 0.050, 0.034);
+
+body_image = Image("clock.png");
+glow_image = Image("glow.png");
+block_image = Image("block.png");
+percent_image = Image("percent.png");
+word_image["start"] = Image("word-start.png");
+word_image["update"] = Image("word-update.png");
+word_image["off"] = Image("word-off.png");
+word_image["restart"] = Image("word-restart.png");
+word_image["locked"] = Image("word-locked.png");
+for (i = 0; i < 10; i++)
+    digit_image[i] = Image("digit-" + i + ".png");
+
+glow = Sprite();
+body = Sprite();
+word = Sprite();
+percent = Sprite();
+for (i = 0; i < 3; i++)
+    digit[i] = Sprite();
+for (i = 0; i < blocks; i++)
+    block[i] = Sprite();
+ask = Sprite();
+asked = Sprite();
+note = Sprite();
+
+# a picture at the size the clock is shown at
+fun at_size(image) {
+    return image.Scale(Math.Int(image.GetWidth() * global.k + 0.5), Math.Int(image.GetHeight() * global.k + 0.5));
+}
+
+# where everything goes on this screen: the clock 40 % of it across (no more than 1100 pixels; a screen taller than
+# wide, 86 %), a little above the middle
+fun lay_out() {
+    global.sx = Window.GetX();
+    global.sy = Window.GetY();
+    global.sw = Window.GetWidth();
+    global.sh = Window.GetHeight();
+    local.across = global.sw * 0.40;
+    if (local.across > 1100)
+        local.across = 1100;
+    if (global.sw < global.sh)
+        local.across = global.sw * 0.86;
+    global.k = local.across / global.body_image.GetWidth();
+    global.ox = global.sx + global.sw / 2 - global.body_image.GetWidth() * global.k / 2;
+    global.oy = global.sy + global.sh * 0.44 - global.body_image.GetHeight() * global.k / 2;
+    # the size words are written at under the clock and along the foot
+    global.text_px = Math.Int(global.sh / 60);
+    if (global.text_px < 13)
+        global.text_px = 13;
+
+    global.glow.SetImage(at_size(global.glow_image));
+    global.glow.SetPosition(global.ox + global.glow_at.x * global.k, global.oy + global.glow_at.y * global.k, 1);
+    global.body.SetImage(at_size(global.body_image));
+    global.body.SetPosition(global.ox, global.oy, 2);
+    # (each word's picture at this size, made once)
+    global.word_shown["start"] = at_size(global.word_image["start"]);
+    global.word_shown["update"] = at_size(global.word_image["update"]);
+    global.word_shown["off"] = at_size(global.word_image["off"]);
+    global.word_shown["restart"] = at_size(global.word_image["restart"]);
+    global.word_shown["locked"] = at_size(global.word_image["locked"]);
+    global.word.SetPosition(global.ox + global.word_at.x * global.k, global.oy + global.word_at.y * global.k, 3);
+    for (local.i = 0; local.i < 10; local.i++)
+        global.digit_shown[local.i] = at_size(global.digit_image[local.i]);
+    for (local.i = 0; local.i < 3; local.i++)
+        global.digit[local.i].SetPosition(global.ox + global.digit_at[local.i].x * global.k,
+            global.oy + global.digit_at[0].y * global.k, 3);
+    global.percent.SetImage(at_size(global.percent_image));
+    global.percent.SetPosition(global.ox + global.percent_at.x * global.k, global.oy + global.percent_at.y * global.k, 3);
+    local.b = at_size(global.block_image);
+    for (local.i = 0; local.i < global.blocks; local.i++) {
+        global.block[local.i].SetImage(local.b);
+        global.block[local.i].SetPosition(global.ox + (global.block_at.x + local.i * global.block_at.pitch) * global.k,
+            global.oy + global.block_at.y * global.k, 3);
+    }
+    # what was said and lit, said and lit again at the new size
+    global.lit = -1;
+    global.figure = -1;
+    say(global.saying);
+    if (global.question_text != "")
+        put_question(global.question_text, global.answer_text);
+    if (global.note_text != "")
+        put_note(global.note_text);
+}
+
+# ---- what the display says ----
+fun say(what) {
+    global.saying = what;
+    global.word.SetImage(global.word_shown[what]);
+    global.word.SetOpacity(1);
+}
+
+# n blocks lit from the left
+fun light(n) {
+    if (n == global.lit)
+        return;
+    for (local.i = 0; local.i < global.blocks; local.i++) {
+        if (local.i < n)
+            global.block[local.i].SetOpacity(1);
+        else
+            global.block[local.i].SetOpacity(0);
+    }
+    global.lit = n;
+}
+
+# only the block at p lit (the light running along them)
+fun light_one(p) {
+    for (local.i = 0; local.i < global.blocks; local.i++) {
+        if (local.i == p)
+            global.block[local.i].SetOpacity(1);
+        else
+            global.block[local.i].SetOpacity(0);
+    }
+    global.lit = -1;
+}
+
+# the figure, as "%3d" is: no noughts in front of it; -1, none
+fun show_figure(n) {
+    if (n == global.figure)
+        return;
+    global.figure = n;
+    if (n < 0) {
+        for (local.i = 0; local.i < 3; local.i++)
+            global.digit[local.i].SetOpacity(0);
+        global.percent.SetOpacity(0);
+        return;
+    }
+    if (n >= 100) {
+        global.digit[0].SetImage(global.digit_shown[Math.Int(n / 100)]);
+        global.digit[0].SetOpacity(1);
+    } else {
+        global.digit[0].SetOpacity(0);
+    }
+    if (n >= 10) {
+        global.digit[1].SetImage(global.digit_shown[Math.Int(n / 10) % 10]);
+        global.digit[1].SetOpacity(1);
+    } else {
+        global.digit[1].SetOpacity(0);
+    }
+    global.digit[2].SetImage(global.digit_shown[n % 10]);
+    global.digit[2].SetOpacity(1);
+    global.percent.SetOpacity(1);
+}
+
+# ---- words under the clock (a question) and along the foot (what else is said) ----
+fun put_question(text, answer) {
+    global.question_text = text;
+    global.answer_text = answer;
+    global.ask.SetImage(Image.Text(text, 0.95, 0.86, 0.74, 1, "Sans " + global.text_px));
+    global.ask.SetPosition(global.sx + global.sw / 2 - global.ask.GetImage().GetWidth() / 2,
+        global.oy + global.body_image.GetHeight() * global.k + global.text_px * 1.6, 4);
+    global.ask.SetOpacity(1);
+    if (answer != "") {
+        global.asked.SetImage(Image.Text(answer, 1.0, 0.62, 0.42, 1, "Sans " + global.text_px));
+        global.asked.SetPosition(global.sx + global.sw / 2 - global.asked.GetImage().GetWidth() / 2,
+            global.ask.GetY() + global.text_px * 2.0, 4);
+        global.asked.SetOpacity(1);
+    } else {
+        global.asked.SetOpacity(0);
+    }
+}
+
+fun take_question() {
+    global.question_text = "";
+    global.answer_text = "";
+    global.ask.SetOpacity(0);
+    global.asked.SetOpacity(0);
+}
+
+fun put_note(text) {
+    global.note_text = text;
+    global.note.SetImage(Image.Text(text, 0.85, 0.78, 0.68, 1, "Sans " + Math.Int(global.text_px * 0.85)));
+    global.note.SetPosition(global.sx + global.sw / 2 - global.note.GetImage().GetWidth() / 2,
+        global.sy + global.sh - global.text_px * 3.2, 4);
+    global.note.SetOpacity(1);
+}
+
+# ---- what it is doing ----
+mode = Plymouth.GetMode();
+counting = 1;
+if (mode == "shutdown") {
+    saying = "off";
+    counting = 0;
+} else if (mode == "reboot") {
+    saying = "restart";
+    counting = 0;
+} else if (mode == "updates" || mode == "system-upgrade" || mode == "firmware-upgrade") {
+    saying = "update";
+} else {
+    saying = "start";
+}
+target = 0;          # how far the computer says it is, 0..1
+shown = 0;           # how far the display shows (it follows, not jumping)
+locked = 0;          # a disk being unlocked: the blocks are the letters typed
+ticks = 0;
+lit = -1;
+figure = -1;
+question_text = "";
+answer_text = "";
+note_text = "";
+lay_out();
+if (counting)
+    show_figure(0);
+else
+    show_figure(-1);
+
+fun boot_progress(duration, progress) {
+    if (progress > global.target)
+        global.target = progress;
+}
+Plymouth.SetBootProgressFunction(boot_progress);
+
+# an update says how far it is itself, out of a hundred
+fun update_progress(progress) {
+    global.target = progress / 100;
+}
+Plymouth.SetSystemUpdateFunction(update_progress);
+
+fun refresh() {
+    global.ticks++;
+    # the clock's light on the desk breathes a little
+    global.glow.SetOpacity(0.84 + 0.08 * Math.Sin(global.ticks / 45));
+    if (global.locked)
+        return;
+    if (global.counting) {
+        global.shown = global.shown + (global.target - global.shown) * 0.06;
+        if (global.target - global.shown < 0.002)
+            global.shown = global.target;
+        light(Math.Int(global.shown * global.blocks + 0.5));
+        show_figure(Math.Int(global.shown * 100 + 0.0001));
+    } else {
+        # there and back along the blocks, a step every few frames
+        local.p = Math.Int(global.ticks / 3) % (2 * global.blocks - 2);
+        if (local.p >= global.blocks)
+            local.p = 2 * global.blocks - 2 - local.p;
+        light_one(local.p);
+    }
+}
+Plymouth.SetRefreshFunction(refresh);
+
+# ---- a disk to unlock, a question asked ----
+fun password(prompt, bullets) {
+    global.locked = 1;
+    say("locked");
+    show_figure(-1);
+    local.n = bullets;
+    if (local.n > global.blocks)
+        local.n = global.blocks;
+    light(local.n);
+    put_question(prompt, "");
+}
+Plymouth.SetDisplayPasswordFunction(password);
+
+fun question(prompt, entry) {
+    global.locked = 1;
+    show_figure(-1);
+    light(0);
+    put_question(prompt, entry);
+}
+Plymouth.SetDisplayQuestionFunction(question);
+
+fun normal() {
+    global.locked = 0;
+    take_question();
+    say(global.saying_before_lock);
+    global.lit = -1;
+    global.figure = -2;
+    if (!global.counting)
+        show_figure(-1);
+}
+saying_before_lock = saying;
+Plymouth.SetDisplayNormalFunction(normal);
+
+fun message(text) {
+    put_note(text);
+}
+Plymouth.SetDisplayMessageFunction(message);
+
+fun hide_message(text) {
+    if (text == global.note_text) {
+        global.note_text = "";
+        global.note.SetOpacity(0);
+    }
+}
+Plymouth.SetHideMessageFunction(hide_message);
+
+# a screen put in or taken out: everything laid out again for it
+fun hotplug() {
+    lay_out();
+}
+Plymouth.SetDisplayHotplugFunction(hotplug);

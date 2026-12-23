@@ -28,14 +28,52 @@ uniform vec3 u_eye, u_ww, u_uu, u_vv;
 uniform vec2 u_fov;
 uniform int u_layer;
 uniform float u_open, u_cc_out, u_cc_lid, u_pb_open;
+/* how far the Control Panel and the post box have stepped along the desk, out of the bookcase's way
+ * as it is looked at (draw.c front_set: back into the far edge, or forward) */
+uniform float u_front_cc, u_front_pb;
 uniform vec2 u_cc_rot;   /* the lid's swing in this sheet: its cosine and sine (draw.c) */
 uniform float u_zf, u_aspect, u_sh_hx, u_hx;
+/* where the lamp stands as made, and which way it points (draw.c ROOM_LAMPS, desk_set_lamp) */
+uniform vec3 u_lamp_pos0, u_lamp_aim;
+/* what stands at the back and where (draw.c back_at): by thing, the Control
+ * Panel's, the clock's and the post box's -- how far each is from where it
+ * was made, how much it goes out as the desk grows, and whether it is
+ * where its pictures were made (1) -- and by gadget, the clock's tray and
+ * the lower board's three, the same two */
+uniform vec3 u_back_dx, u_back_b, u_back_pic;
+uniform vec4 u_gd_dx, u_gd_b;
+/* what the binders at each place in the row are bound in (draw.c desk_set_books, COVERS):
+ * places 0..3, 4..7, the favourites */
+uniform vec4 u_bcov_a, u_bcov_b;
+uniform float u_bcov_f;
+/* and which shelf stands at each place (draw.c shelf_row_thing): places 0..3, 4..7 */
+uniform vec4 u_border_a, u_border_b;
+/* the drawer as long and deep as it is made now (draw.c desk_set_drawer): half its width, and how
+ * much deeper than it was made -- its box, and as much more of it out when it is pulled */
+uniform float u_dr_hx, u_dr_deep;
+/* what the clock's case is made of (draw.c CK_MAT): its two colours; how much of the marbling, the grain
+ * and the brushing mix them; how rough it is and how much more where the mix is high, its coat and how
+ * rough that is; whether it is a metal, and how deep its skin goes */
+uniform vec3 u_ck_lo, u_ck_hi, u_ck_mix;
+uniform vec4 u_ck_mat;
+uniform vec2 u_ck_mb;
+#define RM_DR_HX u_dr_hx
+#define RM_DR_BACK (RM_DR_FACE - 5.85 * u_dr_deep)
+#define RM_DR_PULL (3.30 * u_dr_deep)
+#define RM_ITEM_Z ((RM_ZN - RM_DR_PULL + 0.60 + RM_DR_FACE - 0.52) * 0.5)
 /* what the desk is made of (draw.c, struct wood and desk_set_wood): its timber, and stain */
 uniform vec3 u_wood_light, u_wood_dark, u_wood_fleck, u_wood_sap, u_wood_faded;
 uniform vec4 u_wood_tone;    /* light's least and span, dark's */
 uniform vec4 u_wood_grain;   /* the rays' width and power, the pores, the rings' rate */
 uniform vec2 u_wood_late;    /* the latewood band's power; how much dust shows on it */
 uniform int u_stain;
+/* a desk not of timber (draw.c sheet_at): 0 a timber, 1 a sheet of these numbers -- its two
+ * colours, its figure (clouds, veins, brushing, flecks), rough and more, coat and its roughness,
+ * metal, skin */
+uniform int u_sheet;
+uniform vec3 u_sh_lo, u_sh_hi;
+uniform vec4 u_sh_fig, u_sh_mat;
+uniform vec2 u_sh_mb;
 
 const float M_PI = 3.14159265358979323846;
 
@@ -44,13 +82,16 @@ const float M_PI = 3.14159265358979323846;
 #define RM_ZF u_zf
 #define RM_HX u_hx
 #define RM_HX_GROW (u_hx - RM_HX_MIN)
-#define RM_CC_X0 (-15.20 - RM_HX_GROW)
-#define RM_CC_X1 (-5.10 - RM_HX_GROW)
-#define RM_CC_PLATE_X0 (-15.05 - RM_HX_GROW)
-#define RM_CC_LEDGE_X1 (-11.50 - RM_HX_GROW)
-#define RM_PB_CX (9.60 + RM_HX_GROW)
+/* where each was made, moved as what stands at the back has it (draw.c
+ * back_x): as made, the panel goes out to the left as the desk grows and
+ * the post box to the right */
+#define RM_CC_X0 (-15.20 + u_back_dx.x + u_back_b.x * RM_HX_GROW)
+#define RM_CC_X1 (-5.10 + u_back_dx.x + u_back_b.x * RM_HX_GROW)
+#define RM_CC_PLATE_X0 (-15.05 + u_back_dx.x + u_back_b.x * RM_HX_GROW)
+#define RM_CC_LEDGE_X1 (-11.50 + u_back_dx.x + u_back_b.x * RM_HX_GROW)
+#define RM_PB_CX (9.60 + u_back_dx.z + u_back_b.z * RM_HX_GROW)
 #define ROOM_LAMP_K (u_hx / RM_HX_MIN)
-#define ROOM_LAMP_POS (vec3(0.0, 0.0, RM_ZN) + (ROOM_LAMP_POS0 - vec3(0.0, 0.0, RM_ZN)) * ROOM_LAMP_K)
+#define ROOM_LAMP_POS (vec3(0.0, 0.0, RM_ZN) + (u_lamp_pos0 - vec3(0.0, 0.0, RM_ZN)) * ROOM_LAMP_K)
 #define ROOM_LAMP_REF (ROOM_LAMP_REF0 * ROOM_LAMP_K)
 #define ROOM_LAMP_RADIUS (ROOM_LAMP_RADIUS0 * ROOM_LAMP_K)
 #define RM_WALL_Z (u_zf - 1.60)
@@ -287,7 +328,7 @@ key_light key_at(vec3 p)
 	k.dir = d * (1.0 / dist);
 	k.irr = LIT_KEY_IRRADIANCE * (ROOM_LAMP_REF * ROOM_LAMP_REF) / (dist * dist);
 	k.ang = atan(ROOM_LAMP_RADIUS / dist);
-	float ax = dot(-k.dir, vnorm(ROOM_LAMP_AIM));
+	float ax = dot(-k.dir, vnorm(u_lamp_aim));
 	k.irr *= smoothstepf(ROOM_LAMP_CONE_IN, ROOM_LAMP_CONE_OUT, ax);
 	return k;
 }
@@ -593,6 +634,12 @@ bool gadget_upright(int i)
 	return GD_TILT[i] != 0.0 || GD_FOOT[i] != 0.0;
 }
 
+/* where it stands across (draw.c gadget_x) */
+float gd_x(int i)
+{
+	return GD_X[i] + u_gd_dx[i] + u_gd_b[i] * RM_HX_GROW;
+}
+
 float gadget_z(int i)
 {
 	return gadget_upright(i) ? RM_SH_ZF + GD_Z[i]
@@ -601,7 +648,7 @@ float gadget_z(int i)
 
 vec3 gadget_to_local(int i, vec3 p)
 {
-	vec3 q = p - vec3(GD_X[i], GD_FOOT[i] + GD_PLINTH[i], gadget_z(i));
+	vec3 q = p - vec3(gd_x(i), GD_FOOT[i] + GD_PLINTH[i], gadget_z(i));
 	return GD_TILT[i] != 0.0 ? rot_x(q, GD_TILT[i]) : q;
 }
 
@@ -610,7 +657,7 @@ vec3 gadget_to_world(int i, vec3 l)
 	if (GD_TILT[i] != 0.0) {
 		l = rot_x(l, -GD_TILT[i]);
 	}
-	return l + vec3(GD_X[i], GD_FOOT[i] + GD_PLINTH[i], gadget_z(i));
+	return l + vec3(gd_x(i), GD_FOOT[i] + GD_PLINTH[i], gadget_z(i));
 }
 
 /* draw.c's cal_tent: the two boards of the desk calendar or the memo pad,
@@ -646,11 +693,12 @@ hit3 room_gadgets(vec3 p)
 		if (up && u_layer != 3) {
 			continue;
 		}
-		/* the clock on the desk is a picture laid over the desk's sheet */
-		if (i == DESK_GADGET_CLOCK && u_layer == 1) {
+		/* the clock on the desk is a picture laid over the desk's sheet,
+		 * where it was made */
+		if (i == DESK_GADGET_CLOCK && u_layer == 1 && u_back_pic.y > 0.5) {
 			continue;
 		}
-		float gx = GD_X[i], ghx = GD_HX[i], ghz = GD_HZ[i], gh = GD_H[i];
+		float gx = gd_x(i), ghx = GD_HX[i], ghz = GD_HZ[i], gh = GD_H[i];
 		float ins = GD_INSET[i], pl = GD_PLINTH[i], foot = GD_FOOT[i];
 		float base = foot + pl;
 		float gz = gadget_z(i);
@@ -719,6 +767,11 @@ float cc_stow_at(float aspect)
 	float a = max(aspect, 0.2);
 	float y = RM_CC_PY0 + (RM_CC_PY1 - RM_CC_PY0) * k;
 	float z = RM_CC_PZ0 + (RM_CC_PZ1 - RM_CC_PZ0) * k;
+#if CC_SIZED
+	/* (on the set at its size: draw.c cc_stow_for) */
+	y *= CC_K;
+	z = RM_CC_ZB + (z - RM_CC_ZB) * CC_K;
+#endif
 	float zf = RM_ZN - 2.0 * RM_HX / a;
 	return z - (zf + (RM_FOV_X_V * 0.5 / a) * y);
 }
@@ -776,10 +829,26 @@ hit3 cc_button(vec3 q, float ring, float cap, float dome, float base, int mat)
 	return hmin3(h, hit3(d, mat));
 }
 
+/* (2026-12-13) a control made another size (draw.c cc_zq): the point in its own measure,
+ * about its foot, and its distances that many times as far -- and as made, no word of it */
+#if CC_ZSIZED
+vec3 cc_zq(vec3 q, float base, float z)
+{
+	return vec3(q.x / z, (q.y - base) / z + base, q.z / z);
+}
+#define CC_ZQ(q, base, i) cc_zq(q, base, CC_ZF[i])
+#define CC_ZM(i, d) ((d) * CC_ZF[i])
+#else
+#define CC_ZQ(q, base, i) (q)
+#define CC_ZM(i, d) (d)
+#endif
+
+#if CC_CLASSIC
+/* (2026-12-16) the set as v0.1 had it (draw.c cc_build_classic, map_console_v01) */
 hit3 map_console(vec3 p)
 {
 	hit3 h = hit3(1e9, 0);
-	p = p - vec3(0.0, 0.0, cc_dz(u_cc_out, u_aspect));
+	p = p - vec3(0.0, 0.0, cc_dz(u_cc_out, u_aspect) + u_front_cc);
 	float cx = (RM_CC_X0 + RM_CC_X1) * 0.5;
 	const float chx = (-5.10 + 15.20) * 0.5;
 	const float inner = chx - RM_CC_CHEEK;
@@ -788,6 +857,188 @@ hit3 map_console(vec3 p)
 		vec3(chx + 0.35, RM_CC_TY1 * 0.5 + 0.55, (RM_CC_PZ0 - RM_CC_ZB) * 0.5 + 0.35));
 	if (gross > DRAWER_NEAR) {
 		return hit3(gross, 0);
+	}
+
+	cc_face panel = cc_face_build(RM_CC_PY0, RM_CC_PZ0, RM_CC_PY1, RM_CC_PZ1);
+	cc_face tower = cc_face_build(RM_CC_TY0, RM_CC_TZ0, RM_CC_TY1, RM_CC_TZ1);
+	vec3 pf = cc_to_face(panel, p);
+	vec3 tf = cc_to_face(tower, p);
+
+	float plz0 = RM_CC_PLINTH_Z0, plz1 = RM_CC_ZB + 0.30;
+	h = hmin3(h, hit3(sd_round_box(p - vec3(cx, RM_CC_PLINTH * 0.5, (plz0 + plz1) * 0.5),
+		vec3(chx - 0.10, RM_CC_PLINTH * 0.5, (plz0 - plz1) * 0.5), 0.06), MID_CC_STEEL));
+	{
+		float lx0 = RM_CC_PLATE_X0 + 0.10, lx1 = RM_CC_LEDGE_X1;
+		float lz0 = RM_CC_PZ0 + RM_CC_LEDGE, lz1 = RM_CC_PLINTH_Z0 - 0.20;
+		h = hmin3(h, hit3(sd_round_box(p - vec3((lx0 + lx1) * 0.5, RM_CC_PLINTH * 0.5,
+			(lz0 + lz1) * 0.5),
+			vec3((lx1 - lx0) * 0.5, RM_CC_PLINTH * 0.5, (lz0 - lz1) * 0.5), 0.06),
+			MID_CC_STEEL));
+	}
+
+	h = hmin3(h, hit3(sd_round_box(p - vec3(cx, (RM_CC_PLINTH + RM_CC_TY1 * 0.72) * 0.5,
+		(RM_CC_PZ1 + RM_CC_ZB) * 0.5),
+		vec3(inner, (RM_CC_TY1 * 0.72 - RM_CC_PLINTH) * 0.5, (RM_CC_PZ1 - RM_CC_ZB) * 0.5),
+		0.10), MID_CC_STEEL));
+
+	h = hmin3(h, hit3(sd_round_box(pf, vec3(inner, 0.17, panel.hl), 0.06), MID_CC_PANEL));
+	h = hmin3(h, hit3(sd_round_box(tf, vec3(inner, 0.17, tower.hl), 0.06), MID_CC_PANEL));
+
+	for (int sgn = 0; sgn < 2; sgn++) {
+		float sx = sgn != 0 ? RM_CC_X1 - RM_CC_CHEEK * 0.5 : RM_CC_X0 + RM_CC_CHEEK * 0.5;
+		vec3 q = p - vec3(sx, 0.0, 0.0);
+		float prof = max(sd_round_box(q - vec3(0.0,
+			(RM_CC_PLINTH + RM_CC_TY1) * 0.5, (RM_CC_PZ1 + RM_CC_ZB) * 0.5),
+			vec3(RM_CC_CHEEK * 0.5, (RM_CC_TY1 - RM_CC_PLINTH) * 0.5,
+				(RM_CC_PZ1 - RM_CC_ZB) * 0.5), 0.10),
+			-1e9);
+		float front = sd_round_box(q - vec3(0.0,
+			(RM_CC_PLINTH + RM_CC_PY1) * 0.5, (RM_CC_PZ0 + RM_CC_PZ1) * 0.5),
+			vec3(RM_CC_CHEEK * 0.5, (RM_CC_PY1 - RM_CC_PLINTH) * 0.5,
+				(RM_CC_PZ1 - RM_CC_PZ0) * 0.5 * -1.0 + 0.0), 0.10);
+		h = hmin3(h, hit3(min(prof, front), MID_CC_CHEEK));
+	}
+
+	/* the tube */
+	{
+		vec3 q = tf - vec3(CC_U[CC_CRT], 0.0, CC_S[CC_CRT]);
+		h = hmin3(h, hit3(sd_torus(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+			1.18, 0.17), MID_CC_BRASS));
+		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+			1.14, 0.09), MID_CC_GLASS));
+	}
+	/* two meters */
+	for (int m = 0; m < 2; m++) {
+		int idx = m != 0 ? CC_NET : CC_BATT;
+		vec3 q = tf - vec3(CC_U[idx], 0.0, CC_S[idx]);
+		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
+			vec3(CC_HU[idx] * 0.92, 0.10, CC_HS[idx] * 0.88), 0.05), MID_CC_BRASS));
+		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
+			vec3(CC_HU[idx] * 0.78, 0.07, CC_HS[idx] * 0.74), 0.03), MID_CC_GLASS));
+	}
+
+	/* two switches */
+	for (int sw = 0; sw < 2; sw++) {
+		vec3 q = pf - vec3(CC_U[sw], 0.0, CC_S[sw]);
+		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
+			vec3(CC_HU[sw] * 0.82, 0.03, CC_HS[sw] * 0.82), 0.03), MID_CC_PANEL));
+		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
+			0.14, 0.06), MID_CC_STEEL));
+		vec3 lamp = vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z - CC_HS[sw] * 0.86);
+		h = hmin3(h, hit3(sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS));
+		h = hmin3(h, hit3(sd_sphere(vec3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
+			sw != 0 ? MID_CC_LENS_BLUE : MID_CC_LENS_AMBER));
+	}
+
+	/* the knob */
+	{
+		vec3 q = pf - vec3(CC_U[CC_VOL], 0.0, CC_S[CC_VOL]);
+		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
+			0.88, 0.035), MID_CC_BRASS));
+		float ang = atan2f(q.z, q.x);
+		float flute = 0.500 + 0.010 * spow(max(0.0, scos(ang * 18.0)), 2.0);
+		h = hmin3(h, hit3(0.85 * sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.29), q.z),
+			flute, 0.25), MID_CC_BAKELITE));
+	}
+
+	/* the two faders, the lamp's and the screen's */
+	for (int fd = 0; fd < 2; fd++) {
+		int idx = fd != 0 ? CC_SCREEN : CC_BRIGHT;
+		vec3 q = pf - vec3(CC_U[idx], 0.0, CC_S[idx]);
+		float plate = sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.04), q.z),
+			vec3(CC_HU[idx] * 0.95, 0.04, 0.30), 0.04);
+		plate = max(plate, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.14), q.z),
+			vec3(CC_HU[idx] * 0.82, 0.14, 0.11)));
+		h = hmin3(h, hit3(plate, MID_CC_BRASS));
+	}
+
+	/* the guarded set */
+	{
+		float ps = (CC_PW_G_S0 + CC_PW_G_S1) * 0.5;
+		h = hmin3(h, hit3(sd_round_box(
+			vec3(pf.x - 0.50, pf.y - (RM_CC_SKIN + 0.035), pf.z - ps),
+			vec3(2.90, 0.035, (CC_PW_G_S0 - CC_PW_G_S1) * 0.5 + 0.09), 0.05),
+			MID_CC_PANEL));
+
+		float bs = CC_S[CC_PW_OFF];
+		for (int i = 0; i < 3; i++) {
+			vec3 q = pf - vec3(CC_U[CC_PW_OFF + i], 0.0, bs);
+			h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.045), q.z),
+				CC_PW_RING, 0.045), MID_CC_BRASS));
+			h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.075), q.z),
+				CC_PW_R + 0.045, 0.075), MID_CC_BRASS));
+			float cap = max(
+				sd_sphere(vec3(q.x, q.y - (RM_CC_SKIN - 0.30), q.z), 0.50),
+				sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z), CC_PW_R, 0.16));
+			h = hmin3(h, hit3(cap, i == 0 ? MID_CC_LENS_RED
+				: i == 1 ? MID_CC_LENS_AMBER : MID_CC_LENS_GREEN));
+		}
+
+		{
+			vec3 q = pf - vec3(CC_U[CC_LOCK], 0.0, CC_S[CC_LOCK]);
+			h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.045), q.z),
+				CC_PW_RING, 0.045), MID_CC_BRASS));
+			h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.075), q.z),
+				CC_PW_R + 0.045, 0.075), MID_CC_BRASS));
+			float cap = max(
+				sd_sphere(vec3(q.x, q.y - (RM_CC_SKIN - 0.30), q.z), 0.50),
+				sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z), CC_PW_R, 0.16));
+			h = hmin3(h, hit3(cap, MID_CC_LENS_BLUE));
+		}
+
+		{
+			vec3 q = pf - vec3(CC_PW_LOCK_U, 0.0, bs);
+			float barrel = sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.055), q.z),
+				0.235, 0.055);
+			barrel = max(barrel, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.105), q.z),
+				vec3(0.032, 0.055, 0.145)));
+			h = hmin3(h, hit3(barrel, MID_CC_BRASS));
+		}
+
+		for (int sgn = 0; sgn < 2; sgn++) {
+			float u = sgn != 0 ? CC_PW_G_U : -CC_PW_G_U;
+			h = hmin3(h, hit3(sd_round_box(
+				vec3(pf.x - u, pf.y - (RM_CC_SKIN + CC_PW_G_N * 0.5), pf.z - CC_PW_G_S0),
+				vec3(0.070, CC_PW_G_N * 0.5, 0.070), 0.040), MID_CC_BRASS));
+		}
+	}
+
+	/* the pilot lenses along the lip */
+	for (int i = 0; i < 6; i++) {
+		float u = -inner + 0.70 + float(i) * (2.0 * (inner - 0.70) / 5.0);
+		vec3 q = pf - vec3(u, 0.0, -panel.hl + 0.136);
+		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
+			0.13, 0.035), MID_CC_BRASS));
+		h = hmin3(h, hit3(sd_sphere(vec3(q.x, q.y - (RM_CC_SKIN + 0.095), q.z), 0.095),
+			(i & 1) != 0 ? MID_CC_LENS_GREEN : MID_CC_LENS_AMBER));
+	}
+
+	float edge = (RM_ZF + 0.02) - (p.z + cc_dz(u_cc_out, u_aspect) + u_front_cc);
+	h.d = max(h.d, edge);
+	return h;
+}
+#else
+hit3 map_console(vec3 p)
+{
+	hit3 h = hit3(1e9, 0);
+	p = p - vec3(0.0, 0.0, cc_dz(u_cc_out, u_aspect) + u_front_cc);
+	/* (where the desk's far edge cuts it, in the room's measure; and the set made another size, in
+	 * its own: draw.c map_console) */
+	float edge = (RM_ZF + 0.02) - (p.z + cc_dz(u_cc_out, u_aspect) + u_front_cc);
+#if CC_SIZED
+	{
+		vec3 ka = vec3((RM_CC_X0 + RM_CC_X1) * 0.5, 0.0, RM_CC_ZB);
+		p = ka + (p - ka) * (1.0 / CC_K);
+	}
+#endif
+	float cx = (RM_CC_X0 + RM_CC_X1) * 0.5;
+	const float chx = (-5.10 + 15.20) * 0.5;
+	const float inner = chx - RM_CC_CHEEK;
+
+	float gross = sd_box(p - vec3(cx, RM_CC_TY1 * 0.5, (RM_CC_PZ0 + RM_CC_ZB) * 0.5),
+		vec3(chx + 0.35, RM_CC_TY1 * 0.5 + 0.55, (RM_CC_PZ0 - RM_CC_ZB) * 0.5 + 0.35));
+	if (gross > DRAWER_NEAR) {
+		return hit3(gross * CC_K, 0);
 	}
 
 	cc_face panel = cc_face_build(RM_CC_PY0, RM_CC_PZ0, RM_CC_PY1, RM_CC_PZ1);
@@ -832,75 +1083,109 @@ hit3 map_console(vec3 p)
 
 	/* the tube */
 	{
-		vec3 q = tf - vec3(CC_U[CC_CRT], 0.0, CC_S[CC_CRT]);
-		h = hmin3(h, hit3(sd_torus(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
-			1.18, 0.17), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
-			1.14, 0.09), MID_CC_GLASS));
+		vec3 q = CC_ZQ((CC_TOWER[CC_CRT] != 0 ? tf : pf) - vec3(CC_U[CC_CRT], 0.0, CC_S[CC_CRT]), RM_CC_SKIN,
+			CC_CRT);
+		h = hmin3(h, hit3(CC_ZM(CC_CRT, sd_torus(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+			1.18, 0.17)), MID_CC_BRASS));
+		h = hmin3(h, hit3(CC_ZM(CC_CRT, sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
+			1.14, 0.09)), MID_CC_GLASS));
 	}
 	/* two meters */
 	for (int m = 0; m < 2; m++) {
 		int idx = m != 0 ? CC_NET : CC_BATT;
-		vec3 q = tf - vec3(CC_U[idx], 0.0, CC_S[idx]);
-		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
-			vec3(CC_HU[idx] * 0.92, 0.10, CC_HS[idx] * 0.88), 0.05), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
-			vec3(CC_HU[idx] * 0.78, 0.07, CC_HS[idx] * 0.74), 0.03), MID_CC_GLASS));
+		vec3 q = CC_ZQ((CC_TOWER[idx] != 0 ? tf : pf) - vec3(CC_U[idx], 0.0, CC_S[idx]), RM_CC_SKIN, idx);
+		h = hmin3(h, hit3(CC_ZM(idx, sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
+			vec3(CC_HU[idx] * 0.92, 0.10, CC_HS[idx] * 0.88), 0.05)), MID_CC_BRASS));
+		h = hmin3(h, hit3(CC_ZM(idx, sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
+			vec3(CC_HU[idx] * 0.78, 0.07, CC_HS[idx] * 0.74), 0.03)), MID_CC_GLASS));
 	}
 
 	/* the brass that parts the panel in four */
-	h = hmin3(h, hit3(sd_round_box(vec3(tf.x - CC_PART_U, tf.y - (RM_CC_SKIN + 0.015), tf.z),
-		vec3(0.035, 0.015, tower.hl - 0.10), 0.015), MID_CC_BRASS));
-	h = hmin3(h, hit3(sd_round_box(vec3(pf.x - CC_PART_U, pf.y - (RM_CC_SKIN + 0.015),
-		pf.z - (panel.hl - 0.06 - 0.45) * 0.5),
-		vec3(0.035, 0.015, (panel.hl - 0.06 + 0.45) * 0.5), 0.015), MID_CC_BRASS));
+	if (CC_TSTRIP != 0) {
+		h = hmin3(h, hit3(sd_round_box(vec3(tf.x - CC_PART_U, tf.y - (RM_CC_SKIN + 0.015), tf.z),
+			vec3(0.035, 0.015, tower.hl - 0.10), 0.015), MID_CC_BRASS));
+	}
+	if (CC_PSTRIP != 0) {
+		h = hmin3(h, hit3(sd_round_box(vec3(pf.x - CC_PART_U, pf.y - (RM_CC_SKIN + 0.015),
+			pf.z - (panel.hl - 0.06 - 0.45) * 0.5),
+			vec3(0.035, 0.015, (panel.hl - 0.06 + 0.45) * 0.5), 0.015), MID_CC_BRASS));
+	}
 	h = hmin3(h, hit3(sd_round_box(vec3(pf.x, pf.y - (RM_CC_SKIN + 0.03),
 		pf.z - (panel.hl - 0.04)), vec3(inner - 0.06, 0.03, 0.03), 0.03), MID_CC_BRASS));
 
 	/* the knob, up on the tower */
 	{
-		vec3 q = tf - vec3(CC_U[CC_VOL], 0.0, CC_S[CC_VOL]);
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
-			0.88, 0.035), MID_CC_BRASS));
+		vec3 q = CC_ZQ((CC_TOWER[CC_VOL] != 0 ? tf : pf) - vec3(CC_U[CC_VOL], 0.0, CC_S[CC_VOL]), RM_CC_SKIN,
+			CC_VOL);
+		h = hmin3(h, hit3(CC_ZM(CC_VOL, sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
+			0.88, 0.035)), MID_CC_BRASS));
 		float ang = atan2f(q.z, q.x);
 		float flute = 0.500 + 0.010 * spow(max(0.0, scos(ang * 18.0)), 2.0);
-		h = hmin3(h, hit3(0.85 * sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.19), q.z),
-			flute, 0.12), MID_CC_BAKELITE));
+		h = hmin3(h, hit3(CC_ZM(CC_VOL, 0.85 * sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.19), q.z),
+			flute, 0.12)), MID_CC_BAKELITE));
 	}
 
 	/* the two faders, up on the tower beside it */
 	for (int fd = 0; fd < 2; fd++) {
 		int idx = fd != 0 ? CC_SCREEN : CC_BRIGHT;
-		vec3 q = tf - vec3(CC_U[idx], 0.0, CC_S[idx]);
+		vec3 q = CC_ZQ((CC_TOWER[idx] != 0 ? tf : pf) - vec3(CC_U[idx], 0.0, CC_S[idx]), RM_CC_SKIN, idx);
 		float plate = sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.04), q.z),
 			vec3(CC_HU[idx] * 0.95, 0.04, 0.30), 0.04);
+#if CC_ZSIZED
+		/* (the slot a hair below the plate: draw.c) */
+		plate = max(plate, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.13), q.z),
+			vec3(CC_HU[idx] * 0.82, 0.15, 0.11)));
+#else
 		plate = max(plate, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.14), q.z),
 			vec3(CC_HU[idx] * 0.82, 0.14, 0.11)));
-		h = hmin3(h, hit3(plate, MID_CC_BRASS));
+#endif
+		h = hmin3(h, hit3(CC_ZM(idx, plate), MID_CC_BRASS));
 	}
 
-	/* two switches */
-	for (int sw = 0; sw < 2; sw++) {
-		vec3 q = pf - vec3(CC_U[sw], 0.0, CC_S[sw]);
-		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
-			vec3(CC_HU[sw] * 0.82, 0.03, CC_HS[sw] * 0.82), 0.03), MID_CC_PANEL));
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
-			0.14, 0.06), MID_CC_STEEL));
+	/* two switches: in the two places, what the set is put together with there (draw.c) */
+	for (int sl = 0; sl < 2; sl++) {
+		int sw = sl != 0 ? CC_SLOT1 : CC_SLOT0;
+		if (sw < 0) {
+			continue;
+		}
+		vec3 q = CC_ZQ(pf - vec3(CC_U[sw], 0.0, CC_S[sw]), RM_CC_SKIN, sw);
+		h = hmin3(h, hit3(CC_ZM(sw, sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
+			vec3(CC_HU[sw] * 0.82, 0.03, CC_HS[sw] * 0.82), 0.03)), MID_CC_PANEL));
+		if (sw != CC_BOARD) {
+			h = hmin3(h, hit3(CC_ZM(sw, sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
+				0.14, 0.06)), MID_CC_STEEL));
+		}
 		vec3 lamp = vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z - CC_HS[sw] * 0.86);
-		h = hmin3(h, hit3(sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_sphere(vec3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
-			sw != 0 ? MID_CC_LENS_BLUE : MID_CC_LENS_AMBER));
+		h = hmin3(h, hit3(CC_ZM(sw, sd_cyl_y(lamp, 0.21, 0.05)), MID_CC_BRASS));
+		h = hmin3(h, hit3(CC_ZM(sw, sd_sphere(vec3(lamp.x, lamp.y - 0.09, lamp.z), 0.155)),
+			CC_SWLENS[sw]));
 	}
 
 	/* the buttons as one: the nearest across the panel, and a bound for the rest */
 	{
 		int best = -1;
 		float d1 = 1e9, d2 = 1e9, r2 = CC_PW_RING;
+		bool shut = abs(u_cc_lid - 1.0) < 0.5;
 		for (int i = 0; i < CC_COUNT; i++) {
-			/* (the four under the lid stand for the four on it: CC_TWIN) */
-			if (CC_BTN[i] == 0 || CC_ON[i] == CC_ON_LID) {
+			/* (the four under the lid stand for the four on it: CC_TWIN; one on it with nothing
+			 * under it for itself, shut) */
+			if (CC_BTN[i] == 0 || (CC_ON[i] == CC_ON_LID && (CC_TWIN[i] != i || !shut))) {
 				continue;
 			}
+#if CC_ZSIZED
+			/* (other sizes: the nearest by its ring, the ring of the one traced there -- draw.c) */
+			int t = CC_ON[i] == CC_ON_UNDER && shut ? CC_TWIN[i] : i;
+			float d = length(vec2(pf.x - CC_U[i], pf.z - CC_S[i]))
+				- (CC_ON[t] == CC_ON_FACE ? CC_PW_RING : CC_LB_RING) * CC_ZF[t];
+			if (d < d1) {
+				d2 = d1;
+				d1 = d;
+				best = i;
+			} else if (d < d2) {
+				d2 = d;
+			}
+			r2 = 0.0;
+#else
 			float d = length(vec2(pf.x - CC_U[i], pf.z - CC_S[i]));
 			float ring = CC_ON[i] == CC_ON_FACE ? CC_PW_RING : CC_LB_RING;
 			if (d < d1) {
@@ -912,16 +1197,28 @@ hit3 map_console(vec3 p)
 				d2 = d;
 				r2 = ring;
 			}
+#endif
 		}
 		if (best >= 0) {
-			int b = CC_ON[best] == CC_ON_UNDER && abs(u_cc_lid - 1.0) < 0.5 ? CC_TWIN[best]
-				: best;
+			int b = CC_ON[best] == CC_ON_UNDER && shut ? CC_TWIN[best] : best;
 			bool big = CC_ON[b] == CC_ON_FACE;
+#if CC_ZSIZED
+			float base = CC_ON[b] == CC_ON_LID ? CC_LID_N1 : RM_CC_SKIN;
+			hit3 bh = cc_button(cc_zq(pf - vec3(CC_U[b], 0.0, CC_S[b]), base, CC_ZF[b]),
+				big ? CC_PW_RING : CC_LB_RING, big ? CC_PW_R : CC_LB_R,
+				big ? CC_PW_DOME : CC_LB_DOME, base, CC_BTN[b]);
+			bh.d *= CC_ZF[b];
+			h = hmin3(h, bh);
+			float slab = max(pf.y - (CC_LID_N1 + 0.21 * CC_ZBMAX), (RM_CC_SKIN - 0.11 * CC_ZBMAX) - pf.y);
+#else
 			h = hmin3(h, cc_button(pf - vec3(CC_U[b], 0.0, CC_S[b]),
 				big ? CC_PW_RING : CC_LB_RING, big ? CC_PW_R : CC_LB_R,
 				big ? CC_PW_DOME : CC_LB_DOME,
 				CC_ON[b] == CC_ON_LID ? CC_LID_N1 : RM_CC_SKIN, CC_BTN[b]));
-			h = hmin3(h, hit3(d2 - r2, 0));
+			/* and the slab they stand in (draw.c says why) */
+			float slab = max(pf.y - (CC_LID_N1 + 0.21), (RM_CC_SKIN - 0.11) - pf.y);
+#endif
+			h = hmin3(h, hit3(max(d2 - r2, slab), 0));
 		}
 	}
 
@@ -981,17 +1278,26 @@ hit3 map_console(vec3 p)
 			(i & 1) != 0 ? MID_CC_LENS_GREEN : MID_CC_LENS_AMBER));
 	}
 
-	float edge = (RM_ZF + 0.02) - (p.z + cc_dz(u_cc_out, u_aspect));
-	h.d = max(h.d, edge);
+	h.d = max(h.d * CC_K, edge);
 	return h;
 }
+#endif
 
 int console_owner(vec3 p)
 {
-	p = p - vec3(0.0, 0.0, cc_dz(u_cc_out, u_aspect));
+	p = p - vec3(0.0, 0.0, cc_dz(u_cc_out, u_aspect) + u_front_cc);
+#if CC_SIZED
+	{
+		vec3 ka = vec3((RM_CC_X0 + RM_CC_X1) * 0.5, 0.0, RM_CC_ZB);
+		p = ka + (p - ka) * (1.0 / CC_K);
+	}
+#endif
 	cc_face panel = cc_face_build(RM_CC_PY0, RM_CC_PZ0, RM_CC_PY1, RM_CC_PZ1);
 	cc_face tower = cc_face_build(RM_CC_TY0, RM_CC_TZ0, RM_CC_TY1, RM_CC_TZ1);
 	for (int i = 0; i < CC_COUNT; i++) {
+		if (CC_ON[i] == CC_ON_NONE) {
+			continue;
+		}
 		vec3 q;
 		if (CC_TOWER[i] != 0) {
 			q = cc_to_face(tower, p);
@@ -1011,7 +1317,11 @@ int console_owner(vec3 p)
 		float n0 = CC_ON[i] == CC_ON_LID ? CC_LID_N0 - 0.02 : -0.15;
 		float n1 = CC_ON[i] == CC_ON_UNDER ? CC_LID_N0 - 0.02 : 1.15;
 		vec3 d = vec3(q.x - CC_U[i], q.y - (n0 + n1) * 0.5, q.z - CC_S[i]);
+#if CC_ZSIZED
+		if (sd_box(d, vec3(CC_HU[i] * CC_ZF[i], (n1 - n0) * 0.5, CC_HS[i] * CC_ZF[i])) < 0.0) {
+#else
 		if (sd_box(d, vec3(CC_HU[i], (n1 - n0) * 0.5, CC_HS[i])) < 0.0) {
+#endif
 			return i + 1;
 		}
 	}
@@ -1029,6 +1339,8 @@ vec3 pb_to_cap(vec3 p)
 hit3 map_post(vec3 p)
 {
 	hit3 h = hit3(1e9, 0);
+	/* (where it has stepped to: draw.c map_post) */
+	p.z -= u_front_pb;
 	float gross = sd_box(p - vec3(RM_PB_CX, (RM_PB_SHOULDER + RM_PB_CAP_T) * 0.5, RM_PB_CZ),
 		vec3(RM_PB_HX + 0.30, (RM_PB_SHOULDER + RM_PB_CAP_T) * 0.5 + 0.35, RM_PB_HZ + 0.55));
 	if (gross > DRAWER_NEAR) {
@@ -1086,11 +1398,37 @@ hit3 map_post(vec3 p)
 	float cap = sd_round_box(cp, vec3(RM_PB_HX + 0.14, RM_PB_CAP_T * 0.5, RM_PB_HZ + 0.14), 0.13);
 	h = hmin3(h, hit3(cap, MID_POST_RED));
 
-	h.d = max(h.d, (RM_ZF + 0.02) - p.z);
+	h.d = max(h.d, (RM_ZF + 0.02) - (p.z + u_front_pb));
 	return h;
 }
 
 /* ---- the bookcase ---- */
+
+/* the place in the row a point on a binder's spine is at, or -1 (draw.c place_at_x) */
+int binder_place_at(float x)
+{
+	int best = -1;
+	float bd = 1e9;
+	for (int i = 0; i < 9; i++) {
+		float d = abs(x - BN_X[i]);
+		if (d < bd) {
+			bd = d;
+			best = i;
+		}
+	}
+	return (best >= 0 && bd < BN_HW[best] + 0.9) ? best : -1;
+}
+
+/* what the binder at place r is bound in (draw.c place_cover) */
+int binder_cover(int r)
+{
+	if (r >= 8) {
+		return int(u_bcov_f + 0.5);
+	}
+	vec4 v = r < 4 ? u_bcov_a : u_bcov_b;
+	int k = r < 4 ? r : r - 4;
+	return int(v[k] + 0.5);
+}
 
 void binder_bound(int i, out vec3 c, out vec3 e)
 {
@@ -1181,7 +1519,7 @@ hit3 shelf_books(vec3 p)
 		float db = sd_box(p - c, e);
 		h = hmin3(h, db > DRAWER_NEAR ? hit3(db, 0) : shelf_book_map(p));
 	}
-	float x0 = RM_BK_X0 + 2.0 * RM_BK_HW + 0.15;
+	float x0 = RM_BK_RUN0;   /* (past the row's right end: draw.c shelf_row_build) */
 	float run = u_sh_hx - RM_SH_SIDE - x0;
 	if (run > 2.0) {
 		for (int i = 0; i < 3; i++) {
@@ -1284,9 +1622,11 @@ hit3 scene_map(vec3 p)
 			h = hmin3(h, map_shelf(p));
 		}
 		/* the console and the post box on the desk are pictures laid
-		 * over its sheet */
-		if (u_layer != 1) {
+		 * over its sheet, where they were made */
+		if (u_layer != 1 || u_back_pic.x < 0.5) {
 			h = hmin3(h, map_console(p));
+		}
+		if (u_layer != 1 || u_back_pic.z < 0.5) {
 			h = hmin3(h, map_post(p));
 		}
 	}
@@ -1376,17 +1716,24 @@ float scene_shadow(vec3 ro, vec3 rd, float ang)
 {
 	float tmax = 40.0;
 	float k = 1.0 / max(ang, 0.01);
-	float t = 0.05, res = 1.0, ph = 1e9;
+	float t = 0.05, res = 1.0, ph = 1e9, step = 0.0;
 	for (int i = 0; i < 40 && t < tmax; i++) {
 		float d = scene_map(ro + rd * t).d;
 		if (d < 0.004) {
 			return 0.0;
 		}
-		float y = d * d / (2.0 * ph);
-		float dd = sqrt(max(d * d - y * y, 0.0));
-		res = min(res, k * dd / max(0.0001, t - y));
+		if (d - ph > step + 1e-4) {
+			/* a bound has taken over from what it stands round: the
+			 * distance alone (draw.c's scene_shadow says why) */
+			res = min(res, k * d / t);
+		} else {
+			float y = d * d / (2.0 * ph);
+			float dd = sqrt(max(d * d - y * y, 0.0));
+			res = min(res, k * dd / max(0.0001, t - y));
+		}
 		ph = d;
-		t += clampf(d, 0.05, 1.40);
+		step = clampf(d, 0.05, 1.40);
+		t += step;
 	}
 	res = clampf(res, 0.0, 1.0);
 	return res * res * (3.0 - 2.0 * res);
@@ -1546,6 +1893,37 @@ vec3 stained(vec3 a)
 		return mix(a, vec3(0.93, 0.96, 1.0) * (lum * 1.18), 0.72);
 	}
 	return a;
+}
+
+/* The desk as a sheet of metal, plastic or stone (draw.c sheet_at, line for line). */
+void sheet_at(vec3 q, float u, float v, inout mtl m, float use)
+{
+	float t = room_fbm(u * 0.55, v * 0.55);
+	float mt = t * u_sh_fig.x;
+	if (u_sh_fig.y > 0.0) {
+		float n = room_fbm2(u * 0.09 + 5.0, v * 0.09) * 3.6 + t * 0.6;
+		float s = abs(sin((u * 0.16 + v * 0.07 + n) * M_PI));
+		mt += (1.0 - smoothstepf(0.0, 0.025 + 0.05 * t, s)) * smoothstepf(0.25, 0.65, t) * u_sh_fig.y;
+	}
+	if (u_sh_fig.z > 0.0) {
+		mt += room_noise(u * 1.2, v * 180.0) * u_sh_fig.z * 0.5;
+	}
+	if (u_sh_fig.w > 0.0) {
+		mt += smoothstepf(0.78, 0.93, room_noise(u * 38.0, v * 38.0)) * u_sh_fig.w;
+	}
+	mt = clampf(mt, 0.0, 1.0);
+	m.albedo = mix(u_sh_lo, u_sh_hi, mt);
+	m.rough = u_sh_mat.x + t * u_sh_mat.y;
+	m.metal = u_sh_mb.x;
+	m.coat = u_sh_mat.z;
+	m.coat_rough = u_sh_mat.w;
+	m.bump_freq = 60.0;
+	m.bump_amp = u_sh_mb.y;
+	m.dust = 1.0;
+	/* used: its coat thinner and the rest of it duller, as much as it has been */
+	m.rough = clampf(m.rough + use * 0.05, 0.05, 1.0);
+	m.coat *= 1.0 - 0.25 * use;
+	m.edge = 1.0 + use;
 }
 
 void desk_stains(vec3 w, inout mtl m)
@@ -1850,15 +2228,26 @@ mtl icon_material(int id, vec3 pw)
 		m.coat_rough = 0.20;
 		break;
 	case MID_GADGET_BODY: {
+		/* the clock's case, of what it is made (draw.c's, line for line) */
 		float t = room_fbm(w.x * 9.0, w.z * 9.0 + w.y * 4.0);
-		m.albedo = mix(vec3(0.036, 0.030, 0.028), vec3(0.082, 0.062, 0.050), t * 0.8);
+		float mt = t * u_ck_mix.x;
+		if (u_ck_mix.y > 0.0) {
+			float gr = 0.5 + 0.5 * sin((w.z * 13.0 + w.y * 8.0 + t * 2.6) * 2.0 * M_PI);
+			mt += gr * gr * u_ck_mix.y;
+		}
+		if (u_ck_mix.z > 0.0) {
+			mt += room_noise(w.x * 3.0, (w.z + w.y) * 160.0) * u_ck_mix.z;
+		}
+		m.albedo = mix(u_ck_lo, u_ck_hi, mt);
 		float sc = scratch_at(w.x, w.z, 0.26, 6.0, 0.006, 31.0);
 		m.albedo = mix(m.albedo, m.albedo * 2.10, clampf(sc, 0.0, 1.0) * 0.30);
-		m.rough = 0.26 + t * 0.10 + sc * 0.25;
-		m.coat = 0.34;
-		m.coat_rough = 0.185;
+		m.albedo = min(m.albedo, vec3(0.96));
+		m.rough = u_ck_mat.x + t * u_ck_mat.y + sc * 0.25;
+		m.coat = u_ck_mat.z;
+		m.coat_rough = u_ck_mat.w;
+		m.metal = u_ck_mb.x;
 		m.bump_freq = 140.0;
-		m.bump_amp = 0.020;
+		m.bump_amp = u_ck_mb.y;
 		m.dust = 0.9;
 		m.edge = 2.3;
 		break;
@@ -1909,58 +2298,63 @@ mtl icon_material(int id, vec3 pw)
 		m.dust = 0.6;
 		break;
 	}
-	case MID_BINDER_A: {
-		float t = room_fbm(w.x * 22.0, w.y * 22.0);
-		float cell = spow(room_noise(w.x * 48.0, w.y * 48.0), 2.4);
-		m.albedo = mix(vec3(0.176, 0.048, 0.042), vec3(0.286, 0.098, 0.074), t);
-		m.albedo *= 0.90 + cell * 0.20;
-		float head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
-		float fade = clampf(head * (0.24 + room_fbm2(w.x * 1.9 + 3.0, w.y * 0.8) * 1.05), 0.0, 1.0);
-		m.albedo = mix(m.albedo, vec3(0.208, 0.132, 0.112), fade * 0.30);
-		float sc = scratch_at(w.y, w.x, 0.50, 5.0, 0.011, 4.0) * 0.85
-			+ scratch_at(w.x, w.y, 0.28, 4.0, 0.008, 9.0) * 0.60;
-		m.albedo = mix(m.albedo, m.albedo * 1.80, clampf(sc, 0.0, 1.0) * 0.32);
-		m.rough = 0.50 + t * 0.22 + fade * 0.16;
-		m.coat = 0.26 * (1.0 - fade * 0.65);
-		m.coat_rough = 0.30 + fade * 0.22;
-		m.bump_freq = 56.0;
-		m.bump_amp = 0.085;
-		m.dust = 1.0;
-		m.edge = 2.6;
-		break;
-	}
-	case MID_BINDER_B: {
-		float t = room_fbm(w.x * 26.0, w.y * 26.0);
-		float weave = 0.5 + 0.5 * ssin(w.x * 120.0) * ssin(w.y * 120.0);
-		m.albedo = mix(vec3(0.044, 0.082, 0.056), vec3(0.086, 0.140, 0.092), t);
-		m.albedo *= 0.92 + weave * 0.14;
-		float head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
-		float fade = clampf(head * (0.28 + room_fbm2(w.x * 1.7 + 8.0, w.y * 0.8) * 1.0), 0.0, 1.0);
-		m.albedo = mix(m.albedo, vec3(0.108, 0.118, 0.098), fade * 0.34);
-		float sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 14.0) * 0.8;
-		m.albedo = mix(m.albedo, m.albedo * 1.55, clampf(sc, 0.0, 1.0) * 0.30);
-		m.rough = 0.82 + fade * 0.10;
-		m.bump_freq = 78.0;
-		m.bump_amp = 0.070;
-		m.dust = 1.0;
-		m.edge = 2.4;
-		break;
-	}
+	case MID_BINDER_A:
+	case MID_BINDER_B:
 	case MID_BINDER_FAV: {
-		float t = room_fbm(w.x * 26.0, w.y * 26.0);
-		float weave = 0.5 + 0.5 * ssin(w.x * 120.0) * ssin(w.y * 120.0);
-		m.albedo = mix(vec3(0.300, 0.156, 0.022), vec3(0.420, 0.220, 0.036), t);
-		m.albedo *= 0.92 + weave * 0.14;
-		float head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
-		float fade = clampf(head * (0.20 + room_fbm2(w.x * 1.7 + 4.0, w.y * 0.8) * 0.9), 0.0, 1.0);
-		m.albedo = mix(m.albedo, vec3(0.300, 0.240, 0.160), fade * 0.30);
-		float sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 27.0) * 0.8;
-		m.albedo = mix(m.albedo, m.albedo * 1.30, clampf(sc, 0.0, 1.0) * 0.30);
-		m.rough = 0.82 + fade * 0.10;
-		m.bump_freq = 78.0;
-		m.bump_amp = 0.070;
-		m.dust = 1.0;
-		m.edge = 2.4;
+		/* (draw.c's: what the binder at this place is bound in) */
+		int place = id == MID_BINDER_FAV ? 8 : binder_place_at(w.x);
+		int made = id == MID_BINDER_A ? 0 : (id == MID_BINDER_B ? 1 : 2);
+		int cv = place >= 0 ? binder_cover(place) : made;
+		vec3 lo = BC_LO[cv], hi = BC_HI[cv], fc = BC_FADE[cv];
+		if (BC_CLOTH[cv] < 0.5) {
+			float t = room_fbm(w.x * 22.0, w.y * 22.0);
+			float cell = spow(room_noise(w.x * 48.0, w.y * 48.0), 2.4);
+			m.albedo = mix(lo, hi, t);
+			m.albedo *= 0.90 + cell * 0.20;
+			float head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
+			float fade = clampf(head * (0.24 + room_fbm2(w.x * 1.9 + 3.0, w.y * 0.8) * 1.05), 0.0, 1.0);
+			m.albedo = mix(m.albedo, fc, fade * 0.30);
+			float sc = scratch_at(w.y, w.x, 0.50, 5.0, 0.011, 4.0) * 0.85
+				+ scratch_at(w.x, w.y, 0.28, 4.0, 0.008, 9.0) * 0.60;
+			m.albedo = mix(m.albedo, m.albedo * 1.80, clampf(sc, 0.0, 1.0) * 0.32);
+			m.rough = 0.50 + t * 0.22 + fade * 0.16;
+			m.coat = 0.26 * (1.0 - fade * 0.65);
+			m.coat_rough = 0.30 + fade * 0.22;
+			m.bump_freq = 56.0;
+			m.bump_amp = 0.085;
+			m.dust = 1.0;
+			m.edge = 2.6;
+		} else if (id == MID_BINDER_FAV && cv == 2) {
+			float t = room_fbm(w.x * 26.0, w.y * 26.0);
+			float weave = 0.5 + 0.5 * ssin(w.x * 120.0) * ssin(w.y * 120.0);
+			m.albedo = mix(lo, hi, t);
+			m.albedo *= 0.92 + weave * 0.14;
+			float head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
+			float fade = clampf(head * (0.20 + room_fbm2(w.x * 1.7 + 4.0, w.y * 0.8) * 0.9), 0.0, 1.0);
+			m.albedo = mix(m.albedo, fc, fade * 0.30);
+			float sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 27.0) * 0.8;
+			m.albedo = mix(m.albedo, m.albedo * 1.30, clampf(sc, 0.0, 1.0) * 0.30);
+			m.rough = 0.82 + fade * 0.10;
+			m.bump_freq = 78.0;
+			m.bump_amp = 0.070;
+			m.dust = 1.0;
+			m.edge = 2.4;
+		} else {
+			float t = room_fbm(w.x * 26.0, w.y * 26.0);
+			float weave = 0.5 + 0.5 * ssin(w.x * 120.0) * ssin(w.y * 120.0);
+			m.albedo = mix(lo, hi, t);
+			m.albedo *= 0.92 + weave * 0.14;
+			float head = smoothstepf(RM_BN_FOOT + 3.6, RM_BN_FOOT + 7.4, w.y);
+			float fade = clampf(head * (0.28 + room_fbm2(w.x * 1.7 + 8.0, w.y * 0.8) * 1.0), 0.0, 1.0);
+			m.albedo = mix(m.albedo, fc, fade * 0.34);
+			float sc = scratch_at(w.y, w.x, 0.46, 5.0, 0.010, 14.0) * 0.8;
+			m.albedo = mix(m.albedo, m.albedo * 1.55, clampf(sc, 0.0, 1.0) * 0.30);
+			m.rough = 0.82 + fade * 0.10;
+			m.bump_freq = 78.0;
+			m.bump_amp = 0.070;
+			m.dust = 1.0;
+			m.edge = 2.4;
+		}
 		break;
 	}
 	case MID_BOOK_LEATHER: {
@@ -2009,7 +2403,7 @@ mtl icon_material(int id, vec3 pw)
 	case MID_CC_PANEL: {
 		float t = room_fbm(w.x * 30.0, (w.y + w.z) * 30.0);
 		float crin = spow(room_noise(w.x * 90.0, (w.y - w.z) * 90.0), 1.6);
-		m.albedo = mix(vec3(0.026, 0.027, 0.030), vec3(0.062, 0.063, 0.069), t);
+		m.albedo = mix(CC_FIN_LO, CC_FIN_HI, t);
 		m.albedo *= 0.88 + crin * 0.26;
 		m.rough = (id == MID_CC_PANEL) ? 0.78 : 0.68;
 		m.coat = 0.12;
@@ -2120,10 +2514,14 @@ mtl icon_material(int id, vec3 pw)
 	if (wood.w >= 0.0) {
 		/* the desk's parts are of the desk's own timber, under its stain */
 		bool desk = id == MID_DESK_TOP || id == MID_DESK_BODY || id == MID_DRAWER_FACE
-			|| id == MID_DRAWER_WOOD;
+			|| id == MID_DRAWER_WOOD || (id == MID_CC_CHEEK && CC_WOOD_DESK != 0);
 		walnut_at(w, wood.x, wood.y, m, wood.z, wood.w, desk);
 		if (desk) {
-			m.albedo = stained(m.albedo);
+			if (u_sheet != 0) {
+				sheet_at(w, wood.x, wood.y, m, wood.w);
+			} else {
+				m.albedo = stained(m.albedo);
+			}
 		}
 		if (id == MID_DRAWER_WOOD) {
 			m.coat = 0.0;
@@ -2206,7 +2604,7 @@ void surface_material(vec3 p, int id, vec3 n_geo, float curv, out mtl m, out vec
 		float wear = clampf(curv * 1.4 * m.edge, 0.0, 1.0);
 		if (m.metal > 0.5) {
 			m.rough = max(0.045, m.rough - wear * 0.11);
-			m.albedo = mix(m.albedo, vec3(0.95, 0.80, 0.42), wear * 0.45);
+			m.albedo = mix(m.albedo, min(m.albedo * 1.35 + 0.05, vec3(0.96)), wear * 0.45);
 		} else {
 			m.albedo = mix(m.albedo, m.albedo * 1.30, wear * 0.55);
 			m.rough = clampf(m.rough - wear * 0.14, 0.05, 1.0);
@@ -2323,7 +2721,14 @@ int room_owner(vec3 p, int id)
 				}
 			}
 		}
-		return best < 0 ? 0 : best < DESK_SHELF_COUNT ? best + 1 : DESK_SHELF_FAV + 1;
+		if (best < 0) {
+			return 0;
+		}
+		if (best >= DESK_SHELF_COUNT) {
+			return DESK_SHELF_FAV + 1;
+		}
+		vec4 bo = best < 4 ? u_border_a : u_border_b;
+		return int(bo[best < 4 ? best : best - 4] + 0.5) + 1;
 	}
 	if (id <= 0 || id > MID_GEAR) {
 		return 0;

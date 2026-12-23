@@ -89,13 +89,13 @@ def put(name, xs):
     baked[name] = xs
 
 
-# ---- the drawer (聞き比べ 4, 開ける・閉める「重く はっきり」: set 1's new 1, struck heavier and softer, the
+# ---- the drawer (the fourth set listened to, opening and shutting: set 1's new 1, struck heavier and softer, the
 # weight where it is heard).
 #
 # As wm.c moves it, clicked (drawer_go): on drawer_ease, a spring, DRAWER_S for the whole way, and at its stop
 # the first time the spring gets there, DRAWER_HIT_U of the way through (0.19 s). The run is made for that --
 # off at once, slowing as it comes, as loud at its fastest as the run chosen was -- and the stop there, as hard
-# as the one chosen. (2026-11-20, the owner: 引き出しの動きと効果音があっていない. They had been made for a drawer
+# as the one chosen. (2026-11-20. They had been made for a drawer
 # let go of from rest, speeding up to its stop at 0.55 s: heard a third of a second after the drawer was
 # there.) Moved by a finger, it is two runs going round, slowly and quickly, out or in, faded between by how
 # fast it goes, as a sheet slid is (wm.c drawer_snd_*).
@@ -156,14 +156,14 @@ def drawer(name, out, hitk, jf, pre, weight, g):
 drawer('out', 1, 1.0026, 0.9883, 4664, 1.7384, 1.55993)
 drawer('in', 0, 0.9211, 1.0017, 24806, 1.5370, 1.58616)
 
-# ---- a sheet put down on a leather mat (聞き比べ 1, 新しい 革 1), against the desk's sheet-down at 0.7: for any
+# ---- a sheet put down on a leather mat (the first set listened to, the new leather 1), against the desk's sheet-down at 0.7: for any
 # soft one (leather, linoleum, felt)
 
 put('sheet-down-soft', [trim(mono(render('sheet_down', '0 mat 1\n0 size 1.037\n0 hard 1.178\n0 jf 1.0377\n0 pan 0\n'
                                               '0.0 air 1\n0.0627 land 1\n', 0.9, p), 0.31715 / 0.7))
                            for p in takes(8377, 3)])
 
-# ---- a sheet slid (聞き比べ 1, all six): on the wood, a soft mat (leather) and the clear one, going slowly
+# ---- a sheet slid (the first set listened to, all six): on the wood, a soft mat (leather) and the clear one, going slowly
 # (450 points a second) and quickly (1700), 1.6 s of each to go round for as long as it moves; wm.c fades
 # between the two by the speed.
 
@@ -172,8 +172,8 @@ for mat, mname, pres in ((0, 'wood', (38597, 44333)), (1, 'soft', (36912, 32938)
         x = mono(render('sheet_slide', '0 mat %d\n0 pan 0\n0 speed %.1f\n' % (mat, speed), 2.3, p), 0.4418)
         put('slide-%s-%s' % (mname, how), [loop(x, int(0.4 * SR), int(1.6 * SR), int(0.15 * SR))])
 
-# ---- the Control Panel (聞き比べ 2). The lit caps, against the push at 0.8: on (点ける 1), off (消す 2), one
-# that only does something (表示 2), SLEEP's and SUSPEND's (SLEEP 1)
+# ---- the Control Panel (the second set listened to). The lit caps, against the push at 0.8: on (its first), off (its second), one
+# that only does something (its second), SLEEP's and SUSPEND's (SLEEP 1)
 
 CAP = 0.71234 / 0.8
 for name, score, pre in (('cc-cap-on', '0 kind 1\n0 jf 1.0067\n0 hard 1.021\n', 2563),
@@ -182,7 +182,7 @@ for name, score, pre in (('cc-cap-on', '0 kind 1\n0 jf 1.0067\n0 hard 1.021\n', 
                          ('cc-cap-sleep', '0 kind 0\n0 size 0.75\n0 jf 1.0198\n0 hard 0.899\n', 18810)):
     put(name, [trim(mono(render('cap', score + '0 pan 0\n0.0 down 1\n0.09 up 1\n', 0.6, p), CAP)) for p in takes(pre, 3)])
 
-# AIRPLANE (機内モード, 点ける・戻す): its cap and both levers, against the push at 0.8; the aerial after them,
+# AIRPLANE (on, and back): its cap and both levers, against the push at 0.8; the aerial after them,
 # at 0.7 as the desk plays it, and for the WIRELESS lever too
 
 
@@ -210,13 +210,13 @@ for name, cap, l1, l2 in (('cc-air-on', ('1\n0 jf 1.0270', 32221), ('0\n0 jf 1.0
 put('aerial-up', [trim(mono(render('aerial', '0 dir 1\n0 jf 1.0001\n0 pan 0\n0.0 go 1\n1.55 stop 1\n', 1.9, 11648), AIR))])
 put('aerial-down', [trim(mono(render('aerial', '0 dir 0\n0 jf 0.9979\n0 pan 0\n0.0 go 1\n1.55 stop 1\n', 1.9, 6236), AIR))])
 
-# a lever (レバー, 上げる 2・下げる 2), against the throw at 1
+# a lever (up 2, down 2), against the throw at 1
 
 for name, score, pre in (('cc-lever-up', '0 dir 1\n0 jf 1.0229\n0 hard 1.124\n', 29404),
                          ('cc-lever-down', '0 dir 0\n0 jf 1.0179\n0 hard 1.086\n', 183)):
     put(name, [trim(mono(render('lever', score + '0 pan 0\n0.0 throw 1\n', 0.4, p), 0.78886)) for p in takes(pre, 3)])
 
-# a knob's detent (つまみ, ゆっくり・速く), against one at 1: the click, and the shaft's grease as it goes
+# a knob's detent (slow and quick), against one at 1: the click, and the shaft's grease as it goes
 # into it at the speed the slow turn had at its middle
 
 put('cc-knob', [trim(mono(render('knob', '0 jf 0.9991\n0 pan 0\n0.0 detent 1\n0 0.05 speed 0 0.7\n0.05 0.12 speed 0.7 0\n',
@@ -236,7 +236,7 @@ def two(dsp, score, first, second, at, secs, pre, g):
     return a, b
 
 
-# the key (鍵, 両方): in, and turned; turned back, and out -- each at 1
+# the key (both): in, and turned; turned back, and out -- each at 1
 
 KEY = 0.64620
 xs = two('lock', '0 jf 1.0233\n0 pan 0\n', 'in', 'turn', 1.45, 2.0, 3545, KEY)
@@ -244,7 +244,7 @@ put('cc-key-in', xs[0]); put('cc-key-turn', xs[1])
 xs = two('lock', '0 jf 1.0109\n0 pan 0\n', 'back', 'out', 1.45, 2.0, 26153, KEY)
 put('cc-key-back', xs[0]); put('cc-key-out', xs[1])
 
-# the walnut lid (くるみの蓋, 両方): lifted, and at its stop, up and down -- each at 1
+# the walnut lid (both): lifted, and at its stop, up and down -- each at 1
 
 LID = 1.75273
 xs = two('lid', '0 dir 1\n0 jf 1.0251\n0 pan 0\n', 'lift', 'stop', 0.42, 1.0, 35951, LID)
@@ -252,7 +252,7 @@ put('cc-lid-up', xs[0]); put('cc-lid-up-stop', xs[1])
 xs = two('lid', '0 dir 0\n0 jf 0.9780\n0 pan 0\n', 'lift', 'stop', 0.42, 1.0, 11054, LID)
 put('cc-lid-down', xs[0]); put('cc-lid-down-stop', xs[1])
 
-# SHUT DOWN (電源を切る, 新しい 1): the button, the relay and the set going out, at 1
+# SHUT DOWN (the new 1): the button, the relay and the set going out, at 1
 
 put('cc-power', [trim(mono(render('power', '0 jf 0.9929\n0 pan 0\n0.0 press 1\n', 3.6, 45854), 1.49493))])
 

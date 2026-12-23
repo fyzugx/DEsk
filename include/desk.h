@@ -139,9 +139,232 @@ enum {
 	DESK_CC_SAVE,
 	DESK_CC_NIGHT,
 	DESK_CC_DISPLAY,
+	/* (2026-12-13) what else a switch's place can hold: KEEP AWAKE (#35), the PERFORMANCE
+	 * lever (#45), the switchboard (#71) -- each on the set only where it is put */
+	DESK_CC_AWAKE,
+	DESK_CC_PERF,
+	DESK_CC_BOARD,
+	/* (2026-12-13) the user's own: four
+	 * buttons the size of the eight in and on the lid, and two toggles the size of Bluetooth's,
+	 * whose words, signs, colours and what they do are written on their tags
+	 * (console_custom<N>.*, console_switch<N>.*) -- each on the set only where it is put */
+	DESK_CC_CUSTOM1,
+	DESK_CC_CUSTOM2,
+	DESK_CC_CUSTOM3,
+	DESK_CC_CUSTOM4,
+	DESK_CC_CUSTOM_SW1,
+	DESK_CC_CUSTOM_SW2,
 	DESK_CC_LID,
 	DESK_CC_COUNT,
 };
+#define DESK_CC_CUSTOMS 4       /* the user's own buttons */
+#define DESK_CC_CUSTOM_SWS 2    /* and toggles */
+
+/* What a switch's place on the Control Panel holds (shell.conf console_left and
+ * console_right, and the blueprint): nothing, the wireless lever, the Bluetooth toggle, KEEP
+ * AWAKE, the PERFORMANCE lever, the switchboard. */
+enum {
+	DESK_CCM_NONE = 0,
+	DESK_CCM_WIRELESS,
+	DESK_CCM_BLUETOOTH,
+	DESK_CCM_AWAKE,
+	DESK_CCM_PERF,
+	DESK_CCM_BOARD,
+	DESK_CCM_CUSTOM1,   /* the user's own toggles (DESK_CC_CUSTOM_SW1, _SW2) */
+	DESK_CCM_CUSTOM2,
+	DESK_CCM_COUNT,
+};
+/* What the user's own are cast in: a cap's glass, a toggle's pilot lens -- opal, as the ones that
+ * are nobody's colour in particular are, amber, green, blue, red. */
+enum { DESK_CCL_WHITE = 0, DESK_CCL_AMBER, DESK_CCL_GREEN, DESK_CCL_BLUE, DESK_CCL_RED,
+	DESK_CCL_COUNT };
+/* The signs that can be etched into an own button's cap: the set's own (power .. display, as on its
+ * buttons) and some more (play, a note, a star, ...): 0 none. */
+enum {
+	DESK_CCI_NONE = 0, DESK_CCI_POWER, DESK_CCI_RESTART, DESK_CCI_LOGOUT, DESK_CCI_SUSPEND,
+	DESK_CCI_LOCK, DESK_CCI_SLEEP, DESK_CCI_AIR, DESK_CCI_SAVE, DESK_CCI_NIGHT, DESK_CCI_DISPLAY,
+	DESK_CCI_PLAY, DESK_CCI_NOTE, DESK_CCI_STAR, DESK_CCI_HEART, DESK_CCI_HOME, DESK_CCI_MAIL,
+	DESK_CCI_GLOBE, DESK_CCI_TERMINAL, DESK_CCI_CAMERA, DESK_CCI_MIC, DESK_CCI_BELL, DESK_CCI_GEAR,
+	DESK_CCI_FOLDER, DESK_CCI_GAME, DESK_CCI_ONE, DESK_CCI_TWO, DESK_CCI_THREE, DESK_CCI_FOUR,
+	DESK_CCI_COUNT,
+};
+const char *desk_console_sign_name(int sign);
+bool desk_console_sign_parse(const char *s, int *sign);
+/* the sign drawn into a box w by h about (cx, cy): for the blueprint's tag, as the cap has it */
+void desk_console_sign_path(cairo_t *cr, int sign, double cx, double cy, double r);
+const char *desk_console_lens_name(int lens);
+bool desk_console_lens_parse(const char *s, int *lens);
+/* and how big the set is made */
+enum { DESK_CCS_COMPACT = 0, DESK_CCS_STANDARD, DESK_CCS_LARGE, DESK_CCS_COUNT };
+/* what its case is enamelled (crinkle black as made; dark enough under all of them for the words
+ * engraved on it to read), and what its cheeks and lid are of: walnut as made, or the desk's own
+ * timber under the desk's stain */
+enum { DESK_CCF_BLACK = 0, DESK_CCF_GREEN, DESK_CCF_NAVY, DESK_CCF_GREY, DESK_CCF_OXBLOOD, DESK_CCF_COUNT };
+enum { DESK_CCW_WALNUT = 0, DESK_CCW_DESK, DESK_CCW_COUNT };
+
+/* How the Control Panel is put together (2026-12-13): the guarded
+ * set at the left (and the dials over it), what is in the two switches' places (DESK_CCM_*),
+ * the four on the lid and the four under it read left to right with the top row first
+ * (DESK_CC_AIR .. DESK_CC_DISPLAY; DESK_CC_PW_OFF, _BOOT, _OUT, _SUSPEND), and its size. */
+struct desk_console_layout {
+	int lid_left;   /* (an int: the struct has no padding, and is compared as bytes) */
+	int place[2];
+	/* (2026-12-13) which button is in each of the eight places, or -1 for none: any of
+	 * AIRPLANE .. DISPLAY, SUSPEND and the user's own anywhere, SHUT DOWN, RESTART and LOG OUT
+	 * under the lid only (they are what the lid and its key guard) */
+	int lid[4];
+	int under[4];
+	int size;
+	int finish;     /* DESK_CCF_* */
+	int wood;       /* DESK_CCW_* */
+	/* the tower's parts put somewhere (console-parts.h, 2026-12-13): 1 << DESK_CCT_* for each, and
+	 * where, in hundredths of a unit across and up the tower from its middle */
+	int at_set;
+	int at_u[6], at_s[6];
+	/* what the user's own buttons' caps and toggles' lenses are cast in (DESK_CCL_*) */
+	int cap[DESK_CC_CUSTOMS];
+	int lamp[DESK_CC_CUSTOM_SWS];
+	/* (2026-12-13) and the panel's five put somewhere (console-parts.h DESK_CCN_*: the
+	 * lid, across only, the switches' two places, LOCK, SLEEP): 1 << each, and where, in hundredths
+	 * of a unit across and up the panel from its middle */
+	int pat_set;
+	int pat_u[5], pat_s[5];
+	/* (2026-12-13) how big each part is made, in hundredths, 0 as made (console-parts.h
+	 * DESK_CCZ_*: the tower's six, the panel's four, the twelve buttons) */
+	int scale[22];
+	/* (2026-12-13) which of the tower's six are put on the
+	 * panel instead (1 << DESK_CCT_*), at_u and at_s then across and up the panel */
+	int at_panel;
+	/* (2026-12-16) 1: the set as v0.1
+	 * had it, and nothing above counts (shell.conf console_style = classic) */
+	int classic;
+};
+/* What is written on the user's own (their tags): the word cut round a button's ring or stamped
+ * under a toggle, and the sign etched into a button's cap (DESK_CCI_*). Not in the room's trace:
+ * drawn over it, so a new word wants nothing traced again. */
+#define DESK_CC_WORD 48
+struct desk_console_words {
+	char button[DESK_CC_CUSTOMS][DESK_CC_WORD];
+	int sign[DESK_CC_CUSTOMS];
+	char toggle[DESK_CC_CUSTOM_SWS][DESK_CC_WORD];
+};
+/* true if that is not what was written; NULL is nothing written */
+bool desk_console_set_words(const struct desk_console_words *w);
+void desk_console_layout_made(struct desk_console_layout *l);
+/* What a room traced from now on is to have; true if that is not what it was. A part in both
+ * places is in the left one only; an order that is not of its four is the one made. NULL is
+ * the set as made. */
+bool desk_set_console(const struct desk_console_layout *l);
+/* the names shell.conf and the blueprint use: the parts (DESK_CCM_*), the sizes, and the buttons
+ * that can be put in the guarded set's eight places (by DESK_CC_*: the eight it was made with and
+ * the user's own four, custom1 .. custom4; NULL or -1 for anything else) */
+const char *desk_console_part_name(int m);
+bool desk_console_part_parse(const char *s, int *m);
+const char *desk_console_size_name(int size);
+bool desk_console_size_parse(const char *s, int *size);
+const char *desk_console_button_name(int cc);
+int desk_console_button_parse(const char *s);
+const char *desk_console_finish_name(int f);
+bool desk_console_finish_parse(const char *s, int *f);
+const char *desk_console_wood_name(int w);
+bool desk_console_wood_parse(const char *s, int *w);
+/* Is a piece of the set on it at all: a control it is put together without is not. */
+bool desk_console_piece_here(int piece);
+/* Is it on the lid, or under it (a button the lid is down over, the lid's key and lid guard it);
+ * and is it a piece drawn with the lid (those, and the lid itself: DESK_CCP_GUARD) */
+bool desk_console_piece_on_lid(int piece);
+bool desk_console_piece_under_lid(int piece);
+bool desk_console_piece_with_lid(int piece);
+
+/* (2026-12-13) The switchboard (#71, DaeTheDruid's tuner), a part a switch's place may hold:
+ * its jacks bring up a card for the networks, Bluetooth's devices or the sound. */
+/* The word stamped under a lever or the knob -- WIRELESS, BLUETOOTH,
+ * VOLUME -- under the point: DESK_CC_WIFI, _BT or _VOL, else -1. What is
+ * behind the control comes out on a tuner for it. */
+int desk_console_legend_hit(int w, int h, double px, double py);
+
+/* The tuner: a switchboard, on a card that comes out from under the set's
+ * controls, for what is behind a lever or the knob -- the networks in
+ * range, the Bluetooth devices, the speakers and microphones. Each has a
+ * jack in a row along the board, its name engraved under it and a lamp
+ * over it; a cord comes up through the shelf to a brass plug, which is in
+ * the jack of the one in use. Pulled out and put in another jack, it takes
+ * that one; put in the hole on the shelf, it lets go. A row too long for
+ * the board slides along it, a jack at a time or a board at a time (the
+ * stops under it). A button on the left looks again (or, for sound, a
+ * band switch chooses between playing and recording), and one on the
+ * right opens the whole program. Laid out 1200 x 320. */
+#define DESK_TUNER_MAX 40
+#define DESK_TUNER_ROW 10        /* jacks on the board at once */
+struct desk_tuner {
+	char title[64];                    /* engraved at its corner */
+	int n;
+	char name[DESK_TUNER_MAX][128];
+	bool lit[DESK_TUNER_MAX];          /* connected, or the one in use */
+	bool known[DESK_TUNER_MAX];        /* saved, or paired */
+	bool secure[DESK_TUNER_MAX];       /* Wi-Fi: it wants a password */
+	int signal[DESK_TUNER_MAX];        /* Wi-Fi: 0..100; otherwise -1 */
+	int sel;                           /* the jack the keys are on */
+	int want;                          /* the jack the plug went into, not answered yet; -1 */
+	int failed;                        /* the jack that did not take; -1 */
+	double pos;                        /* the first jack on the board, between two while sliding */
+	double plug_x, plug_y;             /* where the plug is, in the board's units */
+	char read1[128], read2[96];        /* the readout: a name, and how it stands */
+	char read3[128], read4[96];        /* the other readout: what is in use now */
+	const char *left;                  /* the left button's word, or NULL */
+	int band;                          /* -1 none; else which of band_word is chosen */
+	const char *band_word[2];
+	const char *right;                 /* the right button's word */
+	int hot, hot_at;                   /* DESK_TUNER_* under the pointer, or -1; which jack or stop */
+	bool busy;                         /* something asked of it, not back yet */
+	double clock;                      /* the busy lamps: lit when odd */
+};
+enum {
+	DESK_TUNER_OUT = -3,     /* not on it */
+	DESK_TUNER_PLATE = -1,   /* on it, on nothing */
+	DESK_TUNER_PLUG = 0,
+	DESK_TUNER_JACK,
+	DESK_TUNER_LEFT,
+	DESK_TUNER_BAND,
+	DESK_TUNER_RIGHT,
+	DESK_TUNER_PREV,         /* the ends of the row: along it a jack */
+	DESK_TUNER_NEXT,
+	DESK_TUNER_STOP,         /* a board along at once */
+	DESK_TUNER_REST,         /* the hole on the shelf the plug is put in to let go */
+	DESK_TUNER_CORD,         /* where the cord comes up through the shelf (never hit) */
+};
+struct desk_tuner_place {
+	double x, y, w, h;       /* where it is drawn */
+	double k;                /* its size against the 600 x 400 it is laid out at */
+	double travel;           /* how far it rises out of its slot */
+	double pan;              /* how far the set is drawn down to make room for it */
+};
+void desk_draw_tuner(cairo_t *cr, const struct desk_tuner *t, const struct desk_tuner_place *pl,
+	double pull);
+/* Where the card rests on the screen w by h (for desk_draw_tuner at pull 1,
+ * and desk_tuner_hit): standing in the slot along the top of the set,
+ * above it, as placed on the set before the set is drawn pl->pan lower to
+ * make room for it; clip_y is the slot's line, which it goes down into;
+ * pl->travel how far it rises; and the margin round it for its shadow. */
+bool desk_console_card_place(int w, int h, struct desk_tuner_place *pl, double *clip_y,
+	int *margin);
+/* What is under a point on it, out: DESK_TUNER_*. On a jack or a stop,
+ * *at is which. */
+int desk_tuner_hit(const struct desk_tuner *t, const struct desk_tuner_place *pl, double px,
+	double py, double *at);
+/* Where on the board, in its units, jack i is (DESK_TUNER_JACK), or the
+ * hole on the shelf (_REST), or where the cord comes up (_CORD). False for
+ * a jack slid off the board. */
+bool desk_tuner_spot(const struct desk_tuner *t, int what, int i, double *x, double *y);
+/* The cord and its plug, over the board: n points in the board's units,
+ * the plug's end first. ring_x >= 0 rings the jack it would go into;
+ * held lifts the plug off the board. */
+void desk_draw_cord(cairo_t *cr, const struct desk_tuner_place *pl, const double *x,
+	const double *y, int n, double ring_x, double ring_y, bool held);
+/* The set drawn dy lower on the screen than it is laid out (to make room
+ * above it for the tuner's card): the hit tests below look that much
+ * higher up it. */
+void desk_console_set_pan(double dy);
 
 /* How the screens are used, as DISPLAY and Super+P go round them (Windows' Project): the desk
  * going on onto the others, the desk's own on all of them, the desk's only, the others only;
@@ -183,6 +406,16 @@ struct desk_console_state {
 	/* what the four on the lid have on, and whether this machine can */
 	bool air_on, save_on, night_on;
 	bool save_ok, night_ok;
+	/* (2026-12-13) the parts a switch's place may hold: KEEP AWAKE on; how hard the machine
+	 * works, 0 power saving, 1 balanced, 2 performance, and whether anything here can say */
+	bool awake_on;
+	int perf;
+	bool perf_ok;
+	/* the user's own toggles, thrown on (2026-12-13) */
+	bool custom_on[DESK_CC_CUSTOM_SWS];
+	/* the switchboard (#71): the band whose jack on its plate is held down, and the one whose card
+	 * is up (DESK_CC_WIFI, _BT or _VOL; -1 none) */
+	int choose_down, choose_open;
 	/* DISPLAY: how the screens are used (DESK_SCREENS_*), whether there is more than one;
 	 * and what the tube says after a press (DESK_SCREENS_*), and how much, 0 .. 1 */
 	int screens_mode;
@@ -210,6 +443,9 @@ bool desk_console_guard_hit(int w, int h, double px, double py, double open);
  * middle of its free edge. What a finger lifting it holds. */
 bool desk_console_lid_point(int w, int h, double open, double along, double *x, double *y);
 bool desk_console_lid_ready(int w, int h);
+/* The set as v0.1 had it (shell.conf console_style = classic, 2026-12-16): its glass over the
+ * three is a piece drawn shut too (DESK_CCP_GUARD), and lifts at once with the key home. */
+bool desk_console_classic(void);
 /* Is the pointer on the set as it stands on the desk, seen from the desk's
  * own camera? This is what sends you over to it. */
 bool desk_console_desk_hit(int w, int h, double px, double py, double drawer_open);
@@ -257,7 +493,9 @@ struct desk_post_curl {
 	double s, lift;
 	int hot;
 };
-enum { DESK_LETTER_READ, DESK_LETTER_MARK, DESK_LETTER_DISCARD, DESK_LETTER_ACTION };
+/* (DISCARD_ALL: every letter in the box, offered on any of them while there are two or more) */
+enum { DESK_LETTER_READ, DESK_LETTER_MARK, DESK_LETTER_DISCARD, DESK_LETTER_ACTION,
+	DESK_LETTER_DISCARD_ALL };
 void desk_draw_post(cairo_t *cr, int w, int h,
 	const struct desk_note *notes, int n, int hover, double warm, double pos,
 	const struct desk_post_curl *curl);
@@ -281,6 +519,18 @@ bool desk_post_letter_box(int w, int h, int i, int n, double pos,
 /* The letter opened out, on a sheet you can put down on the desk. */
 cairo_surface_t *desk_letter_sheet(const struct desk_note *note,
 	double w, double h);
+/* A letter read at the post box (2026-12-16, GitHub #87): opened out and held up in front of the box,
+ * three tags under it -- back in the box, thrown away, down to the desk. Where the sheet (sw by sh
+ * pixels as made) is held, its corner at sheet[0..1] and as big as sheet[2..3], and where each tag is;
+ * what is under a point (a DESK_PBR_*, -2 the sheet, -1 nothing); and the tags drawn, the one under
+ * the hand lifted (cr at the row's top left, as big as row[2..3]). */
+enum { DESK_PBR_BACK = 0, DESK_PBR_DISCARD, DESK_PBR_DESK, DESK_PBR_TAGS };
+void desk_post_reading_place(int w, int h, double sw, double sh, double sheet[4],
+	double tag[DESK_PBR_TAGS][4], double row[4]);
+int desk_post_reading_hit(int w, int h, double sw, double sh, double px, double py);
+void desk_draw_post_reading_tags(cairo_t *cr, int w, int h, double sw, double sh, int hot);
+/* the sheet with its shadow round it, margin pixels each side */
+cairo_surface_t *desk_post_reading_sheet(cairo_surface_t *sheet, double margin);
 bool desk_post_desk_hit(int w, int h, double px, double py, double drawer_open);
 bool desk_post_view_hit(int w, int h, double px, double py);
 bool desk_post_shelf_hit(int w, int h, double px, double py);
@@ -323,9 +573,9 @@ void desk_binder_forget(void);
  * changed (i18n.h). */
 void desk_draw_forget_words(void);
 /* The part of the screen an open binder, fanned from `first`, can cover:
- * x, y, w, h -- the whole screen while it is still being taken down and
- * opened (open_t under 1). */
-void desk_binder_box(int w, int h, double first, double open_t, double box[4]);
+ * x, y, w, h -- and while binder shelf is still being taken down and opened
+ * (open_t under 1), as far as it goes there (it was the whole screen). */
+void desk_binder_box(int w, int h, int shelf, double first, double open_t, double box[4]);
 /* What it is drawn from as binder shelf is taken down and opened, printed
  * ahead a piece a call while the pointer is on it: true while there is more. */
 bool desk_binder_anim_warm(int w, int h, int shelf);
@@ -416,6 +666,9 @@ bool desk_book_find_box(int w, int h, const struct desk_book_look *look, double 
 /* What it is drawn from as it is taken down and opened, printed ahead a
  * piece a call while the pointer is on it: true while there is more. */
 bool desk_book_warm(int w, int h);
+/* What the book lies on when it is open (its boards and shadow) drawn ahead, whole or as small
+ * as things in motion are drawn (shrink, as sprite_shrink): false if it already was. */
+bool desk_book_base_warm(int w, int h, double shrink);
 
 /* A sheet taken out of a binder, in the hand: middle (cx, cy), turned by
  * angle, height 0 (on the desk) to 1 (held up), which sets its shadow. */
@@ -438,7 +691,15 @@ void desk_draw_window_base(cairo_t *cr, cairo_surface_t *blank, cairo_surface_t 
  * under it; the row under the hand and the word in it; how far the sheet is
  * slid up; where it is kept. */
 enum { DESK_FORM_SECTION, DESK_FORM_CHECK, DESK_FORM_CHOICE, DESK_FORM_DATE,
-	DESK_FORM_ACTION, DESK_FORM_SIGN };
+	DESK_FORM_ACTION, DESK_FORM_SIGN, DESK_FORM_HEADING, DESK_FORM_TILE, DESK_FORM_TITLE };
+/* A contents is printed as a book's contents page is (2026-12-21): a title is its title, large, in the middle,
+ * over a double rule; a heading is a chapter -- numbered, in the order the
+ * headings come, its name over a rule; a tile is a place in it: the picture
+ * of what it is and its name, set three or two to a line as the sheet is wide,
+ * and a dotted line from the name to the number of the sheet it is on
+ * (folio), taking you there (2026-12-20); value 1 there to be used, 0
+ * printed faint, -1 not laid out at all -- what is not on this computer is
+ * left out of the contents. */
 /* A date is laid out as a choice's words are: back a month, the month,
  * on a month; back a day, the day, on a day; and none.
  * An action opens another program. "Open ›" is written after its label in
@@ -467,8 +728,14 @@ struct desk_form_row {
 	                              * it, its name on a brass plate -- not words */
 	int swatch_with;             /* and the other of the two, its samples are in: the
 	                              * stain the woods are under, the wood the stains are on */
+	int folio;                   /* a tile: the number of the sheet it is on; 0 none */
 };
-enum { DESK_SWATCH_NONE, DESK_SWATCH_WOOD, DESK_SWATCH_STAIN };
+enum {
+	DESK_SWATCH_NONE, DESK_SWATCH_WOOD, DESK_SWATCH_STAIN,
+	/* the front door's three: swatch_with is the other two, the first of them times 16 and
+	 * the second -- the door's colour and wall, its door and wall, its door and colour */
+	DESK_SWATCH_DOOR, DESK_SWATCH_DOOR_COLOUR, DESK_SWATCH_DOOR_WALL
+};
 struct desk_shell_form {
 	const struct desk_form_row *rows;
 	int n;
@@ -483,6 +750,10 @@ struct desk_shell_form {
 	int fan_row, fan_was;
 	double fan_t;
 	double sign_t;               /* a signature being written (0 < sign_t < 1); else all of it */
+	bool more_hover;             /* the hand on MORE, at the foot (desk_shell_form_more_at) */
+	int folio;                   /* the sheet's number, printed in the middle of its foot,
+	                              * as a book's page's ("— 3 —"), nothing of the rows
+	                              * printed over it; 0 none */
 };
 void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_shell_form *f);
 /* The shell's paper, fresh as a pad's sheet, over all of the clip. */
@@ -493,6 +764,11 @@ void desk_stick_colour(int c, double *r, double *g, double *b);
  * a choice, or 0 over an action's "Open ›"; -1. */
 int desk_shell_form_hit(double w, double h, const struct desk_shell_form *f, double x,
 	double y, int *opt);
+/* Whether (x, y) is on the foot of the form, where MORE is printed while
+ * there is more of it below: nothing of the rows is printed there then,
+ * and pressing it slides the form on (2026-12-19). */
+bool desk_shell_form_more_at(double w, double h, const struct desk_shell_form *f, double x,
+	double y);
 /* How tall all of it is, w wide. */
 double desk_shell_form_height(double w, const struct desk_shell_form *f);
 /* Where row i is on the form, w wide: its top and its height (for keeping
@@ -712,7 +988,18 @@ struct desk_agenda_look {
 	 * binder's own terms, eye_f 0 for none: drawn flat) */
 	double yaw, pitch;
 	double eye_x, eye_y, eye_f;
+	/* (2026-12-16, GitHub #37) a thing to do just ticked off: its id, and how far along it the pencil
+	 * has drawn its line, 0..1 (strike_id 0 for none: the line of one done is drawn whole) */
+	int strike_id;
+	double strike_t;
+	/* (2026-12-16, GitHub #33) how many of the plans [0] and the things to do [1] are turned past,
+	 * above the first that shows, when there are more than the page has room for: the wheel turns
+	 * them (desk_agenda_scroll); -1, to the last of them, with the slot for a new one under it */
+	int first[2];
 };
+/* The wheel over the binder at x, y (its own terms, desk_agenda_unturn): the list under it turned a
+ * note on (dir 1) or back (-1), as far as it goes. True if it moved (look->first is changed). */
+bool desk_agenda_scroll(double w, double h, struct desk_agenda_look *look, double x, double y, int dir);
 /* What the pointer is on in the binder, with *arg the pad's colour or the
  * note's id. */
 enum {
@@ -763,6 +1050,9 @@ int desk_agenda_ruler_minute(double w, double h, double x);
  * the shelf, and whether the pointer is on it. */
 void desk_allapps_box(int w, int h, double *x, double *y, double *pw, double *ph);
 bool desk_allapps_hit(int w, int h, double px, double py);
+/* Where the plate lies on a w x h screen and what stands either side of it along the back, said in say
+ * (for the log); false where it is on one of them -- it never should be. */
+bool desk_allapps_clear(int w, int h, char *say, size_t n);
 /* The tray along the back of the desk -- console, clock, battery, post box,
  * that plate -- and where it ends down the screen with the drawer shut:
  * windows are kept below this. Measured from the traced room; a fair guess
@@ -784,8 +1074,9 @@ void desk_draw_window_shadow(cairo_t *cr, double x, double y, double w, double h
 /* with_shadow bakes the drop shadow into the frame. A live window passes
  * false and keeps its shadow as a separate scene node, so that dragging it
  * moves the shadow instead of repainting it. */
+/* title_clear: so much more of the heading's right end kept clear of the title (its marks) */
 void desk_draw_window_frame(cairo_t *cr, double x, double y, double w, double h,
-	const char *title, bool focused, int hover_btn, bool with_shadow);
+	const char *title, bool focused, int title_clear, bool with_shadow);
 /* The paper under a program that draws its own frame and is laid on the
  * shell's paper anyway: a plain margin, no heading (title seeds the paper).
  * DESK_MOUNT round it, DESK_MOUNT_TOP above it. */
@@ -884,7 +1175,16 @@ struct desk_drawer_item {
 	/* a picture to look like, seen from above, its longest side along the room's units */
 	cairo_surface_t *picture;
 	double along;
+	/* it stands back under the desk's front edge, which throws its shadow over it: the
+	 * mat's leather case (thing-matcase.c) */
+	bool tuck;
 };
+/* The leather case the desk mat rolls up into, lying in the drawer, ppu pixels to the
+ * room's unit, turned so, and its middle in the picture: rolled up with the mat's cloth
+ * (cloth) showing at its open end, or, the mat out on the desk (out), lying flat and empty
+ * with its cord undone (after PR #72, DaeTheDruid). */
+cairo_surface_t *desk_mat_case_lying(double ppu, double turn, bool out, const float cloth[3],
+	unsigned seed, double *ax, double *ay);
 /* The row, in room units across the drawer, 0 its middle: slot k's middle
  * in a row of m, how far apart they are, and how big a thing is drawn in a
  * row that full (1 while they fit at their own size). */
@@ -1027,6 +1327,26 @@ enum desk_finder_part desk_finder_camera_at(double x, double y);
 /* The eyepiece's glass, in the camera's units: where the view through it
  * opens out from as it comes up to the eye. */
 void desk_finder_camera_eyepiece(double *x, double *y, double *w, double *h);
+/* The flash on the camera's shoe, for Photocopy (rendered with the camera,
+ * art/camera): drawn as the camera is, s pixels to its unit, over the
+ * camera -- so over the camera's own top, how far desk_finder_flash_up
+ * says, in its units -- with its ready lamp lit or not. And the light it
+ * adds as it goes off, rendered with it (black where it adds none), to be
+ * added to what is there -- each into cr's own picture, which it fills,
+ * its alpha left 0, so that laid over anything it adds to it: on the
+ * camera and the flash from behind (the camera's width across, s pixels to
+ * its unit; its top desk_finder_fire_y over the camera's own, in its
+ * units, so desk_finder_fire_size's w by h), and on what is taken, square
+ * on, the middle of its beam in the middle (as wide as
+ * desk_finder_beam_cm says, in cm, across, and three quarters of that
+ * high). */
+void desk_draw_finder_flash(cairo_t *cr, double s, bool ready);
+double desk_finder_flash_up(void);
+double desk_finder_fire_y(void);
+void desk_finder_fire_size(double s, int *w, int *h);
+void desk_draw_finder_fire(cairo_t *cr, double s);
+double desk_finder_beam_cm(void);
+void desk_draw_finder_beam(cairo_t *cr);
 /* And the middle of the mode dial, likewise: where its clicks are heard. */
 void desk_finder_camera_dial(double *x, double *y);
 /* A sheet folded away as just the packet -- no shadow, not turned -- for
@@ -1038,15 +1358,64 @@ bool desk_drawer_handle_hit(int screen_w, int screen_h, double px, double py, do
  * screen; the desk under where the paper was, the flap itself; and which
  * instruction, if any, is at a point in the box it is drawn in (top right
  * on the sheet's corner, its size * 1.12 + 18 square: wm.c view_curl_paint). */
-enum { DESK_CURL_FOLD, DESK_CURL_UNFOLD, DESK_CURL_DISCARD, DESK_CURL_ITEMS };
-void desk_curl_sizes(int screen_w, int screen_h, double *rest, double *open);
+enum { DESK_CURL_FOLD, DESK_CURL_UNFOLD, DESK_CURL_WEIGHT, DESK_CURL_TRACE, DESK_CURL_FLAG,
+	DESK_CURL_COPY, DESK_CURL_DISCARD, DESK_CURL_ITEMS };
+/* What the back of a sheet's corner says, by the sheet (2026-12-16: Tracing paper, Favorite and
+ * Photocopy after the paperweight), and how the corner goes. */
+struct desk_curl_look {
+	bool maximized;   /* Unfold reads Refold */
+	bool weighted;    /* Paperweight reads Lift the weight */
+	bool traced;      /* Tracing paper reads Plain paper */
+	bool flagged;     /* its program in the favourites: Favorite reads Unfavorite */
+	bool no_flag;     /* no program owns up to it: Favorite faint, and not to be pressed */
+	bool marks;       /* a sheet too small for the words: turned up, the marks alone */
+	/* corner_style classic (2026-12-16, as v0.1 had it): folded flat, Fold, Unfold and Discard */
+	bool classic;
+	/* corner_style simple (2026-12-16): at rest a little curled up all the time -- its marks are
+	 * on the sheet's heading (desk_draw_heading_marks) -- and turned up, all it says, as any corner */
+	bool curled;
+	double rest;      /* how far it is turned at rest, in pixels */
+	/* how round it goes over, turned all the way up (2026-12-16: the way the page of a map is
+	 * peeled back off what is under it) -- the radius of the roll, in pixels; 0, folded flat */
+	double roll;
+};
+/* At rest and turned up, and the roll turned up (desk_curl_look.roll), for a corner that says the
+ * words, its marks alone, says them and is curled up at rest, or is as v0.1 had it. */
+enum desk_curl_kind { DESK_CURL_WORDS, DESK_CURL_MARKS, DESK_CURL_CURLED, DESK_CURL_CLASSIC };
+void desk_curl_sizes(int screen_w, int screen_h, enum desk_curl_kind kind, double *rest,
+	double *open, double *roll);
+/* The radius of a corner's roll turned s of the way it goes up to open. */
+double desk_curl_roll_at(double s, double open, const struct desk_curl_look *look);
 /* The traced room in screen coordinates, as the compositor lays it for a
  * drawer position: for drawing what lies under something lifted off it. */
 void desk_paint_room_at(cairo_t *cr, int screen_w, int screen_h, double drawer_open);
 void desk_draw_curl(cairo_t *cr, double B, double s, double open, double lift,
-	int hot, bool maximized, const char *title);
-int desk_curl_hit(double B, double s, double open, double lx, double ly);
+	int hot, const struct desk_curl_look *look, const char *title);
+/* A glass paperweight (2026-12-16), as seen from above lying on a sheet, d across (its shadow round it
+ * within DESK_WEIGHT_MARGIN of d each side): a sheet with one on it stays over the other sheets. seed
+ * which flower is in its glass. */
+#define DESK_WEIGHT_MARGIN 0.22
+void desk_draw_paperweight(cairo_t *cr, double d, unsigned seed);
+int desk_curl_hit(double B, double s, double open, const struct desk_curl_look *look, double lx,
+	double ly);
+/* The flag a sheet's corner sticks on it as its program goes into the favourites, or comes off it as
+ * it comes out of them (2026-12-16): a strip of the favourites binder's mustard film, w by h, standing
+ * out past the sheet's right edge by DESK_FLAG_OUT of its length; drawn square on, lit as on the desk. */
+#define DESK_FLAG_W 64.0
+#define DESK_FLAG_H 17.0
+#define DESK_FLAG_OUT 0.58
+void desk_draw_sheet_flag(cairo_t *cr, double w, double h);
 bool desk_curl_contains(double B, double s, double lx, double ly);
+/* corner_style simple (2026-12-16): Fold, Unfold (Refold) and Discard printed on a sheet's
+ * heading at its right end, `clear` from the sheet's right edge -- how wide they are together, where
+ * one is (its top left and size, in the sheet's terms, w across), drawn (the sheet at x, y), which is
+ * at a point, and a pencil ring round one centred at (cx, cy). */
+double desk_heading_marks_width(void);
+void desk_heading_mark_box(double w, double clear, int item, double *x, double *y, double *z);
+void desk_draw_heading_marks(cairo_t *cr, double x, double y, double w, double clear, bool maximized,
+	bool focused);
+int desk_heading_marks_hit(double w, double clear, double lx, double ly);
+void desk_draw_heading_ring(cairo_t *cr, double cx, double cy, double z, unsigned seed);
 bool desk_frame_title_hit(double lx, double ly, double w, double h);
 int desk_frame_resize_edges(double lx, double ly, double w, double h);
 /* One edge of a sheet being opened out to the desk, the panel folded under
@@ -1137,6 +1506,13 @@ double desk_px_per_pt(int screen_w);
  * program not yet installed); false, and path the first place looked, when it
  * is not there. */
 bool desk_art_find(const char *kind, const char *file, char *path, size_t n);
+/* The game space (gamespace.h): the bookcase's camera as the screen shows it,
+ * and the plate on the bookcase that turns to it. */
+struct desk_gs_cam;
+bool desk_shelf_cam(int screen_w, int screen_h, struct desk_gs_cam *out);
+void desk_draw_games_plate(cairo_t *cr, int screen_w, int screen_h, bool hot, double swing);
+bool desk_games_plate_hit(int screen_w, int screen_h, double px, double py);
+bool desk_games_plate_box(int screen_w, int screen_h, double b[4]);
 bool desk_scene_ready(int screen_w, int screen_h);
 /* 0..1 through the two desk sheets, for the docket that lies on the bare
  * desk while they are traced. Meaningless once the desk is up. */
@@ -1216,7 +1592,32 @@ struct desk_door_mood {
 	double heavy;        /* 0..1: drizzle to a downpour, flurries to a blizzard */
 	unsigned decor;      /* DESK_DECOR_* */
 	int year;            /* the year it is, where it is written */
+	unsigned door;       /* the door as chosen, DESK_DOOR_LOOK(): 0 the one it was made as --
+	                      * set or not (it is not the weather) */
 };
+
+/* The front door as chosen (2026-12-17: shell.conf door, door_colour and door_wall): the door
+ * (DESK_DOOR_*: panelled with the frosted glass over two panels as it was made, six panels, boards
+ * with iron straps across them, or one flat leaf with a slit of glass up its hinge side), its
+ * colour (DESK_DOOR_C_*: walnut as made, oak, or painted) and the wall round it (DESK_WALL_*: brick
+ * as made, painted brick, cut stone, plaster, painted boards, concrete). All of it how they are
+ * lit and shaded, and none of it more to trace: the door is as quick to draw in any of them. */
+enum { DESK_DOOR_GLAZED, DESK_DOOR_PANELLED, DESK_DOOR_PLANKS, DESK_DOOR_FLUSH, DESK_DOOR_SHAPES };
+enum {
+	DESK_DOOR_C_WALNUT, DESK_DOOR_C_OAK, DESK_DOOR_C_GREEN, DESK_DOOR_C_BLUE, DESK_DOOR_C_RED,
+	DESK_DOOR_C_WHITE, DESK_DOOR_C_BLACK, DESK_DOOR_C_GREY, DESK_DOOR_COLOURS
+};
+enum {
+	DESK_WALL_BRICK, DESK_WALL_WHITE_BRICK, DESK_WALL_STONE, DESK_WALL_PLASTER, DESK_WALL_BOARDS,
+	DESK_WALL_CONCRETE, DESK_WALL_KINDS
+};
+#define DESK_DOOR_LOOK(door, colour, wall) \
+	((unsigned)(door) * 64u + (unsigned)(colour) * 8u + (unsigned)(wall))
+/* which of the three (0 the door, 1 its colour, 2 the wall) is val, in shell.conf's words (glazed,
+ * panelled, planks, flush; walnut, oak, green, blue, red, white, black, grey; brick, white_brick,
+ * stone, plaster, boards, concrete); and back */
+bool desk_door_parse(int which, const char *val, int *out);
+const char *desk_door_word(int which, int v);
 
 /* The screen lock: the front door of the house the desk is in, seen from
  * its step. Who lives here (name, and picture or NULL), how many letters of
@@ -1236,6 +1637,10 @@ struct desk_lock_look {
 	int typed;
 	bool caret, checking, caps;
 	double fail, back, lean, turn, open, push;
+	/* (a login screen drawn with DEsk's doors, 0 in DEsk itself) away: metres further
+	 * back than a step, down the path to the street; glow: no room behind
+	 * the door but light, that bright, and out of the doorway as it opens */
+	double away, glow;
 	double steady;      /* 0: the head bobs as it walks; 1: not at all */
 	cairo_surface_t *inside;
 	int inside_view;    /* which of the room's views inside is: DESK_VIEW_SHELF or _CONSOLE */
@@ -1302,8 +1707,13 @@ void desk_lock_pose(const struct desk_lock_times *tm, struct desk_lock_look *loo
  * inside, its picture as it is now, or NULL); moves a mask of
  * 1 << DESK_LOCK_MOVE_*, and 0 to let every film go. Kept, they are what
  * desk_draw_lock shows for those moves. Returns the moves asked for that
- * want the room's picture to be filmed and were not given it. */
-unsigned desk_lock_films(int w, int h, const struct desk_lock_look *look, unsigned moves);
+ * want the room's picture to be filmed and were not given it. any_light:
+ * the door is not being looked at, and films made in another light (the sun
+ * elsewhere, all else the same) do -- none is made again for that. A film
+ * or still made in another light is shown, either way, until the one for
+ * the light as it is has been made. */
+unsigned desk_lock_films(int w, int h, const struct desk_lock_look *look, unsigned moves,
+	bool any_light);
 /* waits until whatever is being filmed ahead is made (desk-preview) */
 void desk_lock_films_settle(void);
 /* whether look, on a w x h screen, is drawn from a film: a frame of one is
@@ -1494,15 +1904,29 @@ void desk_mat_settle(int w);
  * linoleum lie on it as mats (desk_mat). They are traced
  * into the room, so another is a room traced again; walnut as it was made,
  * unless another is chosen. The bookcase and the console are walnut
- * whatever the desk is: they are other furniture. */
+ * whatever the desk is: they are other furniture.
+ * Since 2026-12-17 the
+ * desk may be of metal, plastic or stone instead (DESK_WOOD_METAL and on: not timbers), each in
+ * five finishes where a timber has its five stains -- metal: steel, brass, copper, black steel,
+ * zinc; plastic: white, mustard, terracotta, black, grey; stone: white marble, travertine, brown
+ * marble, black marble, concrete (desk_finish_name). */
 enum desk_wood {
 	DESK_WOOD_WALNUT = 0,
 	DESK_WOOD_OAK,
 	DESK_WOOD_CHERRY,
 	DESK_WOOD_MAPLE,
 	DESK_WOOD_EBONY,      /* black, the grain showing through */
+	DESK_WOOD_METAL,      /* (not a timber: a sheet of it, all of a piece) */
+	DESK_WOOD_PLASTIC,
+	DESK_WOOD_STONE,
 	DESK_WOOD_COUNT,
 };
+#define DESK_WOOD_TIMBERS DESK_WOOD_METAL   /* the timbers come first */
+/* What a stain is on a desk not of timber: its finish -- "Steel", "Brass", ... (English, for
+ * TR) -- or NULL for a timber, whose stains are its own words; and the word shell.conf has for
+ * it (desk_stain = brass), which desk_stain_parse reads as that stain. */
+const char *desk_finish_name(int wood, int stain);
+const char *desk_finish_val(int wood, int stain);
 enum desk_stain {
 	DESK_STAIN_NATURAL = 0,
 	DESK_STAIN_HONEY,
@@ -1514,17 +1938,92 @@ enum desk_stain {
 /* As shell.conf writes them: false for anything else. */
 bool desk_wood_parse(const char *s, int *wood);
 bool desk_stain_parse(const char *s, int *stain);
-/* Is the stain made for the wood? Ebony is not stained brown or dark
+/* Is the stain (or finish) made for the wood? Ebony is not stained brown or dark
  * brown: on black they are one colour, and nearly its own. A stain not made
- * for a wood is taken as natural on it (desk_set_wood, desk_wood_sample). */
+ * for a wood is taken as natural on it (desk_set_wood, desk_wood_sample). A
+ * desk not of timber has all five of its finishes. */
 bool desk_stain_offered(int wood, int stain);
 /* The desk made of this now: true when that is a change, and the room is
  * to be traced again for it (desk_room_forget). */
 bool desk_set_wood(int wood, int stain);
+
+/* Where the lamp that lights the desk stands (shell.conf lamp; 2026-12-19 -- (a), one of three): at the near right as the room was made, at the
+ * near left, or in the middle of the near edge. True if that is a change: the room is traced again
+ * for it, as for another wood. The things at the back are laid from their pictures where there are
+ * pictures of them in that light, and traced with the desk where not. */
+enum { DESK_LAMP_RIGHT, DESK_LAMP_LEFT, DESK_LAMP_MIDDLE, DESK_LAMP_COUNT };
+bool desk_set_lamp(int lamp);
+
+/* What stands at the back of the desk, left to right (2026-12-11): the Control Panel, the clock and the post box,
+ * each in one of three places; and before which of them the ALL APPS plate
+ * lies -- plate, how many of the three are to its left: 3 as made, in the
+ * corner to the right of the post box (2026-12-22 -- those to its right move over for it, and
+ * nothing stands on anything). shell.conf back = console clock post, with
+ * all_apps among them where it is not last. Set before the room is traced
+ * (it is traced again when this changes, as for another wood); true when it
+ * was a change. */
+enum { DESK_BACK_CONSOLE, DESK_BACK_CLOCK, DESK_BACK_POST };
+bool desk_set_back(const int back[3], int plate);
+/* Before which of the three a plate put at at lies (how many of them stand left of it), at being where
+ * a desk of 12/19 to 12/22 put it (shell.conf allapps_at: its middle, in the room's units across the
+ * narrowest desk): left of the first of them, in that order, whose middle -- where it was made to
+ * stand -- is right of it. */
+int desk_back_plate_for(const int back[3], double at);
+/* The binders on the bookcase in another order and bound in another colour (2026-12-13):
+ * order[r] is the shelf (DESK_SHELF_*) at place r in the row, cover[i] what shelf i is bound in
+ * (cover[DESK_SHELF_COUNT]: the favourites), DESK_COVERS of them (desk_cover_name, _parse;
+ * -1 or NULL: as made). True if it is not what it was: the room is traced again in it. */
+#define DESK_COVERS 10
+bool desk_set_books(const int order[8], const int cover[9]);
+/* And where the favourites and the book of every program stand among the ten in the row
+ * (2026-12-13): places 0..9 (shelf-row.h), the
+ * binders in their order in the others; anything else as made (0 and 9). True if it changed. */
+bool desk_set_book_ends(int fav_at, int book_at);
+const char *desk_cover_name(int cover);
+int desk_cover_parse(const char *s);
+/* What stands on the bookcase's lower board, and where: for each thing, its place (0 the left end
+ * of the left bay, 1..3 where the memo pad, the calendar and the clock were made to stand, and
+ * since 2026-12-13 -- 4 the middle of the right bay
+ * and 5 its right end) or -1 (not on it). NULL: as made. True if it changed. */
+enum { DESK_LOWER_MEMO, DESK_LOWER_CALENDAR, DESK_LOWER_CLOCK, DESK_LOWER_PLANT,
+	DESK_LOWER_FRAME, DESK_LOWER_HOURGLASS, DESK_LOWER_FRAME2, DESK_LOWER_FRAME3,
+	DESK_LOWER_COUNT };
+#define DESK_LOWER_PLACES 6
+bool desk_set_shelf_things(const int place[DESK_LOWER_COUNT]);
+/* The photo frames on that board -- three of them since 2026-12-17, DESK_LOWER_FRAME, _FRAME2 and _FRAME3 --
+ * and what is in each: frame n (1 to DESK_FRAMES) shows $XDG_DATA_HOME/desk/frames/frame-<n>.png when
+ * there is one (desk-mat frame n puts one there), and the evening it was made with when there is
+ * not. desk_frame_photos_look: looked at again (once a second), true if one has come, gone or
+ * changed since; desk_frame_photos_gen counts those. desk_shelf_frame_hit: the frame at x, y in the
+ * bookcase's view of a w x h screen, 1 to DESK_FRAMES, or 0. */
+#define DESK_FRAMES 3
+bool desk_frame_photos_look(void);
+unsigned desk_frame_photos_gen(void);
+int desk_shelf_frame_hit(int w, int h, double x, double y);
+/* And what the post box and the Control Panel do as the bookcase is looked at, standing in front
+ * of that board (2026-12-13): go back into the desk's far edge, out of its way (as made), or come
+ * forward a little. True if it changed: the room is traced again. */
+enum { DESK_SHELF_FRONT_AWAY, DESK_SHELF_FRONT_FORWARD, DESK_SHELF_FRONT_COUNT };
+bool desk_set_shelf_front(int how);
+const char *desk_shelf_front_name(int how);
+bool desk_shelf_front_parse(const char *s, int *how);
+/* the plant, the frame and the hourglass where they stand, over the bookcase */
+void desk_draw_shelf_ornaments(cairo_t *cr, int screen_w, int screen_h);
+/* The drawer as long and as deep as it is made now (2026-12-13): half its width (8 to 15.2 room
+ * units, 13.2 as made) and how much deeper than it was made (0.8 to 1.3); 0 or less: as made.
+ * True if it changed: the room is traced again with it. */
+bool desk_set_drawer(double hx, double deep);
+/* each as the desk was made: console, clock, post */
+bool desk_back_home(void);
 /* A sample of it, as for a fan of them (Shell Settings): a strip of the
  * top, w by h pixels, its grain along its length, lit and toned as the desk
  * is in the room. A new reference to a picture kept for the next asking. */
 cairo_surface_t *desk_wood_sample(int wood, int stain, int w, int h);
+/* A sample of the front door for a fan of them, w by h pixels: swatch is
+ * DESK_SWATCH_DOOR, _DOOR_COLOUR or _DOOR_WALL, k the one of those it is, with the other two as
+ * the row's swatch_with has them -- the door standing in its wall, a piece of its colour round a
+ * panel's edge, or a piece of the wall. */
+cairo_surface_t *desk_door_sample(int swatch, int k, int with, int w, int h);
 
 /* ---- the clock on the back of the desk ----------------------------
  *
@@ -1534,7 +2033,10 @@ cairo_surface_t *desk_wood_sample(int wood, int stain, int w, int h);
  *      |                | MEDIA | PC    |
  *
  * that light as a hand comes near. What it shows is the compositor's to
- * say; draw.c draws it and says what is under a pointer. */
+ * say; draw.c draws it and says what is under a pointer. Since 2026-12-16
+ * it is put together as shell.conf has it (clock-parts.h): what its case is
+ * made of, the light its display is lit with, and what its four keys are --
+ * among them a WORLD page and a kitchen TIMER. */
 enum desk_clock_mode {
 	DESK_CLOCK_TIME = 0,   /* the time, the volume, the input method; the
 	                          * battery and the screen's light, where there are */
@@ -1542,6 +2044,9 @@ enum desk_clock_mode {
 	                          * its processor is, its memory, its line */
 	DESK_CLOCK_MEDIA,      /* what is playing, its transport, and the volume */
 	DESK_CLOCK_DAY,        /* the date, where the time was */
+	DESK_CLOCK_WORLD,      /* the time in three towns elsewhere */
+	DESK_CLOCK_TIMER,      /* a kitchen timer */
+	DESK_CLOCK_ALARM,      /* the alarm: the time it is set for, and whether it will ring */
 };
 /* the keys, row by row from the top left */
 enum {
@@ -1551,14 +2056,31 @@ enum {
 	DESK_CLOCK_KEY_PC,
 	DESK_CLOCK_KEYS,
 };
-/* the page a key turns up; CLOCK's is the time, which is also where the
- * others go back to when pressed again */
-static inline int desk_clock_key_mode(int key)
-{
-	static const int MODE[DESK_CLOCK_KEYS] = { DESK_CLOCK_TIME, DESK_CLOCK_DAY,
-		DESK_CLOCK_MEDIA, DESK_CLOCK_PC };
-	return key >= 0 && key < DESK_CLOCK_KEYS ? MODE[key] : DESK_CLOCK_TIME;
-}
+/* the page a key turns up, as the clock is put together; CLOCK's is the
+ * time, which is also where the others go back to when pressed again */
+int desk_clock_key_mode(int key);
+/* and the key that turns up a page, or -1 if no key does */
+int desk_clock_mode_key(int mode);
+/* What the clock is put together as (clock-parts.h): the light its display
+ * is lit with (DESK_CKD_*), what each key is (DESK_CKK_*, row by row from
+ * the top left, each once), whether it shows the seconds, whether its colon
+ * beats. Drawn so from the next face. */
+void desk_clock_set_face(int display, const int keys[DESK_CLOCK_KEYS], bool seconds,
+	bool colon_beats);
+/* What its case is made of (DESK_CKC_*): the room's, traced and pictured
+ * of it, so made so as the next room is (as the wood is). True if that is
+ * another than was wanted. */
+bool desk_set_clock_case(int make);
+/* the kitchen timer: how it is, and the marks on its page to press */
+enum { DESK_TIMER_STOPPED = 0, DESK_TIMER_RUNNING, DESK_TIMER_HELD, DESK_TIMER_RINGING };
+enum { DESK_TIMER_GO = 0, DESK_TIMER_RESET };
+/* the alarm: how it is, and the marks on its page to press -- the bell (on, off; ringing, quiet) and
+ * the snooze */
+enum { DESK_ALARM_OFF = 0, DESK_ALARM_ON, DESK_ALARM_RINGING, DESK_ALARM_SNOOZED };
+enum { DESK_ALARM_BELL = 0, DESK_ALARM_SNOOZE };
+/* and what the wheel turns over its page: its hours, or its minutes */
+enum { DESK_ALARM_FIELD_NONE = 0, DESK_ALARM_FIELD_HOURS, DESK_ALARM_FIELD_MINUTES };
+#define DESK_CLOCK_TOWNS 3
 struct desk_clock_state {
 	int mode;
 	double wake;                          /* 0..1: a hand is near, the keys are lit */
@@ -1591,6 +2113,31 @@ struct desk_clock_state {
 	 * 5 ready */
 	double boot;
 	int boot_stage;
+	/* the WORLD page: its towns' names as the display shows them, how far
+	 * ahead of UTC each is now (seconds) -- world_ok false for one whose zone
+	 * could not be read -- and how far ahead the time here is */
+	char world_name[DESK_CLOCK_TOWNS][16];
+	long world_off[DESK_CLOCK_TOWNS];
+	bool world_ok[DESK_CLOCK_TOWNS];
+	long world_here;
+	/* the TIMER: as long as it was set for (seconds), how long is left, and
+	 * how it is (DESK_TIMER_*). Its marks to press are the MEDIA page's
+	 * fields, media_hot and media_down (DESK_TIMER_GO, _RESET). */
+	int timer_set;
+	double timer_left;
+	int timer_state;
+	/* the ALARM: the time it is set for (minutes past midnight), how it is (DESK_ALARM_*), and while it
+	 * sleeps (snoozed), how long until it rings again (seconds). Its marks to press are media_hot and
+	 * media_down too (DESK_ALARM_BELL, _SNOOZE). */
+	int alarm_minute;
+	int alarm_state;
+	double alarm_snooze;
+	/* (2026-12-22) a volume or brightness key, a moment ago: its level on the whole display until level_until
+	 * (monotonic seconds, as now; 0 none) -- what (DESK_LEVEL_VOLUME or _SCREEN), how far up (0..1), muted */
+	double level_until;
+	int level_what;
+	double level;
+	bool level_muted;
 };
 /* What the clock does on a day kept: says so, and the rest of its show */
 enum { DESK_SHOW_NONE = 0, DESK_SHOW_BIRTHDAY, DESK_SHOW_XMAS, DESK_SHOW_NEWYEAR,
@@ -1609,7 +2156,9 @@ struct desk_clock_pick {
 	bool bar;             /* MEDIA: on the volume, at bar_value */
 	double bar_value;
 	bool speaker;         /* MEDIA: on the speaker, which mutes */
-	int button;           /* MEDIA: a DESK_MEDIA_* under the pointer, or -1 */
+	int button;           /* MEDIA: a DESK_MEDIA_* under the pointer, or -1;
+	                       * TIMER: DESK_TIMER_GO or _RESET; ALARM: DESK_ALARM_BELL or _SNOOZE */
+	int field;            /* ALARM: what a wheel there turns (DESK_ALARM_FIELD_*) */
 };
 bool desk_clock_pick(int w, int h, double px, double py, double drawer_open,
 	struct desk_clock_pick *out);
@@ -1689,6 +2238,74 @@ void desk_draw_card(cairo_t *cr, int w, int h, double drawer_open,
  * nothing on it, -3 not the card. */
 int desk_card_hit(const struct desk_card *c, const struct desk_card_place *pl,
 	double px, double py);
+
+/* Do not disturb (2026-12-16): letters coming in quietly (quiet), its card hung on the post box by hand
+ * (hung), and whether that is so of itself, the screen being shared or recorded (shared). Drawn so: a moon
+ * on the plate, the card at the open box. */
+void desk_post_set_quiet(bool quiet, bool hung, bool shared);
+/* the card at the open box under a point; where it is drawn, and drawn (a picture of its own) */
+bool desk_post_quiet_hit(int screen_w, int screen_h, double px, double py);
+bool desk_post_tag_area(int screen_w, int screen_h, double box[4]);
+void desk_draw_post_tag(cairo_t *cr, int screen_w, int screen_h);
+/* The card taken in the hand and hung on the box (hang), or taken down and laid by its foot
+ * (2026-12-16): from wherever it is now, the last place desk_post_tag_go put it, along a hand's way --
+ * picked up and turned upright, the hole put over the tack, the string taking it and the card swinging
+ * till it is still; or lifted off the tack, brought down and laid flat with a little slide. Then e
+ * seconds in, where it is: false once it is there and still (and drawn as when it does not move); where
+ * it is drawn, desk_post_tag_area, follows it. */
+void desk_post_tag_begin(bool hang);
+bool desk_post_tag_go(double e);
+bool desk_post_tag_moving(void);
+/* the moments a sound goes with: picked up (0), the string over the tack (1), laid down (2); -1 none
+ * since the last asked */
+int desk_post_tag_heard(void);
+
+/* ---- what a volume or brightness key brings where the clock is not in sight (2026-12-16; 12/21) ----
+ * Over a window on the whole screen, a game, the bookcase or the post box -- wherever the clock is not in
+ * sight to show it -- the desk's own clock comes at the top right of the screen for a moment, seen from the
+ * front: its case of what it is made, its display in its own light with the time and the level on it (the
+ * speaker or the sun, the blocks, the figure), its keys. (Till 12/21 a slip of paper.) DESK_LEVEL_CLOCK_W by
+ * _H points, its shadow round it within DESK_LEVEL_MARGIN. */
+enum { DESK_LEVEL_VOLUME = 0, DESK_LEVEL_SCREEN };
+#define DESK_LEVEL_MARGIN 12.0
+#define DESK_LEVEL_CLOCK_W 292.0
+#define DESK_LEVEL_CLOCK_H 52.0
+void desk_draw_level_clock(cairo_t *cr, int what, double level, bool muted, time_t now);
+
+/* ---- the computer's start (2026-12-21) ----
+ * The pictures the boot screen (data/plymouth/desk) is put together from: the clock as it was made, seen from the
+ * front in the dark with every segment unlit, and each thing the screen lights on it, lit only where it shines.
+ * In the case's units; desk_boot_part_box gives where part i (a block from the left, a figure's place) is, its glow
+ * round it included. desk-preview --plymouth makes them. */
+enum { DESK_BOOT_BODY, DESK_BOOT_WORD, DESK_BOOT_DIGIT, DESK_BOOT_BLOCK, DESK_BOOT_PERCENT, DESK_BOOT_GLOW };
+#define DESK_BOOT_BLOCKS 24
+void desk_boot_part_box(int part, int i, double box[4]);
+void desk_draw_boot_part(cairo_t *cr, int part, const char *word, int digit);
+
+/* ---- the key card (2026-12-16) ----
+ *
+ * The desk's keys printed on a card, as the cards that came with keyboards and programs once were: it
+ * comes up from the foot of the screen while Super is held alone, and goes down as it is let go (wm.c).
+ * Each row is its keys ("Super+Shift+S") and what they do, in the desk's language, under its heading.
+ * In points. */
+#define DESK_KC_ROWS 72
+enum { DESK_KC_PAPERS = 0, DESK_KC_ROOM, DESK_KC_DESKS, DESK_KC_GAMES, DESK_KC_OWN, DESK_KC_GROUPS };
+struct desk_kc_row {
+	int group;          /* DESK_KC_* */
+	char keys[48];      /* "Super+Shift+S"; "" for none */
+	char what[120];     /* what they do, already in the desk's language */
+	bool faint;         /* printed lighter: a note, not a key */
+};
+struct desk_key_card {
+	int n;
+	struct desk_kc_row row[DESK_KC_ROWS];
+};
+/* How big it is printed, in points, its shadow round it not counted (DESK_KC_MARGIN each side). */
+#define DESK_KC_MARGIN 14.0
+void desk_key_card_size(const struct desk_key_card *kc, double *w, double *h);
+/* And printed, cr in points, the card's top left at DESK_KC_MARGIN, DESK_KC_MARGIN, its shadow round it;
+ * seed how it happens to lie. */
+void desk_draw_key_card(cairo_t *cr, const struct desk_key_card *kc, unsigned seed);
 /* Where the desk is placed for a drawer position, rounded as the
  * compositor rounds it, and the line the drawer's shade stops at. False
  * until there is a room. */

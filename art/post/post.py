@@ -77,7 +77,7 @@ SPILL = (1.2, 2.6, 1.4)
 def place(room):
     """RM_PB_CX and RM_PB_CZ: at the back right corner, and as far back as
     leaves the lettering on the plate in view."""
-    cx = PB_X0 + room.grow
+    cx = PB_X0 + room.grow + case.shift('post', room)
     cz = room.zf + PB_TOP_DZ + PB_TOP_GAP + (case.RM_FOV_X * 0.5 / room.aspect) * PB_TOP_Y
     return cx, cz
 
@@ -265,6 +265,9 @@ def reach(room):
            for z in (cz - PB_HZ - 0.4, cz + PB_HZ + 0.5)]
     pts += [(x, 0.0, z) for x in (x0 - SPILL[0], x1 + SPILL[1])
             for z in (cz - PB_HZ - 0.4, cz + PB_HZ + 0.5 + SPILL[2])]
+    if case.AT:
+        # somewhere it was not made: wherever the lamp throws it from there
+        pts += case.shadow_reach(room, [p for p in pts[:8] if p[1] > 0.0])
     return pts
 
 

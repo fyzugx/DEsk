@@ -10,6 +10,7 @@
 
 #include "phone.h"
 #include "desk.h"
+#include "fonts.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -224,7 +225,7 @@ static void time_lit(cairo_t *cr, const char *s, double cx, double cy, bool on)
 	double size = strlen(s) > 5 ? 11.5 : 15.0;
 	cairo_set_font_size(cr, size);
 	cairo_text_extents_t e;
-	cairo_text_extents(cr, s, &e);
+	desk_text_extents(cr, s, &e);
 	double x = cx - e.x_advance * 0.5, y = cy + size * 0.36;
 	double a = on ? 1.0 : 0.35;
 	/* the glow in the glass, and then the figures */
@@ -233,13 +234,13 @@ static void time_lit(cairo_t *cr, const char *s, double cx, double cy, bool on)
 		for (int dx = -i; dx <= i; dx += i) {
 			for (int dy = -i; dy <= i; dy += i) {
 				cairo_move_to(cr, x + dx, y + dy);
-				cairo_show_text(cr, s);
+				desk_text_show(cr, s);
 			}
 		}
 	}
 	cairo_set_source_rgba(cr, 1.0, 0.40, 0.24, a);
 	cairo_move_to(cr, x, y);
-	cairo_show_text(cr, s);
+	desk_text_show(cr, s);
 	cairo_restore(cr);
 }
 

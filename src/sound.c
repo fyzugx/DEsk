@@ -104,7 +104,11 @@ static bool g_thread_on;
 static char g_app[64] = "DEsk";
 
 enum backend { B_NONE, B_PULSE, B_ALSA, B_FILE };
-static enum backend g_backend;
+/* set by the sound thread -- at the start, and again if the sound server
+ * turns up later -- and read by the compositor's */
+static _Atomic(enum backend) g_backend;
+/* auto, and no sound server at the start: still looking for one */
+static bool g_pa_later;
 static char g_file[512];
 
 /* DESK_SOUND_DEBUG: for each sound, how long after it was played it is
@@ -752,6 +756,36 @@ static void pulse_wake(bool sound)
 		pthread_mutex_unlock(&g_mix);
 	}
 }
+
+/* DESK_SOUND=auto, and no sound server answered at the start -- it was not
+ * up yet at login, or slow to make the lanes, or is started after DEsk:
+ * whether it is there now, tried every few seconds while nothing plays.
+ * Till then ALSA, or nowhere; once it answers, the sounds go to it, as
+ * they would have had it been there at the start (2026-12-04: a
+ * session that began before the server played to ALSA, or to nothing,
+ * until the next login). */
+static bool pulse_later(void)
+{
+	static double tried;
+	if (!g_pa_later || !atomic_load(&g_running) || now_sec() - tried < 3.0) {
+		return false;
+	}
+	tried = now_sec();
+	pthread_mutex_lock(&g_pa_life);
+	bool ok = pulse_start();
+	pthread_mutex_unlock(&g_pa_life);
+	if (ok) {
+		g_pa_later = false;
+		atomic_store(&g_backend, B_PULSE);
+		fprintf(stderr, "desk: sound: the sound server is there now; playing to it\n");
+	}
+	return ok;
+}
+#else
+static bool pulse_later(void)
+{
+	return false;
+}
 #endif
 
 /* ---- ALSA, if the library is there ---- */
@@ -797,10 +831,28 @@ static void to_s16(const float *in, int16_t *out, int n)
 }
 
 /* Wait for something to play (true), or for the end (false). */
+/* Until there is something to play: true. False when DEsk is stopping, or
+ * when the sound server has turned up meanwhile (pulse_later) and the
+ * sounds go to it from now on. */
 static bool wait_for_work(void)
 {
 	pthread_mutex_lock(&g_mix);
 	while (atomic_load(&g_running) && !voices_busy()) {
+#ifdef DESK_HAVE_PULSE
+		if (g_pa_later) {
+			struct timespec t;
+			clock_gettime(CLOCK_REALTIME, &t);
+			t.tv_sec += 3;
+			if (pthread_cond_timedwait(&g_wake, &g_mix, &t) == ETIMEDOUT && !voices_busy()) {
+				pthread_mutex_unlock(&g_mix);
+				if (pulse_later()) {
+					return false;
+				}
+				pthread_mutex_lock(&g_mix);
+			}
+			continue;
+		}
+#endif
 		pthread_cond_wait(&g_wake, &g_mix);
 	}
 	pthread_mutex_unlock(&g_mix);
@@ -1081,6 +1133,9 @@ static void *sound_main(void *arg)
 		}
 		pthread_mutex_unlock(&g_pa_life);
 #endif
+#ifdef DESK_HAVE_PULSE
+		g_pa_later = g_backend == B_NONE && !strcmp(want, "auto");
+#endif
 		if (g_backend == B_NONE && (!strcmp(want, "auto") || !strcmp(want, "alsa"))
 			&& alsa_load()) {
 			g_backend = B_ALSA;
@@ -1090,6 +1145,11 @@ static void *sound_main(void *arg)
 	static const char *names[] = { "nowhere", "the sound server", "ALSA", "a file" };
 	fprintf(stderr, "desk: sound: %d sounds made; playing to %s\n", DESK_SND_COUNT,
 		names[g_backend]);
+#ifdef DESK_HAVE_PULSE
+	if (g_pa_later) {
+		fprintf(stderr, "desk: sound: no sound server answered; looking for one every few seconds\n");
+	}
+#endif
 	atomic_store(&g_ready, true);
 	switch (g_backend) {
 	case B_ALSA:
@@ -1098,6 +1158,25 @@ static void *sound_main(void *arg)
 	case B_FILE:
 		file_run();
 		break;
+	case B_NONE:
+		/* nothing to play to: only waiting for the sound server, if it
+		 * may yet come */
+		while (atomic_load(&g_running) && g_backend == B_NONE) {
+			pthread_mutex_lock(&g_mix);
+			struct timespec t;
+			clock_gettime(CLOCK_REALTIME, &t);
+			t.tv_sec += 3;
+			pthread_cond_timedwait(&g_wake, &g_mix, &t);
+			pthread_mutex_unlock(&g_mix);
+			if (!g_pa_later || pulse_later()) {
+				break;
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	switch (g_backend) {
 #ifdef DESK_HAVE_PULSE
 	case B_PULSE:
 		/* Sounds wanted later are given a lane when their time comes;

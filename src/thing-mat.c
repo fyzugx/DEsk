@@ -9,7 +9,7 @@
  * with Ctrl makes it larger or smaller -- or, on a touch screen, a second
  * finger put down by the one holding it: drawn apart or together it grows
  * or shrinks, and turned round the first, the print turns with it
- * (2026-11-16, the owner on a Surface). By the corner lies the envelope the
+ * (2026-11-16, on a Surface). By the corner lies the envelope the
  * prints came in: more are taken out of it (desk-mat pick), and a print put
  * into it is gone from under the mat. A hand anywhere else on the desk,
  * Escape, or anything coming up over the desk, and the sheet goes back

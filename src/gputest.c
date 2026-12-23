@@ -25,12 +25,14 @@
 
 #include "compat.h"
 #include "desk.h"
+#include "clock-parts.h"
 #include "gpu.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -279,6 +281,234 @@ static void wood_from_env(void)
 		fprintf(stderr, "desk-gputest: no stain called %s\n", getenv("DESK_STAIN"));
 	}
 	desk_set_wood(wood, stain);
+	/* and what stands at the back, left to right, as shell.conf has it:
+	 * DESK_BACK="post clock console" -- and the ALL APPS plate among them where it is not last,
+	 * DESK_BACK="all_apps post clock console" (2026-12-22: those right of it moved over) */
+	const char *bk = getenv("DESK_BACK");
+	if (bk && *bk) {
+		static const char *const NAME[3] = { "console", "clock", "post" };
+		int back[3], n = 0, plate = 3;
+		unsigned seen = 0;
+		const char *q = bk;
+		while (*q && n < 4) {
+			size_t l = strcspn(q, " ,\t");
+			int k = -1;
+			for (int i = 0; i < 3 && l; i++) {
+				if (strlen(NAME[i]) == l && !strncasecmp(q, NAME[i], l)) {
+					k = i;
+				}
+			}
+			if (l && ((l == 8 && !strncasecmp(q, "all_apps", 8)) || (l == 7 && !strncasecmp(q, "allapps", 7)))) {
+				plate = n;
+			} else if (l) {
+				if (k < 0 || n == 3 || (seen >> k) & 1u) {
+					n = 4;
+					break;
+				}
+				seen |= 1u << k;
+				back[n++] = k;
+			}
+			q += l;
+			q += strspn(q, " ,\t");
+		}
+		if (n == 3) {
+			desk_set_back(back, plate);
+		} else {
+			fprintf(stderr, "desk-gputest: DESK_BACK is three of console, clock, post (all_apps among them or "
+				"not): %s\n", bk);
+		}
+	}
+	/* and the binders, as shell.conf has them: DESK_BOOKS="games media ..." (the eight in their
+	 * order along the row), DESK_COVERS="navy black ..." (what the eight are bound in, in their
+	 * own order, and the favourites last) */
+	static const char *const SHELF[8] = { "development", "internet", "office", "graphics", "media",
+		"games", "utilities", "system" };
+	int order[8], cover[9];
+	for (int i = 0; i < 8; i++) {
+		order[i] = i;
+	}
+	for (int i = 0; i < 9; i++) {
+		cover[i] = -1;
+	}
+	const char *bo = getenv("DESK_BOOKS"), *co = getenv("DESK_COVERS");
+	if (bo && *bo) {
+		int n = 0;
+		for (const char *q = bo; *q && n < 8;) {
+			size_t l = strcspn(q, " ,\t");
+			for (int i = 0; i < 8 && l; i++) {
+				if (strlen(SHELF[i]) == l && !strncasecmp(q, SHELF[i], l)) {
+					order[n++] = i;
+				}
+			}
+			q += l;
+			q += strspn(q, " ,\t");
+		}
+	}
+	if (co && *co) {
+		int n = 0;
+		for (const char *q = co; *q && n < 9;) {
+			size_t l = strcspn(q, " ,\t");
+			char w[32];
+			snprintf(w, sizeof w, "%.*s", (int)(l < 31 ? l : 31), q);
+			if (l) {
+				cover[n++] = desk_cover_parse(w);
+			}
+			q += l;
+			q += strspn(q, " ,\t");
+		}
+	}
+	if ((bo && *bo) || (co && *co)) {
+		desk_set_books(order, cover);
+	}
+	/* and where the favourites and the book stand among the ten in the row: DESK_BOOK_ENDS="5 0"
+	 * (the favourites' place, the book's; 0 9 as made) */
+	const char *be = getenv("DESK_BOOK_ENDS");
+	int fav_at = 0, book_at = 9;
+	if (be && *be && sscanf(be, "%d %d", &fav_at, &book_at) == 2) {
+		desk_set_book_ends(fav_at, book_at);
+	}
+	/* and the drawer: DESK_DRAWER="half-width deep" (13.2 1 as made) */
+	const char *dr = getenv("DESK_DRAWER");
+	if (dr && *dr) {
+		double hx = 0.0, deep = 0.0;
+		if (sscanf(dr, "%lf %lf", &hx, &deep) >= 1) {
+			desk_set_drawer(hx, deep > 0.0 ? deep : 1.0);
+		}
+	}
+	/* and what the clock's case is made of (2026-12-16): DESK_CLOCK_CASE=teak (bakelite as made) */
+	const char *ckc = getenv("DESK_CLOCK_CASE");
+	if (ckc && *ckc) {
+		int mk = desk_ck_name(ckc, DESK_CKC_NAMES, DESK_CKC_COUNT, -1);
+		if (mk < 0) {
+			fprintf(stderr, "desk-gputest: DESK_CLOCK_CASE is bakelite, teak, aluminium or ivory\n");
+			exit(2);
+		}
+		desk_set_clock_case(mk);
+	}
+	/* and how the Control Panel is put together, as shell.conf has it:
+	 * DESK_CONSOLE="lid=left left=keep_awake right=none size=large finish=green wood=desk
+	 * lid_order=night,display,airplane,power_save under_order=suspend,log_out,restart,shut_down
+	 * cap.1=green lamp.2=red at.lid=-1.2 at.left=2.5,0.8" (any of them; the rest as made; none
+	 * for an empty place, custom1 .. custom4 the user's own buttons, left=custom1 one of their
+	 * toggles, cap.N and lamp.N the glass those are cast in, at.* where a part is put, scale.* how
+	 * big) */
+	const char *ccl = getenv("DESK_CONSOLE");
+	if (ccl && *ccl) {
+		struct desk_console_layout l;
+		desk_console_layout_made(&l);
+		char buf[512];
+		snprintf(buf, sizeof buf, "%s", ccl);
+		char *save = NULL;
+		for (char *tok = strtok_r(buf, " \t", &save); tok; tok = strtok_r(NULL, " \t", &save)) {
+			char *eq = strchr(tok, '=');
+			if (!eq) {
+				continue;
+			}
+			*eq = '\0';
+			const char *v = eq + 1;
+			if (!strcmp(tok, "style")) {
+				/* style=classic: the set as v0.1 had it (2026-12-16) */
+				l.classic = !strcmp(v, "classic");
+			} else if (!strcmp(tok, "lid")) {
+				l.lid_left = !strcmp(v, "left");
+			} else if (!strcmp(tok, "left") || !strcmp(tok, "right")) {
+				desk_console_part_parse(v, &l.place[tok[0] == 'r']);
+			} else if (!strcmp(tok, "size")) {
+				desk_console_size_parse(v, &l.size);
+			} else if (!strncmp(tok, "at.", 3)) {
+				/* at.<part>=across,up: one of the tower's parts put there; or of the panel's
+				 * (at.lid=across, the lid across only) */
+				for (int k = 0; k < 6; k++) {
+					static const char *const N[6] = { "tube", "battery", "line", "volume", "lamp",
+						"screen" };
+					double u = 0.0, sv = 0.0;
+					if (!strcmp(tok + 3, N[k]) && sscanf(v, "%lf,%lf", &u, &sv) == 2) {
+						l.at_set |= 1 << k;
+						l.at_u[k] = (int)lround(u * 100.0);
+						l.at_s[k] = (int)lround(sv * 100.0);
+						/* (at.tube=u,s,panel: on the panel instead) */
+						if (strstr(v, "panel")) {
+							l.at_panel |= 1 << k;
+						}
+					}
+				}
+				for (int k = 0; k < 5; k++) {
+					static const char *const N[5] = { "lid", "left", "right", "lock", "sleep" };
+					double u = 0.0, sv = 0.0;
+					if (!strcmp(tok + 3, N[k]) && sscanf(v, "%lf,%lf", &u, &sv) >= (k ? 2 : 1)) {
+						l.pat_set |= 1 << k;
+						l.pat_u[k] = (int)lround(u * 100.0);
+						l.pat_s[k] = k ? (int)lround(sv * 100.0) : 0;
+					}
+				}
+			} else if (!strncmp(tok, "scale.", 6)) {
+				/* scale.<part>=how many times as big (console-parts.h DESK_CCZ_NAMES) */
+				static const char *const Z[22] = { "tube", "battery", "line", "volume", "lamp",
+					"screen", "left", "right", "lock", "sleep", "airplane", "power_save", "night",
+					"display", "shut_down", "restart", "log_out", "suspend", "custom1", "custom2",
+					"custom3", "custom4" };
+				for (int k = 0; k < 22; k++) {
+					if (!strcmp(tok + 6, Z[k])) {
+						l.scale[k] = (int)lround(atof(v) * 100.0);
+					}
+				}
+			} else if (!strncmp(tok, "cap.", 4) || !strncmp(tok, "lamp.", 5)) {
+				bool cap = tok[0] == 'c';
+				int k = atoi(tok + (cap ? 4 : 5)) - 1;
+				if (k >= 0 && k < (cap ? DESK_CC_CUSTOMS : DESK_CC_CUSTOM_SWS)) {
+					desk_console_lens_parse(v, cap ? &l.cap[k] : &l.lamp[k]);
+				}
+			} else if (!strcmp(tok, "finish")) {
+				desk_console_finish_parse(v, &l.finish);
+			} else if (!strcmp(tok, "wood")) {
+				desk_console_wood_parse(v, &l.wood);
+			} else if (!strcmp(tok, "lid_order") || !strcmp(tok, "under_order")) {
+				int *o = tok[0] == 'l' ? l.lid : l.under;
+				char vb[128];
+				snprintf(vb, sizeof vb, "%s", v);
+				char *s2 = NULL;
+				int k = 0;
+				for (char *b = strtok_r(vb, ",", &s2); b && k < 4; b = strtok_r(NULL, ",", &s2)) {
+					o[k++] = desk_console_button_parse(b);
+				}
+			}
+		}
+		desk_set_console(&l);
+	}
+	/* and what the post box and the Control Panel do as the bookcase is looked at:
+	 * DESK_SHELF_FRONT=away | forward */
+	const char *sf = getenv("DESK_SHELF_FRONT");
+	int how = DESK_SHELF_FRONT_AWAY;
+	if (sf && *sf) {
+		if (desk_shelf_front_parse(sf, &how)) {
+			desk_set_shelf_front(how);
+		} else {
+			fprintf(stderr, "desk-gputest: DESK_SHELF_FRONT is away or forward: %s\n", sf);
+		}
+	}
+	/* and what stands on the lower board, left to right at its six places:
+	 * DESK_THINGS="plant clock memo calendar frame hourglass" (none for an empty one) */
+	const char *th = getenv("DESK_THINGS");
+	if (th && *th) {
+		static const char *const NAME[DESK_LOWER_COUNT] = { "memo", "calendar", "clock", "plant", "frame",
+			"hourglass" };
+		int place[DESK_LOWER_COUNT], n = 0;
+		for (int t = 0; t < DESK_LOWER_COUNT; t++) {
+			place[t] = -1;
+		}
+		for (const char *q = th; *q && n < DESK_LOWER_PLACES;) {
+			size_t l = strcspn(q, " ,\t");
+			for (int t = 0; t < DESK_LOWER_COUNT && l; t++) {
+				if (strlen(NAME[t]) == l && !strncasecmp(q, NAME[t], l)) {
+					place[t] = n;
+				}
+			}
+			n += l ? 1 : 0;
+			q += l;
+			q += strspn(q, " ,\t");
+		}
+		desk_set_shelf_things(place);
+	}
 }
 
 int main(int argc, char **argv)

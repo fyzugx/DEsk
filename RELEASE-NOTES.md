@@ -1,8 +1,443 @@
 **English** | [日本語](RELEASE-NOTES.ja.md)
 
-# DEsk v0.2.2 (BETA)
+# DEsk v0.3 (BETA)
 
-## What changed since v0.2.1
+## What changed since v0.2.2
+
+v0.3 is about making the desk your own, and about playing on it: a game space beside the bookcase,
+more than one desk, a blueprint to rearrange the room and what is in it, new ways for a window's
+corner, Shell Settings starting from a contents page, and a letter when there is a newer DEsk. The
+fixes made since v0.2.2 are in it too.
+
+### The game space
+
+- **The game space.** On the bookcase (ALL APPS), a brass plate on the board under the
+  clock — GAMES → — turns you to the wall on the right and walks you up to stand square
+  in front of it: a TV, a low bookcase (as deep as the TV you chose needs) with your
+  games standing in it like boxed games of the 2000s — the case and a band across the
+  top in the colour of where the game is from (each store or launcher its own, and
+  DEsk's for your own), the title down the spine, the store's cover art on the front
+  where it has one, a few turned to show their covers when a shelf has room — a slim
+  white console standing beside the TV, a clock on the wall. Games sit on shelves by
+  where they are from, or on shelves of your own (name one on the case's card); put any
+  program in with + ADD A GAME. Take a case out: it turns its cover to you and opens
+  towards you like a book: how long you have played, when you last and first played, a
+  note of your own; take the disc out and you lean in to the console and slide it into
+  the slot; the case is shut and put back on its shelf, the game's card comes up on the
+  TV, and you go into the TV — the game has the whole screen. When it ends you come back
+  out; the Super key alone steps out while it keeps running — the TV keeps a dim picture
+  of where you were with the game's logo over it — and a click on the TV goes back in.
+  The games are those of the game launchers you have, and any program filed under Games.
+  Choose the TV in Shell Settings: Flat, Tube or Cabinet.
+
+  While a game has the screen, the desk behind it rests: nothing is drawn or made ahead
+  under it, the screen never goes dark, and GameMode (where it is installed) is asked to
+  put the game first. Its frames go straight to the screen, at once when the game asks
+  (tearing) and with the refresh following the game (VRR) where the screen can. The
+  other screens stay the desk, or go dark if you like; the pointer can be kept on the
+  game's screen. A letter comes as a slip in the corner, without a sound; Super+G shows
+  your chat program in a phone in the corner of the game; and a push-to-talk key can be
+  handed on to a voice chat under Xwayland while a Wayland game is in front. Shell
+  Settings has them under GAMES.
+
+  The way back to ALL APPS is a board hung on the wall beside the TV, and the way here
+  from the bookcase another, swinging on their nails when the hand comes to them; + ADD
+  A GAME is a board propped up in the bookcase after the last of your games. Super+G —
+  or a controller's home button — is the game space's home: from anywhere to it, out of
+  a game to the wall and back into it.
+
+  The corner is made like a real one: the room's window in the TV's glass, the wall
+  clock with its numbers, the remote and a pad left on the board, the leads off its end
+  to a socket low on the wall, the walnut worn at its edges and a little dusty. A case
+  opens as a game's case does — a rim round each half, two clips holding the card, the
+  hub through the disc's clear middle, the mirror band — and dark plastic keeps its
+  shine; the disc you carry to the console is that disc. The last case in a row shows
+  its side, and a case turned on a shelf to show its cover stands in the shelf's own
+  light and shadow.
+
+### More than one desk
+
+- **More than one desk.** The windows can be spread over up to four desks, standing side
+  by side in a row, with a leather tab for each on the left edge of the screen. Click a
+  tab, press `Super+1` to `4` or `Super+Ctrl+Left`/`Right`, or sweep three fingers
+  across the bare desk: the row slides along, each desk with its paper on it, while what
+  stands along the back -- the Control Panel, the clock, the post box, the ALL APPS
+  plate -- stays where it is, a board of its own with the steel slide the desks run on
+  along its foot. `Super+Shift+Ctrl+Left`/`Right` carries the window in front along,
+  holding it where it is as the desks go by under it; a window let go of on a tab goes
+  to that desk. The drawer, the bookcase, the Control Panel, the post box, the clock and
+  the mat are the same at every desk, and a film's little window stays with you. Shell
+  Settings' Desks sets how many; there is one, as before, until you choose more.
+
+### Make the desk your own
+
+- **The blueprint.** Shell Settings, LAYOUT, Open the blueprint: the desk drawn on
+  sheets of blueprint paper, laid over it — the back of the desk, the desk top from
+  above, the wall with the game space. Choose the TV, the mat and its size and how many
+  desks from its parts; what you change is marked in red pencil, and signing the title
+  block builds the desk that way — it is signed in your own name, written out in pencil
+  as you sign. Esc takes it up with nothing changed.
+
+  Take the drawer by an end or its front edge to make it longer, shorter, deeper or
+  shallower. On its BOOKCASE page, carry the binders into the order you like and bind
+  each in oxblood, green, mustard, navy, black, tan, grey, plum, blue or red; on the
+  lower board, move the memo pad, the calendar and the clock about, or stand a pot
+  plant, a photo frame or an hourglass there instead.
+- **What stands at the back, and where.** On the blueprint, pick up the Control Panel,
+  the clock or the post box and carry it to another one's place: they swap. Sign, and
+  the room is traced again with them there (`back = console clock post` in shell.conf).
+  The things on the bookcase's lower board step aside for the post box.
+- **Put the Control Panel together your way.** On the blueprint's CONTROL PANEL page:
+  choose the lid at the left or the right, and the whole set is made that way round — or
+  carry its walnut lid (with the lock and the key) anywhere along the panel, and
+  whatever is in its way goes round to its other side; carry the switches, LOCK and
+  SLEEP anywhere on the panel too; carry the buttons on the lid, or under it, into the
+  order you like; choose what is in each of the two switch places — the wireless lever,
+  the Bluetooth toggle, KEEP AWAKE, a PERFORMANCE lever, the switchboard, or nothing;
+  make it compact, standard or large; enamel its case black, green, navy, grey or
+  oxblood, and make its cheeks and lid walnut or the desk's own wood. Sign, and the room
+  is drawn again with it so.
+
+  And on its tower, carry the tube, the two meters, the volume knob and the two faders
+  anywhere you like (red where one will not go); the brass strips between the halves
+  step aside when something stands across them. What stands up on the panel goes either
+  in the row along its lip, which the desk sees with the Control Panel put away, or
+  behind the desk's edge — never across it, where it would stand half cut off.
+
+  **Sizes.** A large Control Panel has twice the room across and up for its parts, each
+  as big as the others — and on the desk, put away, it takes the room a standard one
+  does. Take any part's corner on the blueprint and pull to make it bigger or smaller:
+  the tube, the meters, the knob and the faders, the switches, LOCK and SLEEP, and each
+  of the buttons in and on the lid (the lid's back row comes down to take buttons up to
+  half as big again). And carry the tube, the meters, the knob or the faders down onto
+  the panel, if you like them there.
+
+  **The parts drawer, and your own buttons.** Pull out the drawer at the right edge of
+  the page: the switches' parts and the buttons wait in its felt, and you carry one onto
+  a place on the set (what was there goes back into the drawer), or one off the set into
+  it to take it off. Any button goes in any of the eight places on the lid or under it —
+  but SHUT DOWN, RESTART and LOG OUT stay under the lid. Four buttons and two toggles
+  are your own: press one and write on its tag — the word cut round its ring, a sign for
+  its cap, its glass (opal, amber, green, blue or red) and what it does: one of the
+  desk's keys (the bookcase, the camera, a terminal, the next desk…) or a command; a
+  toggle runs one command thrown on and another thrown off. Right-click one on the
+  Control Panel to open its tag.
+
+  **KEEP AWAKE** (#35): thrown on, the screen stays lit and the machine does not go to
+  sleep for want of anybody at it, for the session. **PERFORMANCE** (#45): a lever
+  thrown three ways, power saving, balanced and performance (power-profiles-daemon).
+  **The switchboard** (#71, from DaeTheDruid's PR): three jacks on its plate, NET, BT
+  and SOUND; each brings a card up out of a slot along the top of the set, with the
+  networks, the Bluetooth devices or the speakers and microphones on it as jacks, and a
+  plug on a cord in the one in use — put it in another to take that one. Thanks to
+  DaeTheDruid and to everyone who asked for these.
+- **Put the clock together your way.** The blueprint has a fourth sheet, CLOCK
+  (right-click the clock on the desk to bring it): its case in Bakelite as it was made,
+  oiled teak, brushed aluminium or ivory plastic gone a little yellow, each rendered in
+  the room's own light; its display lit red, amber, green or blue, or a vacuum
+  fluorescent display, blue-green behind its grid; the seconds shown or not, the colon
+  beating or steady, twelve hours or twenty-four. Carry its keys into the order you
+  like, or choose one and what it is: CLOCK, DAY, MEDIA, PC — and two new ones.
+
+  **WORLD** keeps the time in three towns of your choosing (New York, London and Tokyo
+  to begin with; forty round the world, or any zone of the system's), each with a sun or
+  a moon by whether it is day there, the day of the week there, and how far ahead of you
+  it is. **TIMER** is a kitchen timer: turn the wheel over it to set the minutes, press
+  it to start, hold and go on; done, it rings on the clock's buzzer and its page comes
+  up — a press anywhere on the clock quiets it — and its key's lamp blinks while it runs
+  under another page.
+- **The bookcase's lower shelf, all of it.** Six places, three in each bay; looking up
+  at the bookcase, the post box and the Control Panel step back into the desk out of its
+  way (`shelf_front = forward` brings the post box a little forward instead). Carry the
+  favourites and the book of every program anywhere along the upper shelf, like the
+  binders. The GAMES board hangs on the wall beside the bookcase, in the wall's own
+  light, and the ALL APPS board in the game space can hang left of the TV, lower left or
+  lower right.
+
+  **The blueprint, as paper.** Each sheet has been handled its own way — a corner folded
+  over, a corner curling up off the desk, a small tear — and each was folded up small
+  before it was opened out again: its panels tip a little towards the lamp or away, its
+  folds stand up or dip, and the blue is worn pale along them. Everything on it is
+  lettered by hand, in a draftsman's capitals, no two letters quite alike (Japanese is
+  handwritten too); only what was printed on the sheet — the title block's name, the
+  line to sign, the stamp — is in type. The drawings are measured and called out as a
+  drawing is. The parts list is a sheet of its own, pulled out by its tab. The pages are
+  sheets lying one on another as they were put down — each a little off and a little
+  turned its own way — and a tab stands up from each one's top edge with its page's
+  name, so all of them show over the pile. Press a tab and its sheet is drawn out from
+  under the pile, lifted, bending, over the top, and let down — never quite as before.
+  Opened, the set is put down on the desk a sheet at a time; closed, it is squared up
+  with two taps (never quite square) and rolled up towards you as a drawing is put away
+  — the backs of the sheets turned out, the drawing showing faintly through — and taken
+  up.
+- **The ALL APPS plate where you want it.** On the layout's desk-top view, carry the
+  plate along the back edge of the desk, as you carry the Control Panel, the clock and
+  the post box -- into the left-hand corner too, or between two of them. Whatever stands
+  to its right moves over to make room for it, so nothing ever stands on anything, and
+  carrying one of the three, the others move aside for it the same way. The plate stays
+  up on the back edge at the height of the POST plate and never comes down onto the
+  desk. WHERE IT WAS MADE puts it back in the right-hand corner. (`back` in shell.conf,
+  with `all_apps` among the three.)
+- **The lamp near right, near left or in the middle.** Shell Settings has a Lamp row.
+  Chosen, the room is lit again from where the lamp now stands, and the clock, the post
+  box and the Control Panel come in pictures made in that light. (`lamp = right | left |
+  middle` in shell.conf.) The pictures for the two new places make the package about 106
+  MB bigger; the desk holds only those for the lamp it has, as before.
+- **Photos of your own in the photo frames.** Click a photo frame on the bookcase's
+  lower board and choose a photo: it goes in, and the bookcase is turned to again to
+  show it there. Up to three frames can stand on the lower board (the layout's bookcase
+  page, or `shelf_things` with `frame2`, `frame3`), each with a photo of its own; a
+  frame with none shows the evening it came with. From a terminal: `desk-mat frame N
+  PICTURE` (or `--none`).
+- **A desk of metal, plastic or stone.** Besides its five woods, the desk can be made of
+  metal (steel brushed along its length, brass, copper, black steel, zinc), plastic
+  (white, mustard, terracotta, black, grey) or stone (white marble, travertine, brown
+  marble, black marble, concrete): a sheet of each, all of a piece, chosen from the
+  samples on Shell Settings' MATERIAL order and traced into the room as the woods are.
+  Termites leave a desk that is not wood alone.
+- **Choose your front door.** Shell Settings has a new FRONT DOOR sheet: the door the
+  desk is behind while it is locked — glazed as before, panelled, planked with iron
+  straps across it, or flush with a slit of glass — in walnut, oak or one of six paints,
+  and the wall round it: brick, white brick, stone, plaster, weatherboard or concrete.
+  Each is chosen from a fan of samples and shows the next time the desk is locked; the
+  door is as quick to draw in any of them. (`door`, `door_colour`, `door_wall` in
+  shell.conf.)
+- **The Control Panel as DEsk v0.1 had it, as an option** (Shell Settings: Control
+  Panel, `console_style = classic`): the tube and two meters across the tower, the
+  switches, the volume and the faders on the panel, and LOCK and the three that end the
+  session under a sheet of glass, with their key — traced as v0.1 traced it.
+- **The desk mat's leather case**, in the drawer. Press it and the mat comes out of it
+  and is unrolled over the desk (a green one, the first time, if none has been chosen);
+  press it again and the mat is rolled up into it, kept as it was. While the mat is out
+  the case lies flat and empty, its cord undone. (`desk_mat_out` in shell.conf.
+  From #72, thanks DaeTheDruid.)
+
+### Windows
+
+- **A paperweight keeps a window on top.** Turn a window's corner up: Paperweight puts a
+  glass paperweight on it, and it stays over the other windows until it is lifted (also
+  `keep_on_top`).
+- **Three more things on a window's corner.** After Paperweight: **Tracing paper** thins
+  the window so what is under it shows through, and you go on working in it — to follow
+  a picture, or to read a window underneath (its menus stay whole; Plain paper puts it
+  back). **Favorite** puts the window's program in the bookcase's favorites, a mustard
+  flag stuck on the window's edge for a moment to show it (Unfavorite takes it out).
+  **Photocopy** copies what the window has on it — only that window, even with another
+  over it — into Pictures/Screenshots and the clipboard, as Print does: Print's camera
+  comes up by itself, held up under the window with its back to you and a flash on top;
+  the shutter goes, the flash lights up the window and the desk round it, and the camera
+  goes down again (right-click or Esc to stop it).
+- **A window's corner curls back in a wide roll.** Turned up to be read, the corner no
+  longer folds flat: the paper goes up over a roll and comes back down over the window,
+  the roll lit and shaded and throwing its shadow, and the desk shows past it — a bigger
+  turn, with room for all seven lines.
+- **Three kinds of corner to choose from** (Shell Settings: Window corners,
+  `corner_style`). Rolled back, as made: the corner rolls back over all seven lines.
+  Simple: Fold, Unfold and Discard (minimize, maximize, close) printed on the window's
+  heading where its buttons would be, pressed at once and ringed in pencil under the
+  pointer, and the corner a little curled up all the time — turn it up for the rest.
+  Classic: the corner as DEsk v0.1 had it, folded flat over Fold, Unfold and Discard. A
+  program that draws its own heading keeps its own buttons and gets no marks.
+- **Windows come back where you left them.** A program's first window comes up where its
+  last one was closed, at that size (`remember_places`).
+- **Volume and brightness on the clock, over a full-screen window too.** The volume and
+  brightness keys give the clock's whole display to how far up they are for a moment —
+  VOLUME or SCREEN, a row of blocks, the figure, large. Where the clock isn't in sight —
+  a film, a game, the bookcase — the top of the desk comes down from the top of the
+  screen with the clock saying it, and goes up again.
+- **The touchpad is a hand too.** What a hand does on a touch screen, three fingers on
+  the touchpad do to the window under the pointer: thrown to a side, or let go of near
+  the edge, it lies on that half of the screen; down, it folds; up, the windows spread
+  out to choose from, and down again puts them back (three fingers on a touch screen do
+  that now too); closed together, it is screwed up and thrown away; opened out, it opens
+  out; across the bare desk, it goes to the next desk. Four fingers bring up the drawer
+  and turn to the bookcase, the Control Panel and the post box, and back the other way.
+  Each follows the fingers as far as they have come, and goes on at the speed they were
+  going. Two-finger pinches now reach programs, to zoom. Shell Settings: Three and four
+  fingers on the touchpad (`touchpad_gestures`).
+
+### The post box, the clock and the keys
+
+- **A letter when there is a newer DEsk.** Once a day the list of DEsk's releases is
+  read from github.com (nothing else is sent), and when one is newer than yours a letter
+  comes, and comes again at each login until you have it. **Update**, on the back of its
+  corner, opens a terminal that fetches it from DEsk's releases on GitHub, checks its
+  SHA-256 (that it came whole), and runs its installer with the options you used the
+  first time; the password is asked for there, and the new DEsk is used once you log in
+  again. Shell Settings has it too: **Look for a newer DEsk now** looks at once (the
+  answer comes as a letter), and **Update** puts in the newer one it found. Only for a
+  DEsk put in by its installer; Shell Settings ("Tell me when there is a newer DEsk")
+  turns the daily look off. The installers now note how they put DEsk in, for this.
+- **Discard all**, on the back of a letter's corner when the post box holds two or more:
+  every letter in the box thrown away at once (screenshots and the like pile up).
+- **Read a letter at the post box** (GitHub #87, linlifeng). READ on a letter's corner
+  opens it out in front of the box: put it back, throw it away or take it to the desk
+  from the tags under it; the wheel or the arrows go to the next one.
+- **Do not disturb.** At the open post box, hang the DO NOT DISTURB card on its side:
+  letters come in without a sound and aren't shown over a game (a critical one still
+  is); a moon on the post box's plate says so. While the screen is shared or recorded,
+  letters come in quietly of themselves (`quiet_when_shared`). Also a key, `quiet`. The
+  card is hung by hand: picked up off the desk, turned upright, carried to the box and
+  put over its tack, where it swings till it is still; taken down, it is laid back by
+  the box's foot.
+- **An alarm on the clock.** A seventh kind of key, ALARM: the wheel over its hours or
+  minutes sets the time, the bell puts it on or off, and it rings every day at that time
+  — two pairs of beeps a second, louder over the first half minute — until the clock is
+  pressed (quiet till tomorrow) or for two minutes; Zz lets it sleep nine minutes. Its
+  key's lamp glows low while it is set. Put it on a key from the blueprint's CLOCK page
+  or `clock_keys`.
+- **More than five things to do on a day** (GitHub #33, PasqualePerilli). The binder's
+  lists turn with the wheel when there are more than the page holds, and the slot for a
+  new note is always there. **Done is crossed out by a pencil** (GitHub #37): tick it,
+  and a pencil draws its line through the words.
+- **The key card.** Hold Super for a moment and a printed card of the desk's keys comes
+  up from the foot of the screen — as shell.conf has them, your own launch keys too; let
+  go and it goes down (a quick tap still opens the bookcase).
+- **Keys of your own for programs.** `launch.<keys> = <program>` in shell.conf starts a
+  program — a desktop file id (`desk-calculator.desktop`) or a command line — with your
+  own keys; the last line wins, as for the desk's keys.
+- **The Super key alone opens the bookcase**, as `Super+A` does: press it and let go
+  with no other key, click or wheel in between. Not while a window has asked for every
+  key, at the front door, or while something on the desk is being typed into; Shell
+  Settings (Keyboard and pointer) turns it off.
+- **The desk's keys can be moved** in `shell.conf`: `shortcut.terminal = Ctrl+Alt+t`,
+  `shortcut.settings = Super+comma`, `shortcut.fold = none`. Sixteen actions, from the
+  terminal to Shell Settings; docs/CONFIGURATION.md lists them. (From #8, thanks
+  JBMolotov.)
+- **Changed: a shortcut is its keys and no more**: `Super+Shift+Q` no longer closes a
+  window as `Super+Q` does, and so on, so that every combination can be given to
+  something else.
+- **Locking the desk is told.** Password managers and other programs that lock
+  themselves with the screen now hear when the front door shuts
+  (org.freedesktop.ScreenSaver's ActiveChanged), and `xdg-screensaver lock` shuts it.
+
+### Shell Settings
+
+- **Shell Settings opens at a contents page, set as a book's.** A new first tab,
+  Contents, lists everything there is to set, by what it is for: under its title and a
+  double rule, four numbered chapters (network, devices, personal, system), and in them
+  each place with a picture of a thing, made and lit as the things on the desk are (a
+  router for the networks, headphones for Bluetooth, a padlock, a loudspeaker, a
+  printer, a strongbox for backups, and more), its plain name, and a dotted line to the
+  number of the sheet it is on. Every sheet of Shell Settings has its number printed at
+  its foot, as a book's pages have. A click opens the program that sets it, or turns to
+  the sheet where it is and points to the row (Language, the size of text and things,
+  the keyboard and mouse). What is not installed is left out; the System pad's rows show
+  the same pictures. Ctrl+Tab goes round the three tabs. All of it in the seven
+  languages.
+- **Joining a network starts from the list of networks nearby.** Clicking the Control
+  Panel's network meter now turns back to the desk and pulls out the network slip's list
+  — the networks around, to join with a click, a password asked for when one is needed —
+  where it used to open the connection editor, which lists none. Shell Settings has a
+  new first row, Wi-Fi and networks, which does the same, and the connection editor is
+  now Advanced network settings, for a VPN, a hidden network or a fixed address. The
+  meter reads WIRED or WI-FI rather than the name of the port, and `desk-ctl network`
+  brings the list up from a terminal. (With no network applet in the tray, the
+  switchboard's card or the connection editor, as before.)
+- **Friendlier tools behind Shell Settings, in your language.** Where the screens stand
+  is now set in Xfce's Display settings — in all seven languages, and it puts the
+  screens back by itself if you do not say to keep what you changed. DEsk runs the
+  daemon it needs beside it only while it is open, so nothing else on the desk changes
+  its look. Disk usage opens the Disk Usage Analyzer, adding and removing programs opens
+  Software, backups open Déjà Dup, and About this computer opens CPU-X; the programs
+  used before still open where these are not installed. (On Ubuntu 24.04, whose Xfce
+  cannot set the screens on Wayland, the installer brings wdisplays for them, and Shell
+  Settings opens that.) The date, time and users dialogs come in your language
+  (lxqt-admin-l10n). Software, which would stay running out of sight once its window is
+  closed, is asked to quit 20 seconds after, when nothing is being installed or removed,
+  and gives its memory back.
+
+### Looks, and lighter
+
+- **Icons that are the things themselves.** The DEsk icon theme's folders, files, places
+  and drives are now made as things and lit, each with the light of the desk's lamp and
+  a soft shadow under it, from 32 px up: a manila folder with what is in it leaning on
+  its front (a video cassette for Videos, a single for Music, photographs, papers in a
+  clip, a parcel for Downloads, a set square for Templates, an alarm clock for Recent),
+  pages with real writing on them — typed, printed, written with a pen — curling as
+  paper does, a wastebasket full to its bottom, a drive in its aluminium case. The small
+  drawings stay for side panes and lists.
+- **Smoother where it was heaviest.** Taking a binder or the book of every program off
+  the bookcase, the calendar held up and its pages turned, and the front door are each
+  drawn with a good deal less work a frame: the pictures that only turn are no longer
+  drawn again from scratch, what is drawn a pixel at a time is shared out among a few
+  threads kept for it, and a book on its way off the shelf is drawn only where it is.
+  The door's moves — walking up, leaning in to the key, going in — are filmed ahead and
+  kept between lockings, so typing the password straight away (say, a laptop's lid just
+  opened) no longer lets you in through a coarse, stuttering door; a film made a little
+  earlier in the day is used until the new one is made. On two screens, the desk no
+  longer does a frame's work twice when a frame is heavy. The installer now times the
+  graphics that draw the screens (on a laptop with two, it timed the other). Moves that
+  were slow are noted in the log, and desk-report shows them.
+- **Lighter still: the bookcase, the calendar and the book of every program.** The
+  bookcase opens the first time without the pause it had: the game space's pictures are
+  read on a thread of their own while the bookcase rises, and its boards and ornaments
+  are drawn ahead while the desk is idle after login. A binder's sheets are no longer
+  printed again at every move. A page of the calendar held up turns as one picture seen
+  in perspective rather than forty strips, and only what is in the air is drawn each
+  frame. The book of every program shows a spread it has not drawn yet at a smaller size
+  while it turns, and the full one a moment later. And a frame no longer waits for a
+  helper thread that had nothing left to do.
+- **Less memory once the room is made.** Each time the room is drawn up (at login, and
+  after the lamp, the material or the layout is changed), the memory used for it and let
+  go is handed back to the system. The desk no longer seems to grow with each change.
+
+### The computer's start
+
+- **A boot screen.** While the computer starts, the desk's clock sits alone on the dark
+  desk and counts the start: START, a row of blocks running up, and how far it has got.
+  It shows a disk being unlocked (LOCKED, a block lit for each letter typed), an update
+  and turning off too. It is a Plymouth theme (`desk-clock`). Where Plymouth already
+  shows the computer's start, the installers switch to it the first time
+  (`--no-boot-screen` leaves the start as it is) and say how to go back. On Fedora and
+  openSUSE they bring Plymouth's script plugin it is drawn with.
+
+### Installers
+
+- **An installer for openSUSE Tumbleweed** (and Slowroll):
+  `scripts/install_opensuse.sh`, which `install_session.sh` picks by itself. It installs
+  wlroots 0.18 from openSUSE's own `wlroots-0_18` packages, and what the other
+  installers bring where openSUSE has it -- LXQt's date, time and users, the letters for
+  a low battery and for the system's updates, and the memo pad's Klee One it has not,
+  and says so. The same options as the others (`--yes`, `--no-apps`, `--bare`,
+  `--prefix`). DEsk's own letter about a newer DEsk updates it with this installer
+  there, and Shell Settings names openSUSE's packages for a program that is missing.
+
+### Fixed
+
+- **Fixed: no DEsk sounds for the whole session when the sound server was not ready as
+  DEsk started** (a slow login, or a server started after DEsk). DEsk played to ALSA, or
+  nowhere, until the next login; it keeps looking for the sound server every few seconds
+  now, and plays to it as soon as it answers. (A sound server that restarts while DEsk
+  runs was already picked up again.)
+- **Fixed: on NixOS, DEsk's module turned on GCR's SSH agent**, which cannot be on
+  beside `programs.ssh.startAgent`, so a system that starts its own agent would not
+  build (#64, thanks picarica). The module leaves GCR's agent off now; the host or
+  another desktop can still turn it on.
+- **Fixed: Arabic, Hebrew and the scripts of India and South-East Asia came out in loose
+  letters, or backwards, where DEsk itself letters them**: a window's title on its
+  paper, a program's name in the index and on the bookcase, a song on the clock. Text
+  with such letters is now set by Pango, joined up and running its own way, in the face
+  DEsk chose for it; Latin, Greek, Cyrillic, Japanese, Chinese and Korean are drawn
+  exactly as before. (From #28, thanks barenakedchicken.) The memo pad and the notes on
+  the calendar set such letters one by one, as before.
+- **Fixed: the window in front got the coming up of a key a shortcut had used** (the d
+  of `Super+D`) without its going down. It gets neither now.
+- **Fixed: dark smudges of shadow where nothing stands**: on the Control Panel's face
+  and its left cheek when you open it, and on the floor of the post box's flap. The
+  lamp's light took the edge of the box a thing is found inside for the thing itself.
+  The rest of the room looks as it did. The room is drawn again once after the update.
+- **Fixed: Shell Settings' MORE, and the rows' icons.** On a page that goes on below,
+  the last lines no longer run on under MORE, and clicking MORE turns to the rest
+  instead of pressing the row under it. A program whose icon is only an SVG picture
+  shows it on its row, and one whose icon no theme has shows one like it.
+- **Fixed: a screen that does not say what it is came up as "(null)".** A screen without
+  an EDID — a virtual machine's, or an old projector behind a switch — was named "(null)
+  (null) (Virtual-1)" in the display settings. It is now named by what it does say, or
+  by its connector alone ("Virtual-1"). How DEsk remembers each screen's arrangement is
+  unchanged.
+
+## What changed in v0.2.2
 
 - **Fixed: Super+Q closed the window in front when you meant the clipboard**
   (#76, thanks picarica). Super+Q puts the clipboard away when it is the last
@@ -154,8 +589,7 @@
   glass, and under it the viewfinder's green display (what the dial is
   set to, the size of the picture, the self-timer, the frame). Drag out
   the picture you want and the light falls on it; let go and the shutter
-  goes off, with its click and a flash. The camera is rendered
-  in Blender and looks like the real thing; the one at the foot of the
+  goes off, with its click and a flash. The camera looks like the real thing; the one at the foot of the
   screen works like a real one, too: its mode dial takes an
   area, a window or a screen (point at one and click), its self-timer
   counts 2 or 10 seconds with the screen yours meanwhile, its power lever
@@ -225,7 +659,7 @@
   drawer (or hold a finger on it) for a card of looks: paper, its icon as it is,
   a picture you choose, and things made for it. A look is a folder anyone can
   make, a picture from straight above and a short `look.ini`;
-  `desk-look` adds one from any picture or bakes one from a 3D model in Blender
+  `desk-look` adds one from any picture or bakes one from a 3D model
   ([docs/LOOKS.md](docs/LOOKS.md)).
 - **New: the clock shows the machine.** Its POWER page is now PC: the battery (or the
   line), the watts, the processor, the memory and the network in and out, read every second
@@ -312,8 +746,8 @@
   Binder labels, for how dark: Faded (as before), Normal, Dark, Darkest.
   Thanks to DaeTheDruid (PR #24).
 - **The clock, the post box and the Control Panel on the desk are pictures
-  now, and the desk much lighter to make.** Their cases are rendered in
-  Blender with their shadows on the desk, for every shape of screen and
+  now, and the desk much lighter to make.** Their cases are rendered
+  with their shadows on the desk, for every shape of screen and
   width of desk: the clock's marbled Bakelite with its edges worn, the post
   box's red enamel on cast iron with its brass, the Control Panel's crinkle
   black, brass and walnut. They are laid over the desk, and the room's
@@ -345,7 +779,7 @@
   sharp only seconds later. It also keeps the frame rate better.
 - **For people changing DEsk: things.** A window that is not paper, or a tool lying on
   the desk, is now one file of its own (`include/thing.h`, `src/thing-*.c`), and what
-  the Blender scripts share is `art/kit.py`. How to make one is in `docs/THINGS.md`.
+  the scripts that make their pictures share is `art/kit.py`. How to make one is in `docs/THINGS.md`.
 
 ## What changed in v0.1.5
 
@@ -654,8 +1088,16 @@ lights a ray-traced room.
   media player page.
 - **The front door** as the screen lock, in the real time of day and,
   optionally, the real weather.
-- **Shell Settings**, which also opens the free programs DEsk borrows for the
-  rest of the machine, each row naming the program it uses.
+- **The game space** beside the bookcase: your games standing like boxed games
+  on a low shelf under a TV; put a game's disc in the console and you go into
+  the TV.
+- **More than one desk**, side by side, when you want them.
+- **A blueprint** to make the room your own: what stands at the back, the
+  Control Panel's parts, the clock, the bookcase's shelves, the lamp, the
+  desk's material and the front door.
+- **Shell Settings**, opening at a contents page, which also opens the free
+  programs DEsk borrows for the rest of the machine, each row naming the
+  program it uses.
 - **Seven languages**: English, Japanese, Chinese (simplified), Korean,
   Spanish, French and German, with calendars printed the way each country
   prints them and Chinese and Korean set in their own cut of the CJK fonts.
@@ -664,14 +1106,14 @@ lights a ray-traced room.
 - **Five quality levels**, from Ultra down to a 2D Fallback that DEsk picks by
   itself when the screen is drawn on the CPU (no GPU, or a virtual machine
   without 3D).
-- **Installers** for Debian 13, Ubuntu 24.04 and 26.04, Arch Linux and
-  Fedora 43 and 44 (and their derivatives), which install DEsk, what it
+- **Installers** for Debian 13, Ubuntu 24.04 and 26.04, Arch Linux, Fedora 43
+  and 44 and openSUSE Tumbleweed (and their derivatives), which install DEsk, what it
   needs and a classic set of GTK programs, and check the copy against
   `SHA256SUMS` first.
 
 ## Installing
 
-Unpack the release (`DEsk-v0.2.2-BETA.zip` or `.tar.gz`), go into its folder
+Unpack the release (`DEsk-v0.3-BETA.zip` or `.tar.gz`), go into its folder
 and run the line for your system:
 
 ```sh
@@ -679,12 +1121,15 @@ sudo sh scripts/install_debian.sh    # Debian 13
 sudo sh scripts/install_ubuntu.sh    # Ubuntu 24.04 / 26.04, Linux Mint, Pop!_OS
 sudo sh scripts/install_arch.sh      # Arch Linux, EndeavourOS, Manjaro
 sudo sh scripts/install_fedora.sh    # Fedora 43 / 44, Nobara
+sudo sh scripts/install_opensuse.sh  # openSUSE Tumbleweed, Slowroll
 ```
 
 Then log out and choose **DEsk** on the login screen. The README has the
 details, the options (`--yes`, `--no-apps`, `--bare`, `--prefix`) and how to
 build it yourself. To update later, run the same line from the new copy;
-your settings and the traced room are kept.
+your settings and the traced room are kept. From v0.3 on, DEsk tells you
+itself when there is a newer one -- a letter in the post box -- and its
+Update runs that line for you.
 
 The first start at a screen size traces the room: a few seconds on a GPU,
 and longer on the processor (a letter on the desk says so). It is kept on
@@ -711,9 +1156,10 @@ disk afterwards.
   renderer, as on a machine without a GPU driver): the screen-sharing portal
   (xdg-desktop-portal-wlr) needs GPU buffers from a wlroots as old as the
   0.18 DEsk is built on. `desk-report` says which it is.
-- **Right-to-left scripts** (Arabic, Hebrew) show their letters, but not
-  joined up or in right-to-left order, in what DEsk draws itself (letters in
-  the post box excepted, where Arabic is joined up).
+- **Right-to-left scripts** (Arabic, Hebrew) are joined up and run right to
+  left in what DEsk draws itself, but the memo pad and the calendar's notes
+  still set them letter by letter, and DEsk's own layout is not mirrored for
+  them.
 - **Translations** other than English and Japanese have not yet been
   reviewed by native speakers.
 - **No plugin API**: changing DEsk means changing its source
@@ -727,6 +1173,9 @@ disk afterwards.
   scratch and again as an update, the wlroots build for a Fedora without it,
   and the installed desk run headless. Logging in to it on a Fedora machine
   (GDM, SDDM) has not been tried yet.
+- **openSUSE** was tried in a clean Tumbleweed container: the installer from
+  scratch and again as an update, and the installed desk run headless.
+  Logging in to it on an openSUSE machine has not been tried.
 
 ## How it was checked
 
@@ -754,14 +1203,26 @@ before the fix, and not after), and the installers' choices run dry for each
 system; several also under AddressSanitizer and UndefinedBehaviorSanitizer.
 The Nix package was not built (there is no Nix on the machine it was tested
 on). The four configurations build with no warnings and `meson test` passes.
+For v0.3, each new part was tried in a desk run inside another as it was made
+(touch and the touchpad's fingers fed in; the touchpad has not been tried on a
+real one), many under AddressSanitizer and UndefinedBehaviorSanitizer. The
+finished release was gone round in one under both -- the drawer, the bookcase,
+the Control Panel, the post box, the game space, a second desk, the key card, a
+terminal -- with nothing reported, and timed on a machine cut down to a 2010
+laptop's (a quarter of one core, two cores, 2 GB, the room traced on the
+processor, Low, 1440x900): the first time at that size the desk is up in 15
+seconds and all of it in two minutes twenty, and after that the lamp is up in
+under seven seconds. The four configurations build with no warnings and
+`meson test` passes, under the sanitizers too (but for a few hundred bytes
+fontconfig keeps while it reads the system's font settings).
 
 ## Checking your copy
 
 The folder carries `SHA256SUMS`, which the installer checks before it builds.
-The archive comes with `DEsk-v0.2.2-BETA.tar.gz.sha256`:
+The archive comes with `DEsk-v0.3-BETA.tar.gz.sha256`:
 
 ```sh
-sha256sum -c DEsk-v0.2.2-BETA.tar.gz.sha256
+sha256sum -c DEsk-v0.3-BETA.tar.gz.sha256
 ```
 
 ## License

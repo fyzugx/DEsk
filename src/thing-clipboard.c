@@ -1,7 +1,7 @@
 /* ================================================================
  * The clipboard: a writing board of brown hardboard with a steel clip at its head,
  * kept in the drawer and put down on the desk among the windows, as the calculator
- * is (owner 2026-11-10). What has been copied (clips.h) is clipped to it, a slip a
+ * is (2026-11-10). What has been copied (clips.h) is clipped to it, a slip a
  * copy, as a step index is: the newest at the front, whole, and each one before it a
  * little longer than the one in front, so that the foot of each shows below it with
  * the head of what it says (clipart.h). A slip pressed is copied again, and so comes

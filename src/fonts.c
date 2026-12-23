@@ -20,11 +20,14 @@
  * Devanagari -- is set in a face fontconfig finds for them, the role's
  * wide face asked for with those letters wanted (desk_font_family_wide):
  * readable, if not joined up or set right to left, which the toy API
- * cannot do. */
+ * cannot do. Such text is set by Pango instead (desk_text_show and the
+ * rest, at the end). */
 
 #include "fonts.h"
 
 #include <fontconfig/fontconfig.h>
+#include <math.h>
+#include <pango/pangocairo.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -463,4 +466,184 @@ void desk_font_describe(char *buf, size_t n)
 		}
 		o += (size_t)k;
 	}
+}
+
+/* -- Text set, not printed letter by letter --------------------------------
+ *
+ * cairo's toy API gives each letter its own shape and puts them left to
+ * right: Arabic comes out as loose letters and backwards, Hebrew
+ * backwards, Devanagari and Thai with their marks in the wrong places.
+ * Text in those scripts -- a program's name in the index, a window's
+ * title on its folded paper, a song's on the clock -- is set by Pango, in
+ * the face cairo was told to use (desk_font_select falls back to one that
+ * has the letters), joined up and in its own direction. Latin, Greek,
+ * Cyrillic, Japanese, Chinese and Korean go on through cairo, untouched. */
+
+/* Letters that join, run right to left, or carry marks set around them:
+ * Hebrew to Arabic Extended (Syriac, Thaana, N'Ko on the way), the
+ * scripts of India to Lao, Tibetan, Myanmar, Khmer, Mongolian, Buginese
+ * to Lepcha, Javanese to Tai Viet, Meetei Mayek, the presentation forms
+ * of Hebrew and Arabic, the old right-to-left scripts, Brahmi and its
+ * kin, Adlam, Arabic letters for mathematics; and the marks that say
+ * which way text runs. */
+static bool shaped_letter(unsigned c)
+{
+	return (c >= 0x0590 && c <= 0x08ff) || (c >= 0x0900 && c <= 0x0eff)
+		|| (c >= 0x0f00 && c <= 0x109f) || (c >= 0x1780 && c <= 0x18af)
+		|| (c >= 0x1a00 && c <= 0x1c4f) || c == 0x200e || c == 0x200f
+		|| (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+		|| (c >= 0xa980 && c <= 0xaaff) || (c >= 0xabc0 && c <= 0xabff)
+		|| (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefe)
+		|| (c >= 0x10800 && c <= 0x10fff) || (c >= 0x11000 && c <= 0x11fff)
+		|| (c >= 0x1e900 && c <= 0x1e95f) || (c >= 0x1ee00 && c <= 0x1eeff);
+}
+
+bool desk_text_shaped(const char *text)
+{
+	if (!text) {
+		return false;
+	}
+	for (const unsigned char *p = (const unsigned char *)text; *p;) {
+		if (*p < 0x80) {
+			p++;
+		} else if (shaped_letter(next_letter(&p))) {
+			/* Pango wants whole letters; half of one stays with cairo,
+			 * which stops at it, as it always did */
+			return g_utf8_validate(text, -1, NULL);
+		}
+	}
+	return false;
+}
+
+/* text laid out by Pango in the face, weight, slant and size selected on
+ * cr. *m is the font's matrix with its size taken out: nothing, unless
+ * the letters are stretched or turned (cairo_set_font_matrix), in which
+ * case the layout is drawn through it. NULL if there is no size to set
+ * it in. */
+static PangoLayout *shaped_layout(cairo_t *cr, const char *text, cairo_matrix_t *m)
+{
+	cairo_get_font_matrix(cr, m);
+	double em = hypot(m->xy, m->yy);
+	if (!(em > 0.0) || !isfinite(em)) {
+		return NULL;
+	}
+	m->xx /= em;
+	m->yx /= em;
+	m->xy /= em;
+	m->yy /= em;
+	m->x0 = 0.0;
+	m->y0 = 0.0;
+	PangoFontDescription *fd = pango_font_description_new();
+	cairo_font_face_t *face = cairo_get_font_face(cr);
+	if (face && cairo_font_face_get_type(face) == CAIRO_FONT_TYPE_TOY) {
+		pango_font_description_set_family(fd, cairo_toy_font_face_get_family(face));
+		pango_font_description_set_weight(fd,
+			cairo_toy_font_face_get_weight(face) == CAIRO_FONT_WEIGHT_BOLD
+				? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+		cairo_font_slant_t sl = cairo_toy_font_face_get_slant(face);
+		pango_font_description_set_style(fd, sl == CAIRO_FONT_SLANT_ITALIC
+			? PANGO_STYLE_ITALIC : sl == CAIRO_FONT_SLANT_OBLIQUE
+			? PANGO_STYLE_OBLIQUE : PANGO_STYLE_NORMAL);
+	} else {
+		pango_font_description_set_family(fd, desk_font_family_wide(DESK_FONT_UI, text));
+	}
+	pango_font_description_set_absolute_size(fd, em * PANGO_SCALE);
+	PangoLayout *pl = pango_cairo_create_layout(cr);
+	pango_layout_set_font_description(pl, fd);
+	pango_font_description_free(fd);
+	pango_layout_set_single_paragraph_mode(pl, TRUE);
+	pango_layout_set_text(pl, text, -1);
+	return pl;
+}
+
+/* the layout drawn (path false) or added to the path (true) with its
+ * baseline at the current point, its logical box starting there; the
+ * current point left where it ends, as cairo leaves it */
+static void shaped_put(cairo_t *cr, PangoLayout *pl, const cairo_matrix_t *m, bool path)
+{
+	double x = 0.0, y = 0.0;
+	if (cairo_has_current_point(cr)) {
+		cairo_get_current_point(cr, &x, &y);
+	}
+	PangoRectangle box;
+	pango_layout_get_extents(pl, NULL, &box);
+	double base = pango_layout_get_baseline(pl) / (double)PANGO_SCALE;
+	double ax = box.width / (double)PANGO_SCALE, ay = 0.0;
+	cairo_save(cr);
+	cairo_translate(cr, x, y);
+	cairo_transform(cr, m);
+	pango_cairo_update_layout(cr, pl);
+	cairo_move_to(cr, -box.x / (double)PANGO_SCALE, -base);
+	if (path) {
+		pango_cairo_layout_path(cr, pl);
+	} else {
+		pango_cairo_show_layout(cr, pl);
+	}
+	cairo_restore(cr);
+	cairo_matrix_transform_distance(m, &ax, &ay);
+	cairo_move_to(cr, x + ax, y + ay);
+}
+
+void desk_text_show(cairo_t *cr, const char *text)
+{
+	cairo_matrix_t m;
+	PangoLayout *pl = desk_text_shaped(text) ? shaped_layout(cr, text, &m) : NULL;
+	if (!pl) {
+		cairo_show_text(cr, text);
+		return;
+	}
+	shaped_put(cr, pl, &m, false);
+	g_object_unref(pl);
+}
+
+void desk_text_path(cairo_t *cr, const char *text)
+{
+	cairo_matrix_t m;
+	PangoLayout *pl = desk_text_shaped(text) ? shaped_layout(cr, text, &m) : NULL;
+	if (!pl) {
+		cairo_text_path(cr, text);
+		return;
+	}
+	shaped_put(cr, pl, &m, true);
+	g_object_unref(pl);
+}
+
+void desk_text_extents(cairo_t *cr, const char *text, cairo_text_extents_t *e)
+{
+	cairo_matrix_t m;
+	PangoLayout *pl = desk_text_shaped(text) ? shaped_layout(cr, text, &m) : NULL;
+	if (!pl) {
+		cairo_text_extents(cr, text, e);
+		return;
+	}
+	PangoRectangle ink, box;
+	pango_layout_get_extents(pl, &ink, &box);
+	double base = pango_layout_get_baseline(pl);
+	double x0 = (ink.x - box.x) / (double)PANGO_SCALE;
+	double y0 = (ink.y - base) / (double)PANGO_SCALE;
+	double x1 = x0 + ink.width / (double)PANGO_SCALE;
+	double y1 = y0 + ink.height / (double)PANGO_SCALE;
+	/* the ink's corners through what is left of the font's matrix */
+	double lx = INFINITY, ly = INFINITY, hx = -INFINITY, hy = -INFINITY;
+	for (int k = 0; k < 4; k++) {
+		double px = (k & 1) ? x1 : x0, py = (k & 2) ? y1 : y0;
+		cairo_matrix_transform_distance(&m, &px, &py);
+		lx = fmin(lx, px);
+		ly = fmin(ly, py);
+		hx = fmax(hx, px);
+		hy = fmax(hy, py);
+	}
+	if (ink.width > 0 && ink.height > 0) {
+		e->x_bearing = lx;
+		e->y_bearing = ly;
+		e->width = hx - lx;
+		e->height = hy - ly;
+	} else {
+		e->x_bearing = e->y_bearing = e->width = e->height = 0.0;
+	}
+	double ax = box.width / (double)PANGO_SCALE, ay = 0.0;
+	cairo_matrix_transform_distance(&m, &ax, &ay);
+	e->x_advance = ax;
+	e->y_advance = ay;
+	g_object_unref(pl);
 }

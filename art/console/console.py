@@ -89,7 +89,9 @@ def place(room):
     y = CC_PY0 + (CC_PY1 - CC_PY0) * k
     z = CC_PZ0 + (CC_PZ1 - CC_PZ0) * k
     dz = -(z - room.hidden_z(y))
-    return CC_X0 - g, CC_X1 - g, dz
+    # (or --at another place along the back: case.PLACES)
+    s = case.shift('console', room)
+    return CC_X0 - g + s, CC_X1 - g + s, dz
 
 
 class Face:
@@ -283,7 +285,8 @@ def build(room):
     parts.append(case.rbox('plinth', (cx, CC_PLINTH * 0.5, (plz0 + plz1) * 0.5 + dz),
                            (chx - 0.10, CC_PLINTH * 0.5, (plz0 - plz1) * 0.5), 0.06,
                            MAT['steel'], seg=4))
-    lx0, lx1 = CC_PLATE_X0 - room.grow + 0.10, CC_LEDGE_X1 - room.grow
+    s = case.shift('console', room)
+    lx0, lx1 = CC_PLATE_X0 - room.grow + s + 0.10, CC_LEDGE_X1 - room.grow + s
     lz0, lz1 = CC_PZ0 + CC_LEDGE, CC_PLINTH_Z0 - 0.20
     parts.append(case.rbox('ledge', ((lx0 + lx1) * 0.5, CC_PLINTH * 0.5, (lz0 + lz1) * 0.5 + dz),
                            ((lx1 - lx0) * 0.5, CC_PLINTH * 0.5, (lz0 - lz1) * 0.5), 0.06,
@@ -355,6 +358,9 @@ def reach(room):
            for z in (room.zf, z0)]
     pts += [(x, 0.0, z) for x in (x0 - SPILL[0], x1 + SPILL[1])
             for z in (room.zf, z0 + SPILL[2])]
+    if case.AT:
+        # somewhere it was not made: wherever the lamp throws it from there
+        pts += case.shadow_reach(room, [p for p in pts[:8] if p[1] > 0.0])
     return pts
 
 

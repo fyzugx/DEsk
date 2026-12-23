@@ -26,25 +26,35 @@
 
 #include "compat.h"
 #include "i18n.h"
+#include "shortcuts.h"
 #include "memo.h"
 #include "session.h"
 #include "lock.h"
 #include "orient.h"
+#include "rest.h"
 #include "camera.h"
 #include "cards.h"
 #include "occasion.h"
+#include "update.h"
 #include "fonts.h"
 #include "desk.h"
+#include "console-parts.h"
+#include "clock-parts.h"
+#include "zones.h"
 #include "apps.h"
 #include "panel.h"
+#include "devices.h"
 #include "power.h"
 #include "rec.h"
 #include "sound.h"
 #include "thing.h"
 #include "looks.h"
 #include "touch.h"
+#include "pad.h"
 /* What a letter is, bus or no bus: without one the box is simply empty. */
 #include "post.h"
+#include "games.h"
+#include "gamespace.h"
 #include "ime.h"
 #include "agenda.h"
 #ifdef DESK_HAVE_POST
@@ -100,6 +110,11 @@
 #include <wlr/types/wlr_data_control_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_idle_inhibit_v1.h>
+#include <wlr/types/wlr_tearing_control_v1.h>
+#include <dlfcn.h>
+#include "gamemode.h"
+#include "pads.h"
+#include "phone.h"
 #include <wlr/types/wlr_idle_notify_v1.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
@@ -112,6 +127,7 @@
 #include <wlr/types/wlr_output_power_management_v1.h>
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/types/wlr_pointer_constraints_v1.h>
+#include <wlr/types/wlr_pointer_gestures_v1.h>
 #include <wlr/types/wlr_relative_pointer_v1.h>
 #include <wlr/util/region.h>
 #include <wlr/interfaces/wlr_keyboard.h>
@@ -157,6 +173,16 @@
 #include <xcb/xcb_icccm.h>
 #endif
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#ifndef M_SQRT2
+#define M_SQRT2 1.41421356237309504880
+#endif
+#ifndef M_SQRT1_2
+#define M_SQRT1_2 0.70710678118654752440
+#endif
+
 enum desk_cursor_mode {
 	DESK_CUR_PASSTHROUGH,
 	DESK_CUR_MOVE,
@@ -174,6 +200,17 @@ enum desk_role {
 
 /* the most windows Alt+Tab spreads out (switcher_step) */
 #define SWITCHER_MAX 48
+
+/* the most desks (pads) there can be, and how long going from one to another takes */
+#define DESKS_MAX 4
+/* Going to another pad (desks_tick): both taken up off the desk; the one there pushed off and
+ * the other brought on a moment behind it, quickly, then slower and slower, a shade past where
+ * it lies and back (desk_glide); and put down as it comes to where it lies. */
+#define DESK_LIFT_S 0.10     /* taken up, before either moves */
+#define DESK_BEHIND_S 0.05   /* the one coming, behind the one going */
+#define DESK_LAND_S 0.41     /* from setting off to being put down: 97 % of the way */
+#define DESK_DOWN_S 0.18     /* put down */
+#define DESK_MOVE_S 0.92     /* from setting off to lying still: the last pixel (0.07 %) */
 
 enum desk_sheet_phase {
 	SHEET_IDLE = 0,
@@ -200,6 +237,7 @@ struct desk_shadow {
 	int settled;
 	bool stretch;
 	bool low;               /* it is thick and heavy, and lies flat: no air under it */
+	double clear;           /* tracing paper (2026-12-16): so much of the shadow is not there */
 };
 
 struct desk_sheet {
@@ -260,29 +298,92 @@ struct sw_paper {
 };
 
 /* The shell's own settings (shell.conf): see "the shell's own settings". */
+/* How a window's corner goes (shell.conf corner_style, 2026-12-16): turned up, rolled back over
+ * all seven lines; the marks of Fold, Unfold and Discard on the heading and the corner a little curled
+ * up always; or folded flat over three lines, as v0.1 had it. */
+enum { CORNER_ROLLED, CORNER_SIMPLE, CORNER_CLASSIC };
+
 struct shell_conf {
 	bool paper_all;             /* programs with frames of their own on paper too */
+	bool remember_places;       /* (2026-12-16) a program's window comes back where it was left */
 	bool throw_closed;          /* a closed window screwed up and thrown away */
 	bool corner_hover;          /* a corner turns up when the hand rests on it */
+	int corner_style;           /* (2026-12-16) CORNER_ROLLED, CORNER_SIMPLE or CORNER_CLASSIC */
+	struct desk_shortcuts keys; /* the desk's keys, as shell.conf has moved them (shortcut.*) */
+	bool super_bookcase;        /* the Super key alone opens the bookcase */
+	bool update_check;          /* a letter when there is a newer DEsk (update.c) */
+	int desks;                  /* how many desks (pads) there are: 1 to DESKS_MAX */
 	double scale;               /* points to pixels; 0: the screen's own */
 	double motion;              /* how long things take, against normal */
 	double night;               /* how warm NIGHT makes the screens: 1 as made,
 	                             * 0.5 light .. 2 strongest (night_strength) */
 	double bounce;              /* how much the camera goes past and settles,
 	                             * and the head bobs walking: 1 as made, 0 none */
+	int games_tv;               /* the game space's TV (games_tv: flat, tube, cabinet) */
+	int games_sign;             /* where its board back to ALL APPS hangs (games_sign:
+	                             * DESK_GS_SIGN_*) */
+	/* while a game has the screen (2026-12-12) */
+	bool games_vrr;             /* the screen's refresh following the game's frames */
+	bool games_tearing;         /* a frame put up at once when the game asks to (tearing) */
+	bool games_dark_others;     /* the other screens dark (games_other_screens = dark) */
+	bool games_hold;            /* the pointer kept on the game's screen */
+	char games_talk[32];        /* a push-to-talk key passed on to chat programs, or "" */
+	bool games_pad_home;        /* a pad's middle button is the game space's (Super+G's) */
+	int back[3];                /* what stands at the back's left, middle and right
+	                             * (back = console clock post; DESK_BACK_*) */
+	int back_plate;             /* and how many of them stand left of the ALL APPS plate: 3 as
+	                             * made (all_apps among them in back); -1 not said */
+	/* the binders on the bookcase (2026-12-13): which shelf stands at each place along the row
+	 * (shelf_order), and what each is bound in (shelf_cover.<shelf>; -1 as made, the favourites
+	 * last) */
+	int books[DESK_SHELF_COUNT];
+	int covers[DESK_SHELF_COUNT + 1];
+	int book_fav_at, book_book_at;  /* where the favourites and the book of every program stand
+	                                 * among the ten in the row (shelf_order: shelf-row.h) */
+	int things[DESK_LOWER_COUNT];   /* where each thing on the lower board stands (shelf_things;
+	                                 * DESK_LOWER_*: a place 0..5, or -1 not on it) */
+	int shelf_front;                /* what the post box and the Control Panel do as the bookcase
+	                                 * is looked at (shelf_front: DESK_SHELF_FRONT_*) */
+	/* the drawer (2026-12-13): how long and how deep, against how it was made (drawer_length,
+	 * drawer_depth: 1 as made) */
+	double drawer_len, drawer_deep;
+	/* the Control Panel (2026-12-13): which side its lid is, what is in its switches' places, the
+	 * order of the four on the lid and of the four under it, and how big it is (console_*) */
+	struct desk_console_layout console;
+	/* the user's own on it (2026-12-13): what is written on them (console_custom<N>.word,
+	 * sign; console_switch<N>.word), and what they do -- a button one of the desk's own keys
+	 * (.desk, DESK_SC_*; -1 none) or a command (.run), a toggle a command thrown on and another
+	 * thrown off (.on, .off) */
+	struct desk_console_words console_words;
+	int console_desk[DESK_CC_CUSTOMS];
+	char console_run[DESK_CC_CUSTOMS][512];
+	char console_on[DESK_CC_CUSTOM_SWS][512], console_off[DESK_CC_CUSTOM_SWS][512];
 	bool clock_12h;
+	/* what the clock is put together as (2026-12-16, clock-parts.h): its case (DESK_CKC_*), its
+	 * display's light (DESK_CKD_*), its four keys (DESK_CKK_*), whether it shows the seconds and
+	 * whether its colon beats; and the WORLD page's towns, as written */
+	int clock_case, clock_display;
+	int clock_keys[DESK_CLOCK_KEYS];
+	bool clock_seconds, clock_colon;
+	char clock_world[DESK_CLOCK_TOWNS][96];
 	double binder_ink;          /* how dark the binders' labels: 0 faded .. 1 darkest */
 	char desk_mat[32];          /* the mat on the desk: none, a preset, #rrggbb, photo or clear */
+	bool desk_mat_out;          /* out on the desk, not rolled up in its case in the drawer */
 	char desk_mat_photo[512];   /* the picture for photo, and for a clear mat's whole */
 	double desk_mat_size;       /* desk_mat_size: 0 .. 1 */
 	int desk_mat_under;         /* under a clear mat: DESK_MAT_UNDER_FREE or _WHOLE */
 	int desk_wood, desk_stain;  /* what the desk is made of: enum desk_wood, desk_stain */
+	int lamp;                   /* where the lamp stands that lights it: DESK_LAMP_* */
+	double allapps_at;          /* where the plate to the shelf was put along the back from 12/19 to
+	                             * 12/22 (units across the narrowest desk; NAN not said): read as
+	                             * before which of the three it lies, where back does not say */
 	char language[16];          /* "auto", "en", "ja", "zh", ... */
 	bool drawer_closes;         /* the drawer goes back after something is used */
 	bool take_sheet;            /* ALL APPS: the sheet is carried down for the window */
 	bool fold_drawer;           /* a folded window goes into the drawer */
 	double sound;               /* how loud the desk is: 0 silent */
 	bool letter_sound;          /* a letter arriving is heard */
+	bool quiet_when_shared;     /* (2026-12-16) letters quiet while the screen is shared or recorded */
 	/* Wood Maintenance (termites_*): whether termites come out, after how
 	 * long left alone (seconds), how many (0 one, 1 a few, 2 a lot), what
 	 * they may nibble besides the wood, and whether their marks stay */
@@ -298,6 +399,8 @@ struct shell_conf {
 	int bday_month, bday_day;   /* the birthday; 0 for none */
 	bool celebrations;          /* days kept: the door dressed, the clock's shows */
 	bool weather;               /* the door out in the real weather (asked for) */
+	int door[3];                /* the front door as chosen: the door, its colour, its wall
+	                             * (desk_door_parse's 0, 1 and 2) */
 	int screen_off;             /* minutes untouched before the screen goes dark; 0 never */
 	bool lock_screen_off;       /* and the door comes down as it does */
 	/* the keyboard and the pointer (input_apply) */
@@ -306,6 +409,7 @@ struct shell_conf {
 	bool tap_click;             /* a touchpad: a tap is a click */
 	bool natural_scroll;        /* a touchpad: the page follows the fingers */
 	bool natural_wheel;         /* a mouse: the page goes the way the wheel turns */
+	bool pad_gestures;          /* a touchpad: three fingers and four are a hand */
 	bool left_handed;           /* the buttons the other way round */
 	double pointer_speed;       /* libinput's, -1 to 1 */
 	char kb_layout[32];         /* an xkb layout; "" the system's */
@@ -424,8 +528,16 @@ struct book_kept {
 struct desk_server;
 
 /* the shelf view's layers, bottom to top */
-enum { SH_CASE, SH_HOVER, SH_GADGET0, SH_GADGET1, SH_GADGET2, SH_BINDER, SH_BOOKHOT,
+enum { SH_CASE, SH_HOVER, SH_ORN, SH_GADGET0, SH_GADGET1, SH_GADGET2, SH_GAMES, SH_BINDER, SH_BOOKHOT,
 	SH_BOOKPLATE, SH_LEAF, SH_LAYERS };
+
+/* the game space's layers, bottom to top (paint_games) */
+enum { GS_WALL, GS_CLOCK, GS_LIGHT, GS_SCREEN, GS_PLATE, GS_BOARD, GS_HOVER, GS_NEAR_L, GS_CASE, GS_FLY_L, GS_INTO_L,
+	GS_LAYERS };
+/* what the game space is doing (games_*): looking at the wall, a case open, its disc on its way
+ * into the console, a game starting, the eye going into the TV, the game on the screen, the
+ * eye out of the TV with the game still in it */
+enum { GS_LOOK, GS_OPEN, GS_FLY, GS_START, GS_INTO, GS_PLAY, GS_OUT, GS_ADD };
 
 struct desk_output {
 	struct wl_list link;
@@ -453,6 +565,8 @@ struct desk_output {
 	int off_w, off_h, off_refresh;
 	/* the night's warm screen to be put on it (or taken off) with its next frame */
 	bool gamma_dirty;
+	/* a game asked for its frames at once (tearing), and this screen would not */
+	bool tear_refused;
 	/* DISPLAY's duplicate (screens_set): this one showing the desk's own screen, laid on it, at
 	 * the scale that fits the desk into it; and where it lay beside the desk before, for when
 	 * the desk goes on onto it again */
@@ -485,7 +599,26 @@ struct desk_idle_hold {
 struct desk_toplevel {
 	struct wl_list link;
 	struct desk_server *server;
-	bool above;      /* kept in front of the other sheets: a picture-in-picture */
+	bool above;      /* kept in front of the other sheets: a picture-in-picture, or one weighted */
+	/* (2026-12-16) a glass paperweight put on it from its corner: kept in front of the other sheets
+	 * while it is, and the paperweight lying on its top left corner */
+	bool pinned;
+	struct wlr_scene_buffer *weight;
+	/* (2026-12-16) made tracing paper from its corner: what is under it shows through it. How much of
+	 * it there is now (1 all, TRACE_ALPHA tracing paper), going there from trace_was since trace_at */
+	bool traced;
+	double trace_a, trace_was, trace_at;
+	/* Favorite, pressed: the flag stuck on its edge for a moment (flag_at, 0 none), being stuck on
+	 * (flag_on) or peeled off; and what its program was found to be, for the corner to say whether it
+	 * is in the favourites -- looked for again when the programs or its name change (fav_gen, fav_name) */
+	struct wlr_scene_buffer *flag;
+	double flag_at;
+	bool flag_on;
+	unsigned fav_gen;
+	uint32_t fav_name;
+	bool fav_found, fav_on;
+	char fav_id[96];
+	double trace_apply;   /* (how thin it was made last, for trace_buffer) */
 	struct wlr_xdg_toplevel *xdg_toplevel;
 	struct wlr_xwayland_surface *xsurface;
 	struct wlr_scene_tree *scene_tree;
@@ -542,11 +675,16 @@ struct desk_toplevel {
 	cairo_surface_t *curl_under;
 	int curl_under_x, curl_under_y, curl_under_c;
 	bool curl_under_full;
+	unsigned curl_under_sig;   /* corner_style simple, always a little up: the sheets under it when read */
 	bool curl_near;        /* turned up: its back can be read */
+	bool curl_on;          /* corner_style simple: the hand on the corner at rest, which is curled up */
 	double curl_hover_at;  /* when the pointer came to rest on the fold, or 0 */
 	int curl_hot;
 	int curl_act;
 	double curl_act_at;
+	bool curl_act_rest;    /* pressed with the corner at rest: from the marks on the heading */
+	int head_hot;          /* corner_style simple: the mark on the heading under the pointer, or -1 */
+	struct wlr_scene_buffer *head_ring;   /* and the pencil ring round it */
 	bool curl_done;
 	uint64_t curl_key;
 	/* Being made bigger or smaller by an edge. The paper goes where the
@@ -626,6 +764,7 @@ struct desk_toplevel {
 	struct wl_listener set_title;
 	struct desk_sheet sheet;
 	struct desk_shadow shadow;
+	int desk;                   /* the pad it lies on (more than one desk: desks_*) */
 };
 
 /* A surface's word, by KDE's server-decoration protocol, on whose frame
@@ -653,6 +792,10 @@ struct desk_keyboard {
 	struct wl_listener modifiers;
 	struct wl_listener key;
 	struct wl_listener destroy;
+	/* the keys whose going down was one of the desk's shortcuts: their
+	 * coming up is the desk's too, not the window's, which never had them
+	 * go down (a bit a keycode) */
+	uint64_t taken[(KEY_MAX + 64) / 64];
 };
 
 /* A mouse or a touchpad, kept so that a change in Shell Settings reaches
@@ -746,6 +889,7 @@ enum whole_work {
 	WHOLE_CLOSE,      /* a thing that is not crumpled: closed, if the hand closes */
 	WHOLE_CARRY,      /* carried, by the whole hand */
 	WHOLE_PICK,       /* all of them taken up, to choose from */
+	WHOLE_UNPICK,     /* and put back down again, as far as the hand has come */
 };
 
 /* What the hand is doing with the finger that is it. */
@@ -817,6 +961,8 @@ struct wood_scar {
  * dark it is traced in, the eyes opening on it. */
 enum { RELIGHT_NONE, RELIGHT_DOWN, RELIGHT_DARK, RELIGHT_OPEN };
 
+#define CCD_CORD_N 14   /* points along the tuner's cord */
+
 struct desk_server {
 	struct wl_display *wl_display;
 	struct wlr_backend *backend;
@@ -839,6 +985,43 @@ struct desk_server {
 	 * from under -- a sheet hanging over the edge of the desk does not
 	 * cover it */
 	struct wlr_scene_tree *layer_drawer;
+	/* More than one desk (desks_*): each its windows, its folded sheets, a window of its with
+	 * the whole screen, in a tree of its own inside each of the three layers. layer_win,
+	 * layer_folded and layer_full are the desk in front of you now; the *_all are the layers
+	 * themselves. Going to another, the row of desks slides along (desk_pos, desks_tick). */
+	struct wlr_scene_tree *layer_win_all, *layer_folded_all, *layer_full_all;
+	struct wlr_scene_tree *layer_tabs;   /* the desks' tabs: over the folded sheets, under the windows */
+	struct wlr_scene_tree *win_desk[DESKS_MAX], *folded_desk[DESKS_MAX], *full_desk[DESKS_MAX];
+	struct wlr_scene_tree *win_sticky;   /* over every desk, and never sliding: a film's window */
+	int desk_now, desk_from;
+	/* the row sliding: where along it the eye is, in desks (desk_now when still), and how fast
+	 * that is going, in desks a second; how quickly it gets there; when it set off (0: still)
+	 * and when it was last moved; how far each desk is slid aside, in pixels; the window
+	 * carried along (desks_take), which stays where it is meanwhile; and what is heard */
+	double desk_pos, desk_vel, desk_spring, desk_slide_t0, desk_slide_at;
+	double desk_slide_x[DESKS_MAX];
+	struct desk_toplevel *desk_carry;
+	int snd_row;
+	bool desk_snd_end;
+	/* what is shown of the row as it slides (slide_lay): over the room and under what stands
+	 * along the back and over the desk, the floor; for each of the two desks the eye can be
+	 * over, the room's desk below the back, its ends, the dark beside them and its top edges
+	 * lit; where the back ends, and what it was laid for */
+	struct wlr_scene_tree *layer_slide;
+	struct wlr_scene_rect *slide_floor;
+	struct wlr_scene_buffer *slide_wood[2], *slide_end[2][2], *slide_drop[2][2];
+	struct wlr_scene_rect *slide_lit[2][2];
+	int slide_top, slide_w, slide_h;
+	double slide_pitch;      /* from one desk to the next, in pixels */
+	/* with more than one desk, the slide they run on along the foot of the back (rail_*), over
+	 * the room and the things on the desk, under the mat's corner and the drawer's shade, going
+	 * with the desk as the drawer pushes it up: what does not move -- the back's front edge,
+	 * the slit under it, the rail in it -- and each desk's own steel, screwed along its back
+	 * edge, for the two the eye can be over; where it was drawn for */
+	struct wlr_scene_tree *rail_tree;
+	struct wlr_scene_buffer *rail_back, *rail_run[2];
+	const void *rail_room;
+	int rail_top, rail_w, rail_h, rail_run_y;
 	struct shell_conf conf;
 	/* what is sounding: the drawer's slide, the sheet of the binder and the
 	 * letter that last went over, the knob's last detent, and the newest
@@ -931,6 +1114,59 @@ struct desk_server {
 	struct wlr_keyboard_shortcuts_inhibit_manager_v1 *keys_inhibit;
 	struct wl_listener new_keys_inhibitor;
 	uint32_t keys_back_key;
+	/* The Super key alone opens the bookcase (super_opens_bookcase): the
+	 * Super key gone down with nothing else yet, when, and whether another
+	 * key, a click or the wheel has come since (super_tap_*) */
+	uint32_t super_tap_key;
+	double super_tap_at;
+	bool super_tap_spoilt;
+	/* (2026-12-16) the key card: the desk's keys printed on a card that comes up from the foot of the
+	 * screen while Super is held alone a little while, and goes down as it is let go (kcard_*): its
+	 * picture, its clock, whether it is wanted up and whether it came up this time Super went down, how
+	 * far up it is and since when, where it stands up (screen pixels) and how big, how it lies */
+	/* (2026-12-16) do not disturb: the card hung on the post box by hand (kept in
+	 * $XDG_STATE_HOME/desk/quiet), when a program was last seen copying the screen (sharing it,
+	 * recording it), and what was last handed to the painter */
+	/* (2026-12-16) a letter read at the post box (GitHub #87, pbr_*): which, how far it has come up
+	 * (0..1) and since when, where it came from, its size as made, the veil and the pictures of it and
+	 * its tags, the tag under the hand, and the scroll toward the next */
+	struct desk_sprite pb_tag_sp;   /* do not disturb's card at the open box (desk_draw_post_tag) */
+	int pb_tag_key;
+	/* (2026-12-16) the card on its way to the tack or the desk (desk_post_tag_go): since when, and a
+	 * count of its steps, for its picture's key */
+	double pb_tag_at;
+	unsigned pb_tag_step;
+	bool pbr_on;
+	unsigned pbr_id;
+	double pbr_t, pbr_at, pbr_from[4], pbr_scroll;
+	struct wlr_scene_rect *pbr_veil;
+	struct wlr_scene_buffer *pbr_sheet, *pbr_tags;
+	int pbr_hot, pbr_sw, pbr_sh;
+	bool quiet_hung;
+	double shared_at;
+	struct wlr_screencopy_manager_v1 *screencopy;
+	int quiet_shown;
+	/* (2026-12-16) what a volume or brightness key brings where the clock is not in sight -- since
+	 * 12/21 the clock itself, seen for a moment: its picture, since when it is up (0 none), what it
+	 * says, and where it stands once it has come */
+	struct {
+		struct wlr_scene_buffer *node;
+		double at;
+		int what;
+		double level;
+		bool muted;
+		int x, y;
+		int rise;       /* how far up it goes out of sight */
+	} lvl;
+	struct wlr_scene_tree *layer_card;
+	struct {
+		struct wlr_scene_buffer *node;
+		struct wl_event_source *timer;
+		bool want, came;
+		double t, at;
+		int x, y, w, h;
+		unsigned seed;
+	} kcard;
 	/* Typing into programs' windows through the input method (text-input,
 	 * ti_*): the windows' text inputs, the one the input method is typing
 	 * into, and for each key whether it is waiting on the input method's
@@ -1033,6 +1269,7 @@ struct desk_server {
 	bool snip_eye_on;
 	struct wlr_box snip_screen;  /* the screen it is held up to */
 	double snip_down_at;         /* going down since (the desk's time; 0: not) */
+	double snip_down_from;       /* (the Photocopy camera: how far up it was when it started down, snip_tick) */
 	struct wlr_box snip_grim;    /* for grim to take once it is down (not all in the stills) */
 	/* what it is set to take: the dial -- an area drawn out (0), the window
 	 * (1) or the screen (2) under the hand -- and the self-timer (0 off, 1
@@ -1099,6 +1336,25 @@ struct desk_server {
 	 * Shift+Print's to be put in once the camera is up (snip_load) */
 	bool snip_tape, snip_load;
 	bool snip_from_drawer;   /* the camera taken out of the drawer: up once it is in */
+	/* Photocopy on a window's corner (view_copy): the camera up for it by itself, for the window snip_copy
+	 * (NULL: gone meanwhile, and the photocopy given up) -- held up to it, its back to the eye and a flash on
+	 * its shoe (snip_copycam: drawn s pixels to its unit as it was set, snip_copycam_drawn, its flash's lamp
+	 * lit or not; where its top left is held, of the screens), and the light the flash adds as it goes off
+	 * (rendered with it): on the sheet, the middle of its beam on the sheet's (snip_copybeam, under the
+	 * camera), and on the camera and the flash themselves (snip_copyfire, over them); held up since
+	 * snip_copy_aim_at, the shutter pressed at snip_copy_shot_at
+	 * (0: not yet; read_sec's time); the dial, the self-timer and the tape as they were set, to be put
+	 * back */
+	bool snip_copying;
+	struct desk_toplevel *snip_copy;
+	double snip_copy_aim_at, snip_copy_shot_at;
+	int snip_copy_mode, snip_copy_timer;
+	bool snip_copy_tape;
+	struct wlr_scene_buffer *snip_copycam, *snip_copybeam, *snip_copyfire;
+	struct desk_finder_camera snip_copycam_drawn;
+	bool snip_copycam_lamp;
+	double snip_copycam_s, snip_copycam_u;   /* (and how far up it is laid: snip_copycam_lay) */
+	int snip_copycam_x, snip_copycam_y;
 	double snip_tape_at, snip_tape_from;
 	/* The film (rec_*): the shutter pressed with a tape in, desk-record
 	 * is started (rec.c), and from rec_due -- and once Print is all gone
@@ -1118,9 +1374,9 @@ struct desk_server {
 	struct wl_event_source *rec_timer;
 	/* the flash, a picture taken (snip_light_*): what was taken lit white,
 	 * the rest of the screen a little, dying away from snip_light_at (the
-	 * desk's time; 0: none) */
+	 * desk's time; 0: none) -- and when that was by the wall's clock */
 	struct wlr_scene_rect *snip_light, *snip_glow;
-	double snip_light_at;
+	double snip_light_at, snip_light_real;
 	/* Wood Maintenance (termites_*): the termites, over the paper; their
 	 * marks in the wood, on the desk under it (moved with the paper) */
 	struct wlr_scene_tree *layer_bugs, *layer_scars;
@@ -1165,6 +1421,29 @@ struct desk_server {
 		long n_all;
 		struct desk_meters pc;
 		int pc_reads;
+		/* (2026-12-16) the WORLD page's towns as the display shows them, and their zones; and the
+		 * kitchen timer: as long as it was set for (seconds), how it is (DESK_TIMER_*), when it will
+		 * be done while it runs (monotonic) and how long is left while it does not, since when it has
+		 * rung, how far ahead its beeps are asked for and the ones asked for, and its own clock (it
+		 * rings under a game too) */
+		char town_name[DESK_CLOCK_TOWNS][16], town_zone[DESK_CLOCK_TOWNS][96];
+		int timer_set, timer_state;
+		double timer_end, timer_left, ring_at, beeps_to;
+		int beep[12], beep_n;
+		struct wl_event_source *tmr;
+		/* (2026-12-16) the alarm: the time it is set for (minutes past midnight), how it is
+		 * (DESK_ALARM_*), the minute it last rang at (so that it rings once in it), when it rang and
+		 * when a snooze is over (monotonic), its beeps as the timer's, and its own clock */
+		int alarm_minute, alarm_state;
+		long alarm_rang;
+		double alarm_ring_at, alarm_wake_at, alarm_beeps_to;
+		int alarm_beep[12], alarm_beep_n;
+		struct wl_event_source *alm;
+		/* (2026-12-22) a volume or brightness key: its level on the whole display till then (level_to_clock) */
+		double level_until;
+		int level_what;
+		double level;
+		bool level_muted;
 	} clk;
 	/* The tray's slips under the Control Panel -- how far each one has
 	 * slid out to the pointer, kept by tray item so that it survives the
@@ -1447,6 +1726,7 @@ struct desk_server {
 	bool relight_counting;   /* the tracer's count is this trace's (it has been seen low) */
 	struct wlr_scene_buffer *lids;
 	int wood_now, stain_now;
+	int lamp_now;                /* where the lamp stood as the room was traced */
 	/* What the desk was last painted from while its room is still being
 	 * traced (wait_*): the room drawn -- its serial, 0 for the bare boards
 	 * -- the size and the drawer. The tick asks after the room every 0.4
@@ -1466,6 +1746,7 @@ struct desk_server {
 	double agd_t, agd_from, agd_to, agd_start, agd_dur;
 	int agd_moving;
 	int agd_y, agd_m, agd_d;
+	int agd_first[2];   /* (2026-12-16, #33) the plans and the things to do turned past (-1: to the end) */
 	int agd_colour;
 	int agd_edit, agd_edit_colour;
 	char agd_text[256];
@@ -1479,6 +1760,8 @@ struct desk_server {
 	bool agd_peeling;
 	double agd_peel_start;
 	int agd_gone_id;
+	int agd_strike_id;          /* (2026-12-16, #37) a thing to do just ticked off, its pencil line being drawn */
+	double agd_strike_start;
 	double agd_gone_start;
 	bool agd_ime;
 	struct {
@@ -1539,7 +1822,7 @@ struct desk_server {
 	int film_frames[DESK_VIEW_COUNT];
 	int film_fw[DESK_VIEW_COUNT], film_fh[DESK_VIEW_COUNT];
 
-	/* Turning to the control console at the back right. cc_t is the same
+	/* Turning to the control console at the back. cc_t is the same
 	 * kind of thing as shelf_t: 0 at the desk, 1 at the set. */
 	double cc_t;
 	double cc_from, cc_to, cc_start, cc_dur;
@@ -1552,6 +1835,18 @@ struct desk_server {
 	int cc_hover;
 	/* what the set has been left set to */
 	int cc_wifi, cc_bt;
+	/* (2026-12-13) KEEP AWAKE (#35): on for this session, and logind's idle lock while it is
+	 * (desk_power_hold_awake: -1 none); the PERFORMANCE lever (#45): the power profile, 0 saving
+	 * .. 2 performance, and whether there is a daemon to ask */
+	bool keep_awake;
+	int awake_fd;
+	int cc_perf;
+	bool cc_perf_ok;
+	/* (2026-12-13) the user's own toggles, thrown on (for this session); and a desk's key
+	 * one of their own buttons asked for, to be pressed once the set has gone back down
+	 * (DESK_SC_*, -1 none) */
+	bool cc_custom_on[DESK_CC_CUSTOM_SWS];
+	int cc_after_sc;
 	double cc_vol, cc_bright;
 	/* the screen's own light (a laptop's backlight): where its fader is,
 	 * whether there is one, and the turn of it not yet sent, which goes a
@@ -1605,6 +1900,53 @@ struct desk_server {
 	int cc_live_w, cc_live_h;
 	struct wlr_scene_tree *layer_console;
 	struct wlr_scene_buffer *cc_dim;
+	/* A tuner on a card slid out over the set: what is behind the wireless
+	 * lever, the Bluetooth lever or the knob, on a switchboard to pick from
+	 * (devices.c does the work). which is DESK_CC_WIFI, _BT or _VOL, or -1
+	 * when there is none. sel is the jack the keys are on, off the first
+	 * jack on the board and pos where the row has slid to on its way there;
+	 * band, for sound, playing (0) or recording (1). */
+	int ccd_which;
+	double ccd_pull, ccd_pull_from, ccd_pull_to, ccd_pull_start;
+	bool ccd_pulling;
+	int ccd_hot, ccd_sel, ccd_band;
+	int ccd_choose_down;                /* the CHOOSE held down, or -1 */
+	double ccd_pos, ccd_pos_at;
+	bool ccd_chose;                     /* sel has been turned by hand */
+	char ccd_sel_id[160];               /* ...to this one, by devices.c's id */
+	int ccd_off, ccd_hot_at;
+	/* the order of the jacks, by id (ccd_list), and what it was last */
+	char ccd_order[DESK_TUNER_MAX][160];
+	int ccd_norder;
+	bool ccd_resort, ccd_scanned;
+	uint64_t ccd_list_key;
+	/* the plug: in the hand (grab), the hand where on it and the plug where
+	 * the hand has it; let go, on its way from there to the jack it belongs
+	 * in (home, -1 the hole). The one it was put in, its answer awaited
+	 * (want: 1 a jack, 2 the hole), and one that did not go through. */
+	bool ccd_grab;
+	double ccd_grab_dx, ccd_grab_dy, ccd_hand_x, ccd_hand_y;
+	double ccd_from_x, ccd_from_y, ccd_from_at, ccd_creep_at;
+	int ccd_home, ccd_want;
+	char ccd_want_id[160], ccd_plug_id[160], ccd_fail_id[160];
+	/* its cord, plug first, in the board's units: the points now and a
+	 * step ago, and as last drawn (s); stepped while it moves (on) */
+	double ccd_cord_x[CCD_CORD_N], ccd_cord_y[CCD_CORD_N];
+	double ccd_cord_ox[CCD_CORD_N], ccd_cord_oy[CCD_CORD_N];
+	double ccd_cord_sx[CCD_CORD_N], ccd_cord_sy[CCD_CORD_N];
+	double ccd_cord_len, ccd_cord_acc, ccd_cord_at, ccd_cord_still, ccd_cord_wake;
+	double ccd_cord_drawn, ccd_cord_cost;
+	bool ccd_cord_on, ccd_cord_slow;
+	struct wl_event_source *ccd_blink;  /* the busy lamps' next blink */
+	/* the card's picture, and what it was drawn from; the cord's over it */
+	struct wlr_scene_buffer *ccd_card, *ccd_cord;
+	/* the set drawn this much lower while the card stands above it, and
+	 * the wall that leaves bare at the top of the screen */
+	double cc_pan;
+	int cc_pan_px;
+	struct wlr_scene_buffer *cc_wall;
+	int ccd_card_w, ccd_card_h;
+	uint64_t ccd_card_key, ccd_cord_key;
 
 	/* Turning to the post box. The same kind of look as the console: 0 at
 	 * the desk, 1 in front of the box with its door down. */
@@ -1648,6 +1990,8 @@ struct desk_server {
 	int pb_sprite_w, pb_sprite_h;
 	/* how far the views have been warmed for this size, ahead of a look */
 	int warm_step, warm_w, warm_h;
+	int warm_sub;                 /* (where views_prewarm's step 7 is) */
+	double book_moved_at;         /* when the book of every program last moved */
 	int pb_base_w, pb_base_h;
 	unsigned pb_base_room;
 	/* a letter on its way out of the box and down onto the desk */
@@ -1676,6 +2020,100 @@ struct desk_server {
 	 * desk before you can turn to something on it, so the second move
 	 * waits for the first to land. */
 	int pending_look;        /* 0 none, 1 the console, 2 the post box */
+	/* The game space (2026-12-11): the wall to the right, turned
+	 * to from the bookcase (paint_games; gamespace.c, games.c). gs_t 0 the
+	 * bookcase, 1 the wall; the turn drawn a frame at a time into gs_film
+	 * from its two ends. gs_turn how far round the eye is, gs_walk how far
+	 * on its way from the bookcase's eye to the wall's (each set off from
+	 * gs_from_turn, gs_from_walk; a little past either end as it settles);
+	 * gs_fade the wall itself coming up over the film at the end of the
+	 * way there, and the film going off the bookcase at the end of the way
+	 * back. */
+	double gs_t, gs_from, gs_to, gs_start, gs_dur, gs_last_e;
+	double gs_turn, gs_walk, gs_from_turn, gs_from_walk, gs_fade;
+	int gs_moving;
+	bool gs_plate_hot;               /* the hand on the bookcase's GAMES plate */
+	struct wlr_scene_tree *layer_games, *gs_live, *gs_layer[GS_LAYERS];
+	struct desk_sprite gs_sprite[GS_LAYERS];
+	struct wlr_scene_buffer *gs_film;
+	cairo_surface_t *gs_from_pic, *gs_to_pic;
+	struct desk_gs_cam gs_cam;
+	struct desk_game *gs_games;      /* the games in it (games.c) */
+	int gs_n;
+	unsigned gs_gen;
+	int gs_tv;                       /* shell.conf games_tv: its TV */
+	int gs_sign;                     /* shell.conf games_sign: where its board hangs */
+	int back_now[3];                 /* what stands at the back as the room was traced */
+	int back_plate_now;              /* and before which of them the ALL APPS plate lies (3 last) */
+	int books_now[DESK_SHELF_COUNT], covers_now[DESK_SHELF_COUNT + 1];   /* and the binders */
+	int book_ends_now[2];               /* and where the two slim ones stand in the row */
+	int things_now[DESK_LOWER_COUNT];   /* and what stands on the lower board */
+	int shelf_front_now;                /* and what steps out of its way */
+	double drawer_len_now, drawer_deep_now;   /* and the drawer */
+	struct desk_console_layout console_now;   /* and the Control Panel */
+	int clock_case_now;                        /* and what the clock's case is made of */
+	int gs_hover;                    /* the case under the hand, or -1 */
+	double gs_hover_at;
+	bool gs_back_hot, gs_tv_hot, gs_disc_hot;
+	int gs_mode;                     /* GS_LOOK ... GS_OUT */
+	double gs_mode_at, gs_wait_from;
+	bool gs_into_back;               /* the eye coming out of the TV */
+	int gs_open, gs_open_slot;       /* the case out, and its place */
+	double gs_case_from, gs_case_to, gs_case_start, gs_case_dur;
+	/* the disc gone into the console and the game started (GS_FLY), when */
+	bool gs_launched;
+	double gs_launch_at;
+	unsigned gs_snap_gen;    /* the game's picture put aside (desk_gs_set_snapshot) changed */
+	/* the sheet of programs to put in the game space by hand (GS_ADD) */
+	struct gs_pick_item {
+		char id[112], name[128], icon[512];
+		int state;           /* 0 not in it, 1 in it by itself, 2 put here by hand */
+	} *gs_pick;
+	int gs_pick_n, gs_pick_scroll, gs_pick_hover;
+	bool gs_add_hot;
+	/* the boards (2026-12-13): the one back to ALL APPS on the wall and the one to here in the
+	 * bookcase swing on their nails (how far over, how fast), the one leant in a bay tips up to
+	 * meet the hand (lift 0..1) */
+	bool gs_sign_hot;
+	/* Super+G (a pad's middle button) on its way: round to the game space once the bookcase is up,
+	 * down to the desk once the eye is back at the bookcase; and whether it came from the desk */
+	bool gs_home_after, gs_home_down, gs_home_came;
+	double gs_sign_a, gs_sign_v, gs_plate_a, gs_plate_v, gs_board_lift, gs_swing_at;
+	/* a shelf being named on the open case's card */
+	bool gs_naming;
+	char gs_shelf_text[48];
+	int gs_shelf_caret;
+	bool gs_list_after;      /* read the games again when the case is back (one taken off the shelf) */
+	/* A game has the screen (play_sync): the desk behind it at rest, and
+	 * over it only what the player wants. */
+	bool playing;
+	/* and the desk's own screen is under it (or dark): the desk's things,
+	 * its clock and its post box at rest too, not only what is made ahead */
+	bool play_rest;
+	struct wlr_output *play_out;      /* the screen it is on */
+	bool play_vrr;                    /* its refresh made to follow the game there */
+	pid_t play_pid;                   /* told to GameMode */
+	struct wlr_scene_tree *layer_play;
+	struct wlr_scene_rect *play_cover[8];   /* the other screens, dark (games_other_screens) */
+	struct wlr_scene_buffer *play_slips_node, *play_phone_node;
+	struct play_slip {
+		char from[64], text[192];
+		double at;
+	} play_slip[3];
+	int play_slips;
+	bool play_slips_shown;
+	double play_slips_sig;            /* what the slips' picture was last made of */
+	bool play_chat;                   /* the phone with the chat program in it (Super+G) */
+	struct desk_toplevel *play_chat_view;
+	double play_chat_at;              /* its picture last made */
+	struct wlr_tearing_control_manager_v1 *tearing;
+	char gs_note[480];               /* the note being written on its card */
+	int gs_caret;
+	bool gs_writing;
+	pid_t gs_pid;                    /* what was started for the game */
+	struct desk_toplevel *gs_view;   /* and its window, once it came */
+	time_t gs_played_from;
+	struct desk_game gs_game;        /* the game in the console */
 	double drawer_t;
 	double drawer_from;
 	double drawer_to;
@@ -1710,6 +2148,7 @@ struct desk_server {
 	bool lock_film;         /* turning to the bookcase before going out */
 	bool lock_leaving;      /* going out of the room, backwards, and locking up */
 	bool lock_fade_in, lock_walk, lock_refused, lock_caps, lock_caret_on, lock_from_desk;
+	bool lock_settling;         /* the door being made finely on the side, last we looked */
 	bool lock_picture_tried, lock_hand;
 	double lock_films_at;   /* the door's moves last asked to be filmed ahead */
 	int lock_films_asked;   /* and for what (lock_films), or -1 */
@@ -1792,6 +2231,16 @@ struct desk_server {
 	/* Fingers (the section on them). The pointer is not seen from the first
 	 * finger until a mouse is used again; the hand is one finger at a time. */
 	struct wl_listener touch_down, touch_motion, touch_up, touch_cancel, touch_frame;
+	/* A touchpad's fingers, as libinput tells of them together: the program's, or the desk's
+	 * as a hand (pad_goes), and the hand they are */
+	struct wlr_pointer_gestures_v1 *gestures;
+	struct wl_listener pad_swipe_begin, pad_swipe_update, pad_swipe_end;
+	struct wl_listener pad_pinch_begin, pad_pinch_update, pad_pinch_end;
+	struct wl_listener pad_hold_begin, pad_hold_end;
+	struct desk_pad pad;
+	int pad_goes;
+	int pad_was;                      /* told to the program: DESK_PAD_SWIPE or DESK_PAD_PINCH */
+	struct wlr_input_device *pad_dev;  /* the touchpad they are on (only compared) */
 	struct wl_list touch_devices;
 	/* The pens (the section on them): told to a program that knows of pens, and to anything
 	 * else as a mouse. A hand resting on the screen is not a finger while one is near. */
@@ -1854,11 +2303,13 @@ struct desk_server {
 	double drawer_x, drawer_v, drawer_at;
 	double sheets_from, sheets_to;
 	struct desk_toplevel *curl_view;
+	double curl_fx, curl_fy;   /* (2026-12-16) where that finger is now, on an always-up corner */
 	/* The whole hand */
 	enum whole_work whole_work;
 	struct desk_toplevel *whole_view;
 	double whole_full;            /* how far the hand goes for all of it */
 	double whole_dy;
+	double whole_k0;               /* the windows spread, as far as they were */
 	bool sw_held;                 /* the windows spread as far as the hand has come */
 	double sw_hand;
 	struct desk_hand_crumple *crumple;
@@ -1883,8 +2334,18 @@ struct desk_server {
 	struct wl_listener layout_change;
 	struct wl_event_source *screens_idle;
 	/* when the frame's work (output_frame) was last done: once for all
-	 * the screens, not once for each */
+	 * the screens, not once for each; and when the desk's screen last had a
+	 * frame gone out (both on the wall clock, as they were finished) */
 	double ticked_at;
+	double desk_frame_at;
+	/* the photo frame a photo was asked for (1 to DESK_FRAMES, 0 none), and when: the bookcase
+	 * turned to again to show it, once it has come (frame_photos_poll) */
+	int frame_asked;
+	double frame_asked_at;
+	/* a stretch of frames of one thing moving, timed for the log (slow_note) */
+	const char *slow_what;
+	double slow_first, slow_last, slow_sum, slow_worst;
+	int slow_n, slow_over, slow_said;
 	/* how far the lamp is up for the bare desk beside the desk's screen:
 	 * as it is for the desk at login and in a show (night_paint) */
 	double side_light;
@@ -1901,6 +2362,60 @@ struct desk_server {
 	double cad_at;
 	struct wl_event_source *cad_timer;
 };
+
+/* ---- more than one desk (desks_*, the definitions further on) ---- */
+
+/* What lies on every desk, whichever is in front of you: a film in its little window. */
+static bool view_sticky(const struct desk_toplevel *view)
+{
+	return view_is_pip(view);
+}
+
+/* Is it on the desk in front of you now? */
+static bool view_here(const struct desk_server *server, const struct desk_toplevel *view)
+{
+	return view->desk == server->desk_now || view_sticky(view);
+}
+
+/* Is the node lying among the windows -- of any desk -- or among the folded sheets? */
+static bool in_win_layer(const struct desk_server *server, const struct wlr_scene_node *node)
+{
+	for (int k = 0; k < DESKS_MAX; k++) {
+		if (node->parent == server->win_desk[k]) {
+			return true;
+		}
+	}
+	return node->parent == server->win_sticky;
+}
+
+static bool in_folded_layer(const struct desk_server *server, const struct wlr_scene_node *node)
+{
+	for (int k = 0; k < DESKS_MAX; k++) {
+		if (node->parent == server->folded_desk[k]) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void desks_go(struct desk_server *server, int k, struct desk_toplevel *bring);
+static void desks_fit(struct desk_server *server);
+static void desks_place(struct desk_server *server);
+static void desks_tick(struct desk_server *server);
+static void rail_update(struct desk_server *server);
+static void view_to_desk(struct desk_toplevel *view, int k);
+
+/* The window in front on the desk in front of you -- the last to have had the keys -- or NULL. */
+static struct desk_toplevel *front_view(struct desk_server *server)
+{
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (view_here(server, v)) {
+			return v;
+		}
+	}
+	return NULL;
+}
 
 /* Started and let go of. Forked twice, so that what runs is not a child of
  * ours: it is nobody's to wait for, and leaves no zombie when it ends.
@@ -2512,7 +3027,7 @@ static void shadow_sync_body(struct desk_shadow *sh, struct wlr_scene_tree *tree
 	double grow = 1.0 + 0.045 * sh->held;
 	int dw = (int)((w + pad * 2) * grow), dh = (int)((h + pad * 2) * grow);
 	wlr_scene_buffer_set_dest_size(sh->node, dw, dh);
-	wlr_scene_buffer_set_opacity(sh->node, (float)(1.0 - 0.22 * sh->held));
+	wlr_scene_buffer_set_opacity(sh->node, (float)((1.0 - 0.22 * sh->held) * (1.0 - sh->clear)));
 	wlr_scene_node_set_position(&sh->node->node,
 		(int)(-pad + ox + sh->lx - (dw - (w + pad * 2)) * 0.5),
 		(int)(-pad + oy + sh->ly - (dh - (h + pad * 2)) * 0.5));
@@ -2819,10 +3334,11 @@ static void view_sync_shadow(struct desk_toplevel *view)
 			view->shadow.amount = thing->shadow_amount;
 		}
 	}
-	bool held = view->server->grabbed == view
-		&& view->server->cursor_mode == DESK_CUR_MOVE;
+	struct desk_server *vs = view->server;
+	bool held = vs->grabbed == view && vs->cursor_mode == DESK_CUR_MOVE;
 	view->shadow.stretch = view->sizing || view->ua_on;
 	view->shadow.low = thing && thing->shadow_low;
+	/* (where it lies on its desk: as the row of desks slides, it lies still on it) */
 	shadow_sync(&view->shadow, view->scene_tree, view->outer_w, view->outer_h,
 		view->scene_tree->node.x, view->scene_tree->node.y, held);
 }
@@ -2898,7 +3414,7 @@ double desk_read_sec(void)
 }
 
 /* DISPLAY and Super+P: how long the way the presses have come round to waits, left be, before
- * the screens are made so (2026-12-03, the owner) */
+ * the screens are made so (2026-12-03) */
 #define SCREENS_WAIT 5.0
 
 /* How many seconds on the clock a span of the desk's own time is. */
@@ -2969,7 +3485,7 @@ static double drawer_ease(double u)
 
 /* How far through drawer_ease the drawer is first where it was going -- at its stop, or home:
  * a third of the way through (0.347); the rest is its coming back off it and settling. That is
- * where the stop is heard (2026-11-20, the owner: 引き出しの動きと効果音があっていない -- it was
+ * where the stop is heard (2026-11-20 -- it was
  * heard at the end, a third of a second after the drawer had got there). */
 static double drawer_ease_hit(void)
 {
@@ -3120,7 +3636,7 @@ static int snd_under(const struct desk_server *server, double x, double y)
 #define SND_NONE DESK_SND_COUNT   /* nothing: what is played for it is nothing */
 
 /* A sheet put down there: on the clear mat, smooth plastic, it settles
- * without a sound (2026-11-15, by ear: "無音でも良い"). */
+ * without a sound (2026-11-15, by ear). */
 static enum desk_sound snd_sheet_down(const struct desk_server *server, double x, double y)
 {
 	static const enum desk_sound on[] = { DESK_SND_SHEET_DOWN, DESK_SND_SHEET_DOWN_SOFT, SND_NONE };
@@ -3242,9 +3758,25 @@ void server_schedule_frames(struct desk_server *server)
 	if (g_prof.on && g_prof.asked == 0.0) {
 		g_prof.asked = real_sec();
 	}
+	/* The frames that move things on are the desk's screen's (output_frame):
+	 * asked of it alone while it is lit. The other screens have a frame when
+	 * something on them changes (the scene's damage asks for it), not for
+	 * every step of a book turning on the desk's -- each of which made a
+	 * screen of 3840 by 1100 beside it go out again, and its programs draw
+	 * again, for nothing (2026-12-17). Dark or off, every screen is
+	 * asked, as before: the work is done on whichever has a frame. */
+	struct wlr_output *desk_out = first_output(server);
 	struct desk_output *output;
+	bool desk_lit = false;
 	wl_list_for_each(output, &server->outputs, link) {
-		wlr_output_schedule_frame(output->wlr_output);
+		if (output->wlr_output == desk_out) {
+			desk_lit = output->wlr_output->enabled && !output->dark && !output->off;
+		}
+	}
+	wl_list_for_each(output, &server->outputs, link) {
+		if (!desk_lit || output->wlr_output == desk_out) {
+			wlr_output_schedule_frame(output->wlr_output);
+		}
 	}
 }
 
@@ -3270,7 +3802,7 @@ static int sheet_alloc_slot(struct desk_server *server, struct wlr_output *out,
 	wl_list_for_each(view, &server->toplevels, link) {
 		if (view->sheet.phase != SHEET_IDLE && !view->sheet.in_drawer
 			&& &view->sheet != self && view->sheet.slot >= 0 && view->sheet.slot < 12
-			&& sheet_screen(server, &view->sheet) == out) {
+			&& sheet_screen(server, &view->sheet) == out && view_here(server, view)) {
 			used[view->sheet.slot] = true;
 		}
 	}
@@ -3347,7 +3879,8 @@ static void sheet_present_body(struct desk_server *server, struct desk_sheet *sh
 	desk_set_paint_origin(0, 0);
 	/* lying folded it is under the windows; folding, opening out, over
 	 * them, as it is held up off the desk */
-	struct wlr_scene_tree *in = sheet->phase == SHEET_PARKED ? server->layer_folded
+	struct desk_toplevel *sv = wl_container_of(sheet, sv, sheet);
+	struct wlr_scene_tree *in = sheet->phase == SHEET_PARKED ? server->folded_desk[sv->desk]
 		: server->layer_parked;
 	if (!sheet->tree) {
 		sheet->tree = wlr_scene_tree_create(in);
@@ -3876,6 +4409,20 @@ static void sh_hover_draw(cairo_t *cr, int w, int h, void *data)
 	desk_draw_shelf(cr, w, h, a->hover, a->ht, a->taken);
 }
 
+/* the plant, the frames and the hourglass where they stand on the lower board (2026-12-13; three
+ * frames with photos of one's own since 12/17) */
+static void sh_orn_draw(cairo_t *cr, int w, int h, void *data)
+{
+	(void)data;
+	desk_draw_shelf_ornaments(cr, w, h);
+}
+
+static void sh_games_draw(cairo_t *cr, int w, int h, void *data)
+{
+	const struct sh_args *a = data;
+	desk_draw_games_plate(cr, w, h, a->server->gs_plate_hot, a->server->gs_plate_a);
+}
+
 static void sh_gadget_draw(cairo_t *cr, int w, int h, void *data)
 {
 	const struct sh_args *a = data;
@@ -4060,6 +4607,8 @@ static int binder_count(struct desk_server *server);
 
 /* One still the next turn either way will want, drawn while the book lies
  * open and nothing moves; false when there was none left to draw. */
+static void paint_shelf(struct desk_server *server);
+
 static bool book_ahead(struct desk_server *server)
 {
 	if (!shelf_up(server) || server->shelf_moving || server->shelf_binder != DESK_SHELF_BOOK
@@ -4068,8 +4617,9 @@ static bool book_ahead(struct desk_server *server)
 		return false;
 	}
 	int n = (int)lround(server->binder_pos), last = binder_count(server) - 1;
-	/* on: under the leaf as it goes, half way, settled; and back */
-	static const double AHEAD[] = { 0.25, 0.75, 1.0, -0.25, -0.75, -1.0 };
+	/* where it lies, whole (put up as smaller as it came to rest); on: under the leaf as
+	 * it goes, half way, settled; and back */
+	static const double AHEAD[] = { 0.0, 0.25, 0.75, 1.0, -0.25, -0.75, -1.0 };
 	for (size_t i = 0; i < sizeof AHEAD / sizeof *AHEAD; i++) {
 		double p = n + AHEAD[i];
 		if (p < 0.0 || p > last) {
@@ -4090,6 +4640,11 @@ static bool book_ahead(struct desk_server *server)
 		if (b) {
 			book_kept_keep(server, key, b, x, y, dw, dh, ox, oy);
 			wlr_buffer_drop(&b->base);
+			if (AHEAD[i] == 0.0) {
+				/* (the one it lies at: up now, in place of the smaller) */
+				paint_shelf(server);
+				server_schedule_frames(server);
+			}
 		}
 		return true;
 	}
@@ -4275,6 +4830,29 @@ static void paint_shelf_body(struct desk_server *server)
 			sh_hide(server, SH_HOVER);
 		}
 
+		/* what else stands on the lower board: the room's things where it was traced (the key's
+		 * gen), the pictures over it */
+		unsigned photos = desk_frame_photos_gen();
+		uint64_t ok = key_add(key_add(key, &w, sizeof w), &photos, sizeof photos);
+		sh_put(server, SH_ORN, ok, force, full, sh_orn_draw, &a);
+
+		/* the plate to the game space, on the lower board (its pictures
+		 * there) */
+		double gpb[4];
+		if (desk_games_plate_box(w, h, gpb)) {
+			double pad = 8.0 * desk_px_per_pt(w);
+			double gb2[4] = { gpb[0] - pad, gpb[1] - pad, gpb[2] + 2 * pad, gpb[3] + 2 * pad };
+			uint64_t gk = key_add(key, &server->gs_plate_hot, sizeof server->gs_plate_hot);
+			/* (the board to the game space swinging on its nail, its words in the desk's language) */
+			int q = (int)lround(server->gs_plate_a * 500.0);
+			const char *words = TR("GAMES");
+			gk = key_add(gk, &q, sizeof q);
+			gk = key_add(gk, words, strlen(words));
+			sh_put(server, SH_GAMES, gk, force, gb2, sh_games_draw, &a);
+		} else {
+			sh_hide(server, SH_GAMES);
+		}
+
 		int slot = SH_GADGET0;
 		for (int i = 0; i < DESK_GADGET_COUNT && slot <= SH_GADGET2; i++) {
 			double gb[4];
@@ -4327,12 +4905,26 @@ static void paint_shelf_body(struct desk_server *server)
 				leaf = desk_book_leaf_box(w, h, &lk, lb);
 				book = true;
 			} else {
-				desk_binder_box(w, h, server->binder_pos, server->binder_t, bb);
+				desk_binder_box(w, h, server->shelf_binder, server->binder_pos, server->binder_t, bb);
 			}
 			if (book) {
 				/* opening and shutting, drawn smaller as the binder is (2026-11-12: ALL APPS
 				 * opening drew 35 ms a frame on a Surface Pro's screen at High) */
 				double shrink = server->binder_moving ? motion_res() : 1.0;
+				/* And turning on past the spreads drawn ahead (the wheel turned a few
+				 * notches), or come to rest on a spread not drawn whole yet (the end of the
+				 * opening, of a turn): the smaller picture now, the whole one drawn in the
+				 * next quiet tick and put up then (book_ahead). Drawn whole in the frame,
+				 * each was a stop of 25 to 75 ms at 1080p Medium (2026-12-19). What is
+				 * typed in it later is drawn whole at once, as before. */
+				bool in_motion = server->binder_moving || server->binder_pos_moving;
+				if (in_motion) {
+					server->book_moved_at = monotonic_sec();
+				}
+				if (!book_kept_find(server, bk) && (server->binder_pos_moving
+						|| (!in_motion && monotonic_sec() - server->book_moved_at < 0.5))) {
+					shrink = motion_res();
+				}
 				uint64_t sk = shrink < 1.0 ? key_add(bk, &shrink, sizeof shrink) : bk;
 				server->sprite_shrink = shrink;
 				book_still_put(server, sk, force, bb, &book_still);
@@ -4340,7 +4932,7 @@ static void paint_shelf_body(struct desk_server *server)
 			} else {
 				/* coming off the shelf, turning its sheets, going back: drawn smaller
 				 * while it moves, as a sheet folding is (motion_res; whole at High and
-				 * above), and whole again at rest (2026-11-11, the owner: the bookcase's
+				 * above), and whole again at rest (2026-11-11: the bookcase's
 				 * sheets a little heavy -- 30 frames a second at Medium) */
 				double shrink = server->binder_moving || server->binder_pos_moving
 					? motion_res() : 1.0;
@@ -4416,6 +5008,30 @@ static void paint_shelf(struct desk_server *server)
 }
 
 static void shelf_toggle(struct desk_server *server);
+static bool games_up(const struct desk_server *server);
+static bool games_has_keys(const struct desk_server *server);
+static void games_key(struct desk_server *server, struct xkb_state *xkb, uint32_t keycode, uint32_t sym,
+	uint32_t mods, bool released);
+static void games_toggle(struct desk_server *server);
+static bool games_step_out(struct desk_server *server);
+static void games_home(struct desk_server *server);
+static void games_home_tick(struct desk_server *server);
+static void games_pick_close(struct desk_server *server);
+static void games_tick(struct desk_server *server);
+/* while a game has the screen (play_*) */
+static void play_sync(struct desk_server *server);
+#ifdef DESK_HAVE_POST
+static void play_slip_add(struct desk_server *server, const char *from, const char *summary,
+	const char *body);
+#endif
+static void play_chat_toggle(struct desk_server *server);
+static void play_talk(struct desk_server *server, uint32_t keycode, xkb_keysym_t sym, bool down);
+static void play_frame_work(struct desk_server *server);
+static void play_commit(struct desk_output *output, struct wlr_scene_output *so);
+static void paper_throw_tick(struct desk_server *server);
+static void paint_games(struct desk_server *server);
+static void games_window_came(struct desk_server *server, struct desk_toplevel *view);
+static void games_window_went(struct desk_server *server, struct desk_toplevel *view);
 static void lock_request(struct desk_server *server);
 static void lock_films(struct desk_server *server);
 static void paint_lock(struct desk_server *server);
@@ -4434,6 +5050,9 @@ static void drawer_forget(struct desk_server *server, struct desk_sheet *sheet);
 static void console_toggle(struct desk_server *server);
 static void post_toggle(struct desk_server *server);
 static void card_gone(struct desk_server *server);
+static void ccd_gone(struct desk_server *server);
+static void ccd_let_go(struct desk_server *server);
+static bool ccd_out(const struct desk_server *server);
 static bool console_dying(const struct desk_server *server);
 static void console_power_reset(struct desk_server *server);
 static void console_live(struct desk_server *server, bool on);
@@ -4683,6 +5302,13 @@ static void binder_warm_tick(struct desk_server *server)
 	if (server->shelf_t < 0.70) {
 		return;
 	}
+	/* first the game space's boards, as the bookcase stands still (the turn to the room takes
+	 * them) */
+	if (!server->shelf_moving && server->shelf_t > 0.999 && !server->binder_moving
+		&& !server->binder_pos_moving && desk_gs_warm()) {
+		server_schedule_frames(server);
+		return;
+	}
 	int shelf = server->shelf_binder;
 	double first = server->binder_pos;
 	if (shelf < 0) {
@@ -4745,8 +5371,7 @@ static void binder_tick(struct desk_server *server)
 static int base_new(struct desk_server *server, const struct desk_app *app,
 	cairo_surface_t *face, double sw, double sh);
 
-/* The desk's own things that have a line on the shelves as programs do (2026-11-12, the owner:
- * 電卓やノートなどは…本棚からも起動できるように（電卓は通常のアプリとして扱う感じ)): taken
+/* The desk's own things that have a line on the shelves as programs do (2026-11-12): taken
  * from there, the thing comes out of the drawer onto the desk, and no program is started. */
 static const struct desk_thing *thing_named(const char *name)
 {
@@ -5875,12 +6500,21 @@ static void paint_calendar(struct desk_server *server)
 	key = key_add(key, &tmv.tm_yday, sizeof tmv.tm_yday);
 	key = key_add(key, &w, sizeof w);
 	key = key_add(key, &h, sizeof h);
+	/* a page going over, the calendar lifted or turned to another view: drawn at the size things
+	 * moving are (motion_res: Medium and below), as the binders are -- whole, a page's turn was some
+	 * 19 ms a frame at 1920x1080 (2026-12-19) */
+	bool moving = (a.look.turn_t > 0.0 && a.look.turn_t < 1.0) || (a.look.lift_t > 0.0 && a.look.lift_t < 1.0)
+		|| (a.look.switch_t > 0.0 && a.look.switch_t < 1.0);
+	double shrink = moving ? motion_res() : 1.0;
+	key = key_add(key, &shrink, sizeof shrink);
 	struct desk_sprite *sp = &server->cal_sp;
 	if (!sp->drawn || sp->key != key) {
 		double box[4];
 		desk_calendar_extent(w, h, &a.look, box);
 		sp->key = key;
+		server->sprite_shrink = shrink;
 		sprite_paint(server, sp, server->cal_tree, box, cal_draw, &a);
+		server->sprite_shrink = 1.0;
 		if (sp->node) {
 			wlr_scene_node_raise_to_top(&sp->node->node);
 		}
@@ -5888,8 +6522,9 @@ static void paint_calendar(struct desk_server *server)
 		if (sp->node && scene_pic_size(sp->node, &bw, &bh)) {
 			int ow, oh;
 			desk_overlay_size(w, h, &ow, &oh);
-			server->cal_nat_w = (double)bw * w / ow;
-			server->cal_nat_h = (double)bh * h / oh;
+			/* (in its own size: drawn smaller while it moves) */
+			server->cal_nat_w = (double)bw * w / ow / shrink;
+			server->cal_nat_h = (double)bh * h / oh / shrink;
 		}
 	}
 	cal_place(server);
@@ -5967,8 +6602,7 @@ static void shelf_snapshot(struct desk_server *server, struct wlr_scene_tree *tr
 	/* The sharp one is only seen while the step in moves -- the soft one is over it by the end --
 	 * so it is drawn as finely as things in motion are (motion_res): on a Surface Pro's screen
 	 * at High the whole bookcase drawn again at 2048 wide was a stop of 25 ms and more on every
-	 * opening of the memo or the calendar (2026-11-12, the owner: 卓上メモやカレンダーが依然と
-	 * して重い). */
+	 * opening of the memo or the calendar (2026-11-12). */
 	double fine = desk_gfx_level() > DESK_GFX_LOW ? motion_res() : 1.0;
 	int fw = (int)ceil(ow * fine), fh = (int)ceil(oh * fine);
 	struct desk_buf *sharp = buf_create(fw, fh);
@@ -7047,6 +7681,9 @@ static int agd_time(const struct desk_server *server, int *span)
 
 static void agd_rect(const struct desk_server *server, double r[4]);
 
+/* a thing to do ticked off: the pencil drawing its line through it (#37) */
+#define AGD_STRIKE_S 0.42
+
 static void agd_look(const struct desk_server *server, struct desk_agenda_look *lk)
 {
 	memset(lk, 0, sizeof *lk);
@@ -7083,6 +7720,11 @@ static void agd_look(const struct desk_server *server, struct desk_agenda_look *
 	lk->ruler_t = server->agd_ruler_t;
 	lk->ruler_mark = server->agd_mark;
 	lk->edit_away = server->agd_edit_away;
+	lk->first[0] = server->agd_first[0];
+	lk->first[1] = server->agd_first[1];
+	lk->strike_id = server->agd_strike_id;
+	lk->strike_t = server->agd_strike_id
+		? clampf_d((monotonic_sec() - server->agd_strike_start) / AGD_STRIKE_S, 0, 1) : 1.0;
 	/* Held up beside the calendar, a little turned towards it, as seen
 	 * from over the middle of the screen. Coming in from the side it
 	 * swings round as it comes, its near edge first, and goes back out the
@@ -7840,6 +8482,8 @@ static void agd_finish(struct desk_server *server, bool keep)
 		desk_agenda_set(&s);
 	} else {
 		nid = desk_agenda_add(&s);
+		/* a new one goes on at the end of its list: the list left turned to it (#33) */
+		server->agd_first[s.kind == DESK_STICK_TODO ? 1 : 0] = -1;
 	}
 	struct desk_stick saved;
 	if (nid > 0 && desk_agenda_get(nid, &saved) && have_from) {
@@ -8146,6 +8790,10 @@ static void agd_open(struct desk_server *server, int y, int m, int d, int start,
 		agd_finish(server, true);
 		desk_sound_play(DESK_SND_PAGE_TURN, agd_pan(server), 0.7, 1.15);
 	}
+	if (y != server->agd_y || m != server->agd_m || d != server->agd_d || !in) {
+		/* another day: its lists from the top */
+		server->agd_first[0] = server->agd_first[1] = 0;
+	}
 	server->agd_y = y;
 	server->agd_m = m;
 	server->agd_d = d;
@@ -8288,6 +8936,12 @@ static void agd_tick(struct desk_server *server)
 	if (server->agd_peeling) {
 		if (now - server->agd_peel_start >= AGD_PEEL_S) {
 			server->agd_peeling = false;
+		}
+		changed = true;
+	}
+	if (server->agd_strike_id) {
+		if (now - server->agd_strike_start >= AGD_STRIKE_S) {
+			server->agd_strike_id = 0;
 		}
 		changed = true;
 	}
@@ -8477,6 +9131,14 @@ static bool agd_press(struct desk_server *server, double x, double y, uint32_t b
 			s.done = !s.done;
 			desk_agenda_set(&s);
 			desk_sound_play(DESK_SND_PENCIL_TICK, agd_pan(server), 0.9, 0.0);
+			/* done: the pencil goes on through it, a line along its words (#37, PasqualePerilli) */
+			if (s.done) {
+				server->agd_strike_id = s.id;
+				server->agd_strike_start = monotonic_sec() + 0.08;
+				desk_sound_play_in(DESK_SND_PENCIL_RING, agd_pan(server), 0.55, 0.0, 0.08);
+			} else if (server->agd_strike_id == s.id) {
+				server->agd_strike_id = 0;
+			}
 			agd_stuck(server);
 		}
 		break;
@@ -8612,7 +9274,8 @@ static void shelf_tick(struct desk_server *server)
 /* ================================================================
  * The control console
  *
- * It stands at the back right of the desk and it is always there. Opening
+ * It stands at the back of the desk -- at the left as the desk is made,
+ * wherever the blueprint has put it (draw.c back_at) -- and it is always there. Opening
  * it is not a window appearing: it is turning your head to the machine, so
  * the camera goes over to it and the panel fills the frame. Then the set
  * warms up -- the lamps come on one after another, the needles lift off
@@ -8875,6 +9538,14 @@ static void console_state(const struct desk_server *server,
 	st->air_on = !server->cc_wifi && !server->cc_bt;
 	st->save_on = server->cc_save;
 	st->save_ok = server->cc_save_ok;
+	st->awake_on = server->keep_awake;
+	for (int k = 0; k < DESK_CC_CUSTOM_SWS; k++) {
+		st->custom_on[k] = server->cc_custom_on[k];
+	}
+	st->perf = server->cc_perf;
+	st->perf_ok = server->cc_perf_ok;
+	st->choose_down = server->ccd_choose_down;
+	st->choose_open = server->ccd_pull_to > 0.5 ? server->ccd_which : -1;
 	st->night_on = server->cc_night;
 	st->night_ok = night_possible(server);
 	st->screens_mode = server->screens_mode;
@@ -8917,6 +9588,8 @@ static void cc_live_opacity(struct desk_server *server, double a)
  * the sheet, which desk_relayout drops for another level or size, and the
  * sheet made again went on top of its layer and hid them until the next
  * login (#12). */
+static void cc_wall_make(struct desk_server *server, struct desk_buf *sheet, int w, int h);
+
 static void view_bases_under(struct desk_server *server)
 {
 	if (server->cc_base && server->cc_live) {
@@ -8941,12 +9614,11 @@ static void cc_follow(struct desk_server *server, int dx, int dy)
 #define CC_PAINT_FROM 0.30   /* how far into the move to the set its pieces start to be drawn */
 #define CC_PAINT_MS 5.0      /* and how long a frame they may take, the rest left to the next */
 
-/* The lid, and the eight drawn with it: the four printed on it, the four under it. */
+/* The lid, and what is drawn with it: the buttons printed on it, the ones under it (wherever the
+ * set as it is put together has them: desk_console_piece_with_lid). */
 static bool cc_with_lid(int p)
 {
-	return p == DESK_CCP_GUARD || p == DESK_CC_PW_OFF || p == DESK_CC_PW_BOOT
-		|| p == DESK_CC_PW_OUT || p == DESK_CC_PW_SUSPEND || p == DESK_CC_AIR
-		|| p == DESK_CC_SAVE || p == DESK_CC_NIGHT || p == DESK_CC_DISPLAY;
+	return desk_console_piece_with_lid(p);
 }
 
 /* The meters, which go on by themselves: the tube's trace and words, the battery, the network. */
@@ -8959,7 +9631,7 @@ static bool cc_by_itself(int p)
  * and its eight first, then everything a hand moves, and the meters last -- they are drawn again
  * on the next tick in any case. The tube, first and drawn again on every tick, could take the
  * whole of a frame's time on a slower machine, and the key, behind it, was not drawn until the
- * lid moved (2026-11-20, the owner: 鍵が蓋が動いたタイミングしか動かない). */
+ * lid moved (2026-11-20). */
 static int cc_paint_order(int k)
 {
 	static int order[DESK_CCP_COUNT];
@@ -9011,6 +9683,7 @@ static void paint_console_body(struct desk_server *server)
 		|| server->cc_base_room != room) {
 		struct desk_buf *bb = buf_create(w, h);
 		desk_draw_console_base(bb->cr, w, h);
+		cc_wall_make(server, bb, w, h);
 		scene_put(&server->cc_base, server->layer_console, bb, 0, 0, NULL);
 		server->cc_base_w = w;
 		server->cc_base_h = h;
@@ -9023,7 +9696,7 @@ static void paint_console_body(struct desk_server *server)
 	 * most frames that is the tube and nothing else. They are drawn from early in the move, a few
 	 * milliseconds of them a frame, so that they are there when it comes to show them: drawn all
 	 * at once where they came in, they were a stop of 20 to 85 ms on every opening of the set
-	 * (2026-11-12, the owner: コントロールパネル…重い). */
+	 * (2026-11-12). */
 	bool have_view = server->cc_t > 0.70;
 	/* (and ahead only on the way to it: on the way back they are not to be seen again) */
 	if (have_view || (server->cc_t > CC_PAINT_FROM && server->cc_to > 0.5)) {
@@ -9058,7 +9731,7 @@ static void paint_console_body(struct desk_server *server)
 		/* The lid and the eight that go with it (the four on it, the four under it) all in one
 		 * frame, however long it takes, while the lid is up or on its way, or was: drawn a few at
 		 * a time, the four had gone from the panel before the lid that carries them was there
-		 * (2026-11-20, the owner: 蓋を開けたときの描画がおかしくなる). */
+		 * (2026-11-20). */
 		struct desk_sprite *gsp = &server->cc_sprite[DESK_CCP_GUARD];
 		bool lid_live = st.guard > 0.0005 || (gsp->node && gsp->node->node.enabled);
 		/* And moving, on a finger or on its own, it is drawn as finely as things in motion are
@@ -9068,6 +9741,14 @@ static void paint_console_body(struct desk_server *server)
 		for (int k = 0; k < DESK_CCP_COUNT; k++) {
 			int p = cc_paint_order(k);
 			struct desk_sprite *sp = &server->cc_sprite[p];
+			if (!desk_console_piece_here(p)) {
+				/* a part the set is put together without (desk_set_console) */
+				if (sp->node) {
+					wlr_scene_node_set_enabled(&sp->node->node, false);
+				}
+				sp->drawn = true;
+				continue;
+			}
 			bool shrunk = p == DESK_CCP_GUARD && lid_moving;
 			uint64_t key = desk_console_piece_key(p, &st, server->cc_hover, &m)
 				^ (shrunk ? 0x9e3779b97f4a7c15ull : 0);
@@ -9080,7 +9761,7 @@ static void paint_console_body(struct desk_server *server)
 				break;
 			}
 			sp->key = key;
-			if (p == DESK_CCP_GUARD && st.guard <= 0.0005) {
+			if (p == DESK_CCP_GUARD && st.guard <= 0.0005 && !desk_console_classic()) {
 				/* the lid shut: it is in the sheet, and there is nothing of it to draw over that
 				 * (a picture as big as its swing, cleared and handed over for nothing, was 50 ms
 				 * of the set's first frame on a Surface Pro) */
@@ -9136,10 +9817,24 @@ static void paint_console(struct desk_server *server)
 	prof_end();
 }
 
+/* What is behind the Control Panel's levers and knob, for the switchboard's cards (devices.c,
+ * asking nmcli, bluetoothctl and pactl): started the first time a switchboard is on the set when
+ * it is opened -- three threads that a desk without one has no use for. */
+static void devices_changed(void *data);
+static void devices_start(struct desk_server *server)
+{
+	static bool started;
+	if (!started) {
+		started = true;
+		desk_devices_init(wl_display_get_event_loop(server->wl_display), devices_changed, server);
+	}
+}
+
 static void console_toggle(struct desk_server *server)
 {
 	/* whatever was pulled out from under the Control Panel goes back */
 	card_gone(server);
+	ccd_gone(server);
 	if (server->cc_t < 0.5
 		&& !desk_scene_view_ready(server->desk_w, server->desk_h, DESK_VIEW_CONSOLE)) {
 		return;
@@ -9169,10 +9864,20 @@ static void console_toggle(struct desk_server *server)
 	if (server->cc_to > 0.5) {
 		/* the screen's light, wherever something else has left it; and the power profile,
 		 * wherever another program has */
+		/* and, with a switchboard on the set, what is behind the levers and the knob, read now,
+		 * so a card brought up has its names on it already */
+		if (desk_console_piece_here(DESK_CC_BOARD)) {
+			devices_start(server);
+			desk_devices_refresh(DESK_DEV_WIFI);
+			desk_devices_refresh(DESK_DEV_BT);
+			desk_devices_refresh(DESK_DEV_SINK);
+		}
 		screen_read(server);
-		int saver = desk_power_saver();
-		server->cc_save_ok = saver >= 0;
-		server->cc_save = saver > 0;
+		/* (the one profile both POWER SAVE and the PERFORMANCE lever show) */
+		int prof = desk_power_profile();
+		server->cc_save_ok = server->cc_perf_ok = prof >= 0;
+		server->cc_save = prof == 0;
+		server->cc_perf = prof >= 0 ? prof : 1;
 		/* You push the drawer in before you turn away from the desk, and
 		 * the film is traced with it shut. */
 		if (server->drawer_t > 0.004) {
@@ -9259,7 +9964,12 @@ static void console_guard_to(struct desk_server *server, double to)
 	if (console_dying(server)) {
 		return;
 	}
-	desk_sound_play(to > 0.5 ? DESK_SND_CC_LID_UP : DESK_SND_CC_LID_DOWN, -0.55, 1.0, 0.0);
+	if (desk_console_classic()) {
+		/* (the set as v0.1 had it: a sheet of glass on its hinge, as v0.1 heard it) */
+		desk_sound_play(DESK_SND_GUARD_LIFT, -0.55, to > 0.5 ? 1.0 : 0.8, to > 0.5 ? 0.0 : 0.9);
+	} else {
+		desk_sound_play(to > 0.5 ? DESK_SND_CC_LID_UP : DESK_SND_CC_LID_DOWN, -0.55, 1.0, 0.0);
+	}
 	server->cc_guard_from = server->cc_guard;
 	server->cc_guard_to = to;
 	server->cc_guard_start = monotonic_sec();
@@ -9364,7 +10074,10 @@ static int end_timer_cb(void *data)
 	if (console_up(server)) {
 		console_toggle(server);
 	}
-	struct desk_toplevel *view = wl_container_of(server->toplevels.next, view, link);
+	struct desk_toplevel *view = front_view(server);
+	if (!view) {
+		view = wl_container_of(server->toplevels.next, view, link);
+	}
 	focus_toplevel(view);
 	server_schedule_frames(server);
 	return 0;
@@ -9479,8 +10192,9 @@ static int console_live_cb(void *data)
 		server->cc_guard = server->cc_guard_from
 			+ (server->cc_guard_to - server->cc_guard_from) * smoothstep01(0, 1, u);
 		snd_end(&server->snd_guard_end, server->cc_guard_start, server->cc_guard_dur,
-			server->cc_guard_to > 0.5 ? DESK_SND_CC_LID_UP_STOP : DESK_SND_CC_LID_DOWN_STOP,
-			-0.55, 1.0, 0.0);
+			desk_console_classic() ? DESK_SND_GUARD_STOP
+				: server->cc_guard_to > 0.5 ? DESK_SND_CC_LID_UP_STOP : DESK_SND_CC_LID_DOWN_STOP,
+			-0.55, desk_console_classic() && server->cc_guard_to <= 0.5 ? 0.8 : 1.0, 0.0);
 		if (u >= 1.0) {
 			server->cc_guard = server->cc_guard_to;
 			server->cc_guard_moving = 0;
@@ -9543,6 +10257,7 @@ static void console_live(struct desk_server *server, bool on)
 	}
 }
 
+static void console_after_down(struct desk_server *server);
 static void console_tick(struct desk_server *server)
 {
 	if (!server->cc_moving) {
@@ -9580,6 +10295,11 @@ static void console_tick(struct desk_server *server)
 		} else {
 			server->cc_warm = 0.0;
 			console_live(server, false);
+			paint_console(server);
+			/* (and what one of the user's own buttons asked for, the set down) */
+			console_after_down(server);
+			server_schedule_frames(server);
+			return;
 		}
 	}
 	paint_console(server);
@@ -9607,6 +10327,77 @@ static enum desk_sound console_cap_sound(const struct desk_server *server, int w
 	default:
 		return DESK_SND_CC_CAP;
 	}
+}
+
+/* What one of the user's own buttons does, as its tag says (2026-12-13): one of the desk's
+ * own keys -- those that show something of their own once the set has gone back down to the desk
+ * (cc_after_sc, console_tick), the rest at once -- or a command, run as the desk runs one, with the
+ * set left up. */
+static bool shortcut_switch(struct desk_server *server, int sc);
+static void clipboard_super_v(struct desk_server *server);
+static void snip_begin(struct desk_server *server, bool tape);
+static void console_custom_do(struct desk_server *server, int k)
+{
+	const struct shell_conf *c = &server->conf;
+	int sc = c->console_desk[k];
+	const char *name = desk_shortcut_name(sc);
+	if (sc == DESK_SC_TERMINAL || sc == DESK_SC_LOCK || sc == DESK_SC_SETTINGS
+		|| sc == DESK_SC_SCREENS || sc == DESK_SC_QUIET) {
+		wlr_log(WLR_INFO, "console: own button %d: the desk's %s", k + 1, name);
+		if (sc == DESK_SC_SCREENS) {
+			screens_next(server);
+		} else {
+			shortcut_switch(server, sc);
+		}
+		return;
+	}
+	if (name) {
+		wlr_log(WLR_INFO, "console: own button %d: the desk's %s, once the set is down", k + 1,
+			name);
+		server->cc_after_sc = sc;
+		console_toggle(server);
+		return;
+	}
+	if (c->console_run[k][0]) {
+		wlr_log(WLR_INFO, "console: own button %d: running %s", k + 1, c->console_run[k]);
+		spawn(c->console_run[k]);
+		return;
+	}
+	wlr_log(WLR_INFO, "console: own button %d: nothing on its tag to do (console_custom%d.desk "
+		"or .run)", k + 1, k + 1);
+}
+
+/* and the desk's key it asked for, the set down */
+/* The game space's boards painted now, before the bookcase comes up and turns to the room, if
+ * they were not while it stood still: a stop as the key is pressed rather than in the turn. */
+static void games_warm_now(void)
+{
+	for (int i = 0; i < 4 && desk_gs_warm(); i++) {
+	}
+}
+
+static void console_after_down(struct desk_server *server)
+{
+	int sc = server->cc_after_sc;
+	server->cc_after_sc = -1;
+	if (sc < 0) {
+		return;
+	}
+	if (sc == DESK_SC_GAME_SPACE) {
+		/* (its pictures read on their own thread while the bookcase comes up: the turn takes them) */
+		if (desk_gs_present() && !locked(server)) {
+			desk_gs_read_ahead();
+			games_warm_now();
+			games_home(server);
+		}
+	} else if (sc == DESK_SC_CLIPBOARD) {
+		clipboard_super_v(server);
+	} else if (sc == DESK_SC_CAMERA) {
+		snip_begin(server, false);
+	} else {
+		shortcut_switch(server, sc);
+	}
+	server_schedule_frames(server);
 }
 
 /* What the four on the lid, SLEEP and SUSPEND do, as the button goes down: the ones that put
@@ -9641,6 +10432,7 @@ static void console_push(struct desk_server *server, int which)
 		}
 		if (desk_power_saver_set(!server->cc_save)) {
 			server->cc_save = !server->cc_save;
+			server->cc_perf = server->cc_save ? 0 : 1;
 			wlr_log(WLR_INFO, "console: power saving %s", server->cc_save ? "on" : "off");
 		} else {
 			wlr_log(WLR_INFO, "console: the power-profiles daemon would not change");
@@ -9658,12 +10450,44 @@ static void console_push(struct desk_server *server, int which)
 		/* the next of the four ways round (the other button: a display tool) */
 		screens_next(server);
 		break;
+	case DESK_CC_CUSTOM1:
+	case DESK_CC_CUSTOM2:
+	case DESK_CC_CUSTOM3:
+	case DESK_CC_CUSTOM4:
+		console_custom_do(server, which - DESK_CC_CUSTOM1);
+		break;
 	default:
 		break;
 	}
 	console_live(server, true);
 	paint_console(server);
 	server_schedule_frames(server);
+}
+
+/* KEEP AWAKE (#35): the screen kept lit as for a program that asks (idle_held), and logind asked
+ * not to put the machine to sleep for want of anybody at it -- for this session, or until the
+ * switch is thrown back */
+static void idle_hold_update(struct desk_server *server);
+static void keep_awake_set(struct desk_server *server, bool on)
+{
+	if (on == server->keep_awake) {
+		return;
+	}
+	server->keep_awake = on;
+	if (on) {
+		int fd = desk_power_hold_awake();
+		server->awake_fd = fd >= 0 ? fd : -1;
+		wlr_log(WLR_INFO, "console: KEEP AWAKE on%s", fd >= 0 ? "" : fd == -2
+			? " (logind not asked: DESK_POWER_DRY)" : " (logind would not hold the machine "
+			"awake; the screen is kept lit)");
+	} else {
+		if (server->awake_fd >= 0) {
+			close(server->awake_fd);
+			server->awake_fd = -1;
+		}
+		wlr_log(WLR_INFO, "console: KEEP AWAKE off");
+	}
+	idle_hold_update(server);
 }
 
 static void console_press(struct desk_server *server, int which)
@@ -9707,10 +10531,15 @@ static void console_press(struct desk_server *server, int which)
 	case DESK_CC_SAVE:
 	case DESK_CC_NIGHT:
 	case DESK_CC_DISPLAY:
-		console_push(server, which);
-		return;
 	case DESK_CC_PW_SUSPEND:
-		if (server->cc_key < 0.999 || server->cc_guard < 0.999) {
+	case DESK_CC_CUSTOM1:
+	case DESK_CC_CUSTOM2:
+	case DESK_CC_CUSTOM3:
+	case DESK_CC_CUSTOM4:
+		/* under the lid -- SUSPEND as made, and any of the rest put there (2026-12-13) --
+		 * only with the key home and the lid up */
+		if (desk_console_piece_under_lid(which) && (server->cc_key < 0.999
+			|| server->cc_guard < 0.999)) {
 			return;
 		}
 		console_push(server, which);
@@ -9739,6 +10568,59 @@ static void console_press(struct desk_server *server, int which)
 		break;
 	}
 	switch (which) {
+	case DESK_CC_CUSTOM_SW1:
+	case DESK_CC_CUSTOM_SW2: {
+		/* (2026-12-13) the user's own toggle: thrown, the command its tag has for on, or
+		 * for off */
+		int k = which - DESK_CC_CUSTOM_SW1;
+		bool on = !server->cc_custom_on[k];
+		server->cc_custom_on[k] = on;
+		snd_at(server, on ? DESK_SND_CC_LEVER_UP : DESK_SND_CC_LEVER_DOWN, server->cursor->x, 1.0);
+		const char *cmd = on ? server->conf.console_on[k] : server->conf.console_off[k];
+		if (cmd[0]) {
+			wlr_log(WLR_INFO, "console: own toggle %d %s: running %s", k + 1, on ? "on" : "off",
+				cmd);
+			spawn(cmd);
+		} else {
+			wlr_log(WLR_INFO, "console: own toggle %d %s (nothing on its tag to run: "
+				"console_switch%d.%s)", k + 1, on ? "on" : "off", k + 1, on ? "on" : "off");
+		}
+		break;
+	}
+	case DESK_CC_AWAKE:
+		/* (#35) the machine kept awake, and its screen lit, until it is thrown back */
+		keep_awake_set(server, !server->keep_awake);
+		snd_at(server, server->keep_awake ? DESK_SND_CC_LEVER_UP : DESK_SND_CC_LEVER_DOWN,
+			server->cursor->x, 1.0);
+		break;
+	case DESK_CC_PERF: {
+		/* (#45) thrown to where the hand is on its plate: power saving at the left,
+		 * balanced in the middle, performance at the right */
+		double v = 0.5;
+		desk_console_value_at(server->desk_w, server->desk_h, which, server->cursor->x,
+			server->cursor->y, &v);
+		int want = v < 1.0 / 3.0 ? 0 : v > 2.0 / 3.0 ? 2 : 1;
+		if (!server->cc_perf_ok) {
+			snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.5);
+			wlr_log(WLR_INFO, "console: no power-profiles daemon to work the lever with");
+			return;
+		}
+		if (want == server->cc_perf) {
+			return;
+		}
+		snd_at(server, want > server->cc_perf ? DESK_SND_CC_LEVER_UP : DESK_SND_CC_LEVER_DOWN,
+			server->cursor->x, 1.0);
+		static const char *const NAME[3] = { "power saving", "balanced", "performance" };
+		if (desk_power_profile_set(want)) {
+			server->cc_perf = want;
+			server->cc_save = want == 0;
+			wlr_log(WLR_INFO, "console: the lever at %s", NAME[want]);
+		} else {
+			wlr_log(WLR_INFO, "console: the power-profiles daemon would not go to %s "
+				"(this machine may have no such profile)", NAME[want]);
+		}
+		break;
+	}
 	case DESK_CC_WIFI:
 	case DESK_CC_BT: {
 		bool wifi = which == DESK_CC_WIFI;
@@ -9800,16 +10682,40 @@ static void console_press(struct desk_server *server, int which)
  * to the desk, where its window comes. */
 static void console_open_settings(struct desk_server *server, int which)
 {
+	if (which >= DESK_CC_CUSTOM1 && which <= DESK_CC_CUSTOM_SW2) {
+		/* (2026-12-13) the user's own: its tag, on the blueprint's Control Panel page */
+		char tag[16];
+		bool sw = which >= DESK_CC_CUSTOM_SW1;
+		snprintf(tag, sizeof tag, "%s%d", sw ? "switch" : "custom",
+			which - (sw ? DESK_CC_CUSTOM_SW1 : DESK_CC_CUSTOM1) + 1);
+		const char *words[] = { "--page", "console", "--tag", tag, NULL };
+		wlr_log(WLR_INFO, "console: the tag of %s, on the blueprint", tag);
+		desk_run_with("desk-blueprint", words);
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.6);
+		console_toggle(server);
+		return;
+	}
 	static const char *const NETWORK[] = { "nm-connection-editor.desktop", NULL };
 	static const char *const BLUETOOTH[] = { "blueman-manager.desktop", NULL };
 	/* pavucontrol's desktop file has had both names */
 	static const char *const SOUND[] = { "org.pulseaudio.pavucontrol.desktop",
 		"pavucontrol.desktop", "pavucontrol-qt.desktop", "mate-volume-control.desktop",
 		NULL };
-	/* the screens: as Shell Settings' Displays finds them (settings.c) */
+	/* the screens: as Shell Settings' Displays finds them (settings.c) -- Xfce's Display
+	 * settings first, through DEsk's helper, which runs the daemon that puts what it is
+	 * given into effect beside it (scripts/desk-display-settings; 2026-12-20), and
+	 * on its own only where that is not installed */
 	static const char *const DISPLAYS[] = { "network.cycles.wdisplays.desktop",
-		"nwg-displays.desktop", "xfce-display-settings.desktop",
-		"mate-display-properties.desktop", NULL };
+		"nwg-displays.desktop", "mate-display-properties.desktop", NULL };
+	if (which == DESK_CC_DISPLAY && on_path("desk-display-settings")
+		&& on_path("xfce4-display-settings") && on_path("xfsettingsd")) {
+		wlr_log(WLR_INFO, "console: desk-display-settings, for the screens");
+		static const char *const NONE[] = { NULL };
+		desk_run_with("desk-display-settings", NONE);
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.6);
+		console_toggle(server);
+		return;
+	}
 	const char *const *ids = which == DESK_CC_NET || which == DESK_CC_WIFI ? NETWORK
 		: which == DESK_CC_BT ? BLUETOOTH : which == DESK_CC_VOL ? SOUND
 		: which == DESK_CC_DISPLAY ? DISPLAYS : NULL;
@@ -9834,6 +10740,1438 @@ static void console_open_settings(struct desk_server *server, int which)
 		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.6);
 		console_toggle(server);
 	}
+}
+
+/* A picture pw by ph put at (x, y) on the screen, k screen pixels to its
+ * pixel, showing only what falls inside (x0, y0) .. (x1, y1): off if none
+ * of it does. The set and what comes up out of it are the desk's own
+ * screen's, and a picture bigger than that screen would otherwise go on
+ * across the screen beside it. */
+static void node_show_within(struct wlr_scene_buffer *b, int pw, int ph, double x, double y,
+	double k, double x0, double y0, double x1, double y1)
+{
+	double vx0 = fmax(x, x0), vy0 = fmax(y, y0);
+	double vx1 = fmin(x + pw * k, x1), vy1 = fmin(y + ph * k, y1);
+	if (vx1 - vx0 < 1.0 || vy1 - vy0 < 1.0 || k <= 0.0) {
+		wlr_scene_node_set_enabled(&b->node, false);
+		return;
+	}
+	/* whole pixels on the screen, and the picture's pixels under them --
+	 * never past its edge, which wlroots will not have */
+	int sx0 = (int)ceil(vx0), sy0 = (int)ceil(vy0);
+	int sx1 = (int)floor(vx1), sy1 = (int)floor(vy1);
+	if (sx1 <= sx0 || sy1 <= sy0) {
+		wlr_scene_node_set_enabled(&b->node, false);
+		return;
+	}
+	struct wlr_fbox src;
+	src.x = fmax(0.0, (sx0 - x) / k);
+	src.y = fmax(0.0, (sy0 - y) / k);
+	src.width = fmin(pw - src.x, (sx1 - sx0) / k);
+	src.height = fmin(ph - src.y, (sy1 - sy0) / k);
+	if (src.width <= 0.0 || src.height <= 0.0) {
+		wlr_scene_node_set_enabled(&b->node, false);
+		return;
+	}
+	wlr_scene_buffer_set_source_box(b, &src);
+	wlr_scene_node_set_position(&b->node, sx0, sy0);
+	wlr_scene_buffer_set_dest_size(b, sx1 - sx0, sy1 - sy0);
+	wlr_scene_node_set_enabled(&b->node, true);
+}
+
+/* ---- what is behind a control, on a tuner ------------------------
+ *
+ * The CHOOSE button beside the wireless lever, the Bluetooth lever or the
+ * knob (or the word under it, or the network's meter) brings a card up
+ * out of the slot along the top of the set, to stand above it -- the set
+ * sinks down the screen as it rises, to make the room -- with that
+ * control's tuner on it: the networks in range, the devices, the speakers and
+ * microphones, each a jack on a switchboard. It is drawn over the set the
+ * way the needles and lamps are, and changes nothing in the room. The plug
+ * is in the jack of the one in use; pulled out and put in another, it takes
+ * that one. The keys do the same without it -- the arrows, the wheel or a
+ * click choose a jack, Return takes it. Another CHOOSE puts its tuner on
+ * the card instead; the same one again slides it back. The other mouse
+ * button on a control is still the whole program (console_open_settings),
+ * and so is the tuner's right-hand button. */
+
+#define CCD_OPEN_S 0.80
+#define CCD_SEAT 0.86                    /* of the way, where it reaches its stop */
+#define CCD_PLUG_S 0.18                  /* the plug back to its jack */
+#define CCD_CORD_DT (1.0 / 120.0)        /* the cord's step */
+
+/* Smoother than smoothstep: still at both ends to the second order, so a
+ * thing driven by a mechanism starts and stops without a jolt. */
+static double ccd_ease(double a, double b, double x)
+{
+	double t = clampf_d((x - a) / (b - a), 0.0, 1.0);
+	return t * t * t * (t * (6.0 * t - 15.0) + 10.0);
+}
+
+static bool ccd_out(const struct desk_server *server)
+{
+	return server->ccd_which >= 0 && server->ccd_pull_to > 0.5;
+}
+
+/* The list on the board: for sound, the band's. */
+static enum desk_dev_kind ccd_kind(const struct desk_server *server)
+{
+	switch (server->ccd_which) {
+	case DESK_CC_WIFI:
+		return DESK_DEV_WIFI;
+	case DESK_CC_BT:
+		return DESK_DEV_BT;
+	default:
+		return server->ccd_band ? DESK_DEV_SOURCE : DESK_DEV_SINK;
+	}
+}
+
+/* The list, in the order of the jacks along the board (map: a jack to its
+ * place in the list): the one in use, then the saved or paired ones, then
+ * the rest. The order is taken when the card comes out, when a scan is
+ * back and when the band is changed, and kept while the card is out, so
+ * that a jack does not run along the row because what is in it has just
+ * been connected; what turns up in between goes on the end. */
+static int ccd_list(struct desk_server *server, struct desk_dev_list *L, int *map)
+{
+	desk_devices_get(ccd_kind(server), L);
+	int n = L->n < DESK_TUNER_MAX ? L->n : DESK_TUNER_MAX, k = 0;
+	bool used[DESK_TUNER_MAX] = { false };
+	if (server->ccd_resort && L->read) {
+		server->ccd_norder = 0;
+		server->ccd_resort = false;
+	}
+	for (int o = 0; o < server->ccd_norder; o++) {
+		for (int i = 0; i < n; i++) {
+			if (!used[i] && !strcmp(L->d[i].id, server->ccd_order[o])) {
+				used[i] = true;
+				map[k++] = i;
+				break;
+			}
+		}
+	}
+	for (int r = 3; r >= 0; r--) {
+		for (int i = 0; i < n; i++) {
+			if (!used[i] && L->d[i].active * 2 + L->d[i].known == r) {
+				used[i] = true;
+				map[k++] = i;
+			}
+		}
+	}
+	for (int i = 0; i < k; i++) {
+		snprintf(server->ccd_order[i], sizeof server->ccd_order[i], "%s", L->d[map[i]].id);
+	}
+	server->ccd_norder = k;
+	return k;
+}
+
+/* The jack of the one with id, or -1. */
+static int ccd_find(const struct desk_dev_list *L, const int *map, int n, const char *id)
+{
+	for (int i = 0; id[0] && i < n; i++) {
+		if (!strcmp(L->d[map[i]].id, id)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/* Which jack is chosen: the one the hand turned to, found again by its
+ * id after the list has been read again (it may have moved); before the
+ * hand has turned it, the one in use. */
+static int ccd_sel_in(struct desk_server *server, const struct desk_dev_list *L, const int *map,
+	int n)
+{
+	if (n == 0) {
+		return 0;
+	}
+	if (server->ccd_chose) {
+		int i = ccd_find(L, map, n, server->ccd_sel_id);
+		if (i >= 0) {
+			return i;
+		}
+		return server->ccd_sel < n ? server->ccd_sel : n - 1;
+	}
+	for (int i = 0; i < n; i++) {
+		if (L->d[map[i]].active) {
+			return i;
+		}
+	}
+	return 0;
+}
+
+/* Sound has always a device in use, so its "nothing" -- the plug in the
+ * hole -- is the band muted: the output, or the microphone. */
+static bool ccd_hushed(const struct desk_server *server)
+{
+	enum desk_dev_kind kind = ccd_kind(server);
+	if (kind != DESK_DEV_SINK && kind != DESK_DEV_SOURCE) {
+		return false;
+	}
+	struct desk_meters m = { 0 };
+	desk_meters_read_volume(&m);
+	return m.have_volume && (kind == DESK_DEV_SINK ? m.muted : m.mic_muted);
+}
+
+/* The jack the plug belongs in: the one it was put in, while that is being
+ * put through; else the one it was put in by hand, if that is in use; else
+ * the first in use. -1 is the hole on the shelf: nothing connected, or for
+ * sound, the band muted. */
+static int ccd_plug_in(struct desk_server *server, const struct desk_dev_list *L,
+	const int *map, int n)
+{
+	if (server->ccd_want) {
+		return server->ccd_want == 1 ? ccd_find(L, map, n, server->ccd_want_id) : -1;
+	}
+	if (ccd_hushed(server)) {
+		return -1;
+	}
+	int i = ccd_find(L, map, n, server->ccd_plug_id);
+	if (i >= 0 && L->d[map[i]].active) {
+		return i;
+	}
+	for (i = 0; i < n; i++) {
+		if (L->d[map[i]].active) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/* The cord stirred: stepped on frames until it is still again. */
+static void ccd_wake(struct desk_server *server)
+{
+	server->ccd_cord_on = true;
+	server->ccd_cord_still = server->ccd_cord_wake = real_sec();
+	server_schedule_frames(server);
+}
+
+static bool ccd_build(struct desk_server *server, struct desk_tuner *t)
+{
+	memset(t, 0, sizeof *t);
+	if (server->ccd_which < 0) {
+		return false;
+	}
+	enum desk_dev_kind kind = ccd_kind(server);
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	t->busy = L.busy;
+	if (server->ccd_which == DESK_CC_VOL) {
+		struct desk_dev_list other;
+		desk_devices_get(kind == DESK_DEV_SINK ? DESK_DEV_SOURCE : DESK_DEV_SINK, &other);
+		t->busy = t->busy || other.busy;
+	}
+	const char *off = NULL;
+	switch (server->ccd_which) {
+	case DESK_CC_WIFI:
+		snprintf(t->title, sizeof t->title, "%s", TR("Wireless networks"));
+		t->left = TR("RESCAN");
+		t->band = -1;
+		off = TR("Wireless is off");
+		break;
+	case DESK_CC_BT:
+		snprintf(t->title, sizeof t->title, "%s", TR("Bluetooth devices"));
+		t->left = TR("SEARCH");
+		t->band = -1;
+		off = TR("Bluetooth is off");
+		break;
+	default:
+		snprintf(t->title, sizeof t->title, "%s", TR("Sound devices"));
+		t->band = server->ccd_band;
+		t->band_word[0] = TR("Output");
+		t->band_word[1] = TR("Input");
+		off = TR("Off");
+		break;
+	}
+	t->right = TR("Settings");
+	/* held, the plug's ring shows where it would go, over the board, so
+	 * the board is not drawn again for every jack it passes */
+	t->hot = server->ccd_grab ? -1 : server->ccd_hot;
+	t->hot_at = server->ccd_hot_at;
+	t->clock = floor(real_sec() * 4.0);
+	bool shown = L.read && L.have && !L.off;
+	t->n = shown ? n : 0;
+	for (int i = 0; i < t->n; i++) {
+		const struct desk_dev *d = &L.d[map[i]];
+		snprintf(t->name[i], sizeof t->name[i], "%s", d->label);
+		t->lit[i] = d->active;
+		t->known[i] = d->known;
+		t->secure[i] = d->secure;
+		t->signal[i] = d->signal;
+	}
+	int sel = ccd_sel_in(server, &L, map, t->n);
+	server->ccd_sel = sel;
+	t->sel = t->n ? sel : -1;
+	t->want = server->ccd_want == 1 ? ccd_find(&L, map, t->n, server->ccd_want_id) : -1;
+	t->failed = ccd_find(&L, map, t->n, server->ccd_fail_id);
+	if (server->ccd_pos < -0.5) {
+		/* just come out, or a new band: straight to it, not slid */
+		int max = t->n > DESK_TUNER_ROW ? t->n - DESK_TUNER_ROW : 0;
+		server->ccd_off = sel < DESK_TUNER_ROW ? 0 : sel - DESK_TUNER_ROW / 2;
+		server->ccd_off = server->ccd_off > max ? max : server->ccd_off;
+		server->ccd_pos = server->ccd_off;
+	}
+	t->pos = server->ccd_pos;
+	t->plug_x = server->ccd_cord_x[0];
+	t->plug_y = server->ccd_cord_y[0];
+	/* the plug's jack another now (put through, or not; the list read
+	 * again): it goes there from wherever it is */
+	int home = shown ? ccd_plug_in(server, &L, map, t->n) : -1;
+	if (home != server->ccd_home && server->ccd_home > -2 && !server->ccd_grab) {
+		server->ccd_from_x = server->ccd_cord_x[0];
+		server->ccd_from_y = server->ccd_cord_y[0];
+		server->ccd_from_at = real_sec();
+		ccd_wake(server);
+	}
+	server->ccd_home = home;
+
+	/* the readout: the one the keys are on, and how it stands */
+	if (!L.read) {
+		snprintf(t->read1, sizeof t->read1, "...");
+	} else if (!L.have) {
+		snprintf(t->read1, sizeof t->read1, "%s", TR("Not on this machine"));
+	} else if (L.off) {
+		snprintf(t->read1, sizeof t->read1, "%s", off);
+	} else if (t->n == 0) {
+		snprintf(t->read1, sizeof t->read1, "%s", TR("Nothing in it"));
+	} else {
+		const struct desk_dev *d = &L.d[map[sel]];
+		snprintf(t->read1, sizeof t->read1, "%s", d->label);
+		switch (kind) {
+		case DESK_DEV_WIFI:
+			snprintf(t->read2, sizeof t->read2, "%d%%  \xc2\xb7  %s", d->signal,
+				d->active ? TR("Connected") : d->known ? TR("Saved")
+				: d->secure ? TR("Password") : TR("No password"));
+			break;
+		case DESK_DEV_BT:
+			snprintf(t->read2, sizeof t->read2, "%s", d->active ? TR("Connected")
+				: d->known ? TR("Paired") : TR("Not paired"));
+			break;
+		default:
+			if (d->active && ccd_hushed(server)) {
+				snprintf(t->read2, sizeof t->read2, "%s  \xc2\xb7  %s", TR("In use"),
+					TR("Muted"));
+			} else {
+				snprintf(t->read2, sizeof t->read2, "%s", d->active ? TR("In use") : "");
+			}
+			break;
+		}
+	}
+	if (L.read && L.failed) {
+		snprintf(t->read2, sizeof t->read2, "%s", TR("That did not work"));
+	}
+
+	/* the other readout: what is in use now, wherever the row has slid */
+	if (L.read && L.have && !L.off) {
+		int at = -1, n = 0;
+		for (int i = 0; i < L.n; i++) {
+			if (L.d[i].active) {
+				at = at < 0 ? i : at;
+				n++;
+			}
+		}
+		switch (kind) {
+		case DESK_DEV_WIFI:
+			if (at >= 0) {
+				snprintf(t->read3, sizeof t->read3, "%s", L.d[at].label);
+				snprintf(t->read4, sizeof t->read4, "%d%%  \xc2\xb7  %s", L.d[at].signal,
+					TR("Connected"));
+			} else {
+				snprintf(t->read3, sizeof t->read3, "%s", TR("Not connected"));
+			}
+			break;
+		case DESK_DEV_BT:
+			if (at >= 0) {
+				snprintf(t->read3, sizeof t->read3, "%s", L.d[at].label);
+				snprintf(t->read4, sizeof t->read4, TR("%d connected"), n);
+			} else {
+				snprintf(t->read3, sizeof t->read3, "%s", TR("Not connected"));
+			}
+			break;
+		default: {
+			/* the other band's: playing, what records; recording, what plays */
+			bool in = kind == DESK_DEV_SOURCE;
+			struct desk_dev_list O;
+			desk_devices_get(in ? DESK_DEV_SINK : DESK_DEV_SOURCE, &O);
+			for (int i = 0; i < O.n; i++) {
+				if (O.d[i].active) {
+					snprintf(t->read3, sizeof t->read3, "%s", O.d[i].label);
+					break;
+				}
+			}
+			snprintf(t->read4, sizeof t->read4, "%s  \xc2\xb7  %s", in ? TR("Output") : TR("Input"),
+				TR("In use"));
+			break;
+		}
+		}
+	}
+	return true;
+}
+
+static void ccd_hide(struct desk_server *server)
+{
+	if (server->ccd_card) {
+		wlr_scene_node_set_enabled(&server->ccd_card->node, false);
+	}
+	if (server->ccd_cord) {
+		wlr_scene_node_set_enabled(&server->ccd_cord->node, false);
+	}
+}
+
+static void ccd_gone(struct desk_server *server)
+{
+	server->ccd_which = -1;
+	server->ccd_pull = server->ccd_pull_to = 0.0;
+	server->ccd_pulling = false;
+	server->ccd_grab = false;
+	server->ccd_cord_on = false;
+	/* nothing of it kept while it is put away: the pictures, and the
+	 * blinking */
+	if (server->ccd_card) {
+		wlr_scene_node_destroy(&server->ccd_card->node);
+		server->ccd_card = NULL;
+	}
+	if (server->ccd_cord) {
+		wlr_scene_node_destroy(&server->ccd_cord->node);
+		server->ccd_cord = NULL;
+	}
+	if (server->ccd_blink) {
+		wl_event_source_remove(server->ccd_blink);
+		server->ccd_blink = NULL;
+	}
+}
+
+/* The plug let go of, or taken out of the hand -- the card going, the
+ * desk locked, the list changed under it: back from wherever it is to
+ * where it belongs, on its cord. */
+static void ccd_let_go(struct desk_server *server)
+{
+	if (!server->ccd_grab) {
+		return;
+	}
+	server->ccd_grab = false;
+	server->ccd_hot = -1;
+	server->ccd_from_x = server->ccd_cord_x[0];
+	server->ccd_from_y = server->ccd_cord_y[0];
+	server->ccd_from_at = real_sec();
+	ccd_wake(server);
+}
+
+static void node_show_within(struct wlr_scene_buffer *b, int pw, int ph, double x, double y,
+	double k, double x0, double y0, double x1, double y1);
+
+/* Where the card rests, on the screen: standing in its slot, with the
+ * set drawn as far down as it is just now (cc_pan). The hand has it only
+ * once it is there. */
+static bool ccd_where(struct desk_server *server, struct desk_tuner_place *pl, double *clip_y,
+	int *margin)
+{
+	if (!desk_console_card_place(server->desk_w, server->desk_h, pl, clip_y, margin)) {
+		return false;
+	}
+	pl->y += server->cc_pan_px;
+	*clip_y += server->cc_pan_px;
+	return true;
+}
+
+/* How the card stands at pull p (0 in the slot, 1 standing): how far it
+ * is up out of the slot (rise, against pl->travel) and how far the set
+ * has gone down for it (pan, against pl->pan). The set goes first and the
+ * card comes up after it, a little past its stop and back onto it; going
+ * in, the card goes down first and the set comes back up after it. */
+static void ccd_pose(const struct desk_server *server, double *rise, double *pan)
+{
+	double p = clampf_d(server->ccd_pull, 0.0, 1.0);
+	*pan = ccd_ease(0.0, 0.70, p);
+	if (server->ccd_pull_to < 0.5) {
+		*rise = ccd_ease(0.30, 1.0, p);
+	} else if (p < CCD_SEAT) {
+		*rise = 1.035 * ccd_ease(0.12, CCD_SEAT, p);
+	} else {
+		*rise = 1.0 + 0.035 * (1.0 - ccd_ease(CCD_SEAT, 1.0, p));
+	}
+}
+
+/* The set drawn dy lower, and what that leaves bare at the top of the
+ * screen covered with the wall it would have shown. */
+static void cc_pan_set(struct desk_server *server, double dy)
+{
+	int px = (int)lround(dy);
+	server->cc_pan = dy;
+	if (px == server->cc_pan_px) {
+		return;
+	}
+	server->cc_pan_px = px;
+	wlr_scene_node_set_position(&server->layer_console->node, 0, px);
+	desk_console_set_pan(px);
+	if (server->cc_wall) {
+		if (px > 0) {
+			wlr_scene_node_set_position(&server->cc_wall->node, 0, -px);
+			wlr_scene_buffer_set_dest_size(server->cc_wall, server->desk_w, px);
+			wlr_scene_node_lower_to_bottom(&server->cc_wall->node);
+		}
+		wlr_scene_node_set_enabled(&server->cc_wall->node, px > 0);
+	}
+	server_schedule_frames(server);
+}
+
+/* The wall above the set, which the traced sheet stops short of: its top
+ * row, run together across so the antenna and the like are not drawn up
+ * it in streaks, and darker going up, out of the lamp's reach. Made with
+ * the sheet, and only shown while the set is drawn down. */
+static void cc_wall_make(struct desk_server *server, struct desk_buf *sheet, int w, int h)
+{
+	int wh = h / 3 > 2 ? h / 3 : 2;
+	cairo_surface_flush(sheet->surface);
+	const unsigned char *src = cairo_image_surface_get_data(sheet->surface);
+	int stride = cairo_image_surface_get_stride(sheet->surface);
+	double *row = calloc((size_t)w * 3, sizeof *row);
+	double *sm = calloc((size_t)w * 3, sizeof *sm);
+	struct desk_buf *b = src && row && sm ? buf_create(w, wh) : NULL;
+	unsigned char *dst = NULL;
+	if (b) {
+		cairo_surface_flush(b->surface);
+		dst = cairo_image_surface_get_data(b->surface);
+	}
+	if (!dst) {
+		if (b) {
+			wlr_buffer_drop(&b->base);
+		}
+		free(row);
+		free(sm);
+		return;
+	}
+	int ds = cairo_image_surface_get_stride(b->surface);
+	/* the mean of the top few rows, then a wide box across */
+	for (int x = 0; x < w; x++) {
+		for (int y = 0; y < 4 && y < h; y++) {
+			const unsigned char *q = src + y * stride + x * 4;
+			for (int c = 0; c < 3; c++) {
+				row[x * 3 + c] += q[c] * 0.25;
+			}
+		}
+	}
+	int r = w / 24 > 1 ? w / 24 : 1;
+	for (int x = 0; x < w; x++) {
+		int n = 0;
+		double acc[3] = { 0, 0, 0 };
+		for (int i = x - r; i <= x + r; i++) {
+			int j = i < 0 ? 0 : i >= w ? w - 1 : i;
+			for (int c = 0; c < 3; c++) {
+				acc[c] += row[j * 3 + c];
+			}
+			n++;
+		}
+		for (int c = 0; c < 3; c++) {
+			sm[x * 3 + c] = acc[c] / n;
+		}
+	}
+	for (int y = 0; y < wh; y++) {
+		/* y counts down to the sheet: 0 is furthest up */
+		double f = 0.62 + 0.38 * pow((double)y / (wh - 1 > 0 ? wh - 1 : 1), 0.8);
+		for (int x = 0; x < w; x++) {
+			unsigned char *q = dst + y * ds + x * 4;
+			double blend = y >= wh - 3 ? (y - (wh - 3)) / 3.0 : 0.0;
+			for (int c = 0; c < 3; c++) {
+				double v = sm[x * 3 + c] * f * (1.0 - blend) + row[x * 3 + c] * blend;
+				q[c] = (unsigned char)clampf_d(v, 0.0, 255.0);
+			}
+			q[3] = 255;
+		}
+	}
+	free(row);
+	free(sm);
+	cairo_surface_mark_dirty(b->surface);
+	scene_put(&server->cc_wall, server->layer_console, b, 0, -wh, NULL);
+	wlr_scene_buffer_set_source_box(server->cc_wall, NULL);
+	wlr_scene_node_set_enabled(&server->cc_wall->node, false);
+	server->cc_pan_px = -1;
+	cc_pan_set(server, server->cc_pan);
+}
+
+/* Where the plug goes, not held: from where it was let go to the jack it
+ * belongs in (or the hole), on a short ease, and after that with the jack
+ * as the row slides. The plug and its cord keep real time (real_sec), not
+ * the desk's: in 2D the desk's runs a hundred times fast so that what
+ * eases gets there at once, and a cord that is swung by the hand cannot. A jack slid off the board has its plug waiting under
+ * the end of the row it went off. */
+static void ccd_plug_to(struct desk_server *server, const struct desk_tuner *t, double now,
+	double *x, double *y)
+{
+	if (server->ccd_home < 0 || server->ccd_home >= t->n) {
+		desk_tuner_spot(t, DESK_TUNER_REST, 0, x, y);
+	} else {
+		desk_tuner_spot(t, DESK_TUNER_JACK, server->ccd_home, x, y);
+	}
+	double u = (now - server->ccd_from_at) / CCD_PLUG_S;
+	if (u < 1.0) {
+		double e = ccd_ease(0.0, 1.0, u);
+		*x = server->ccd_from_x + (*x - server->ccd_from_x) * e;
+		*y = server->ccd_from_y + (*y - server->ccd_from_y) * e;
+	}
+}
+
+/* One step of the cord, CCD_CORD_DT long, in the board's units (1200 by
+ * 320): each point carries on as it was going, a little slowed, and falls;
+ * then each piece is pulled back to its length, three times over, with one
+ * end where the plug is and the other in the shelf. What is not wanted of
+ * it is drawn back under the shelf by a weight, as an operator's cords
+ * were, so it hangs a little slack whatever the reach. How far the point
+ * that moved most moved. */
+static double ccd_cord_step(struct desk_server *server, double px, double py, double ax,
+	double ay)
+{
+	double *x = server->ccd_cord_x, *y = server->ccd_cord_y;
+	double *ox = server->ccd_cord_ox, *oy = server->ccd_cord_oy;
+	const int n = CCD_CORD_N;
+	double want = fmax(hypot(px - ax, py - ay) * 1.15 + 30.0, 120.0) / (n - 1);
+	server->ccd_cord_len += (want - server->ccd_cord_len) * 0.1;
+	double len = server->ccd_cord_len;
+	for (int i = 1; i < n - 1; i++) {
+		/* never more than so far a step, however hard it is yanked */
+		double vx = clampf_d((x[i] - ox[i]) * 0.975, -24.0, 24.0);
+		double vy = clampf_d((y[i] - oy[i]) * 0.975 + 1800.0 * CCD_CORD_DT * CCD_CORD_DT,
+			-24.0, 24.0);
+		ox[i] = x[i];
+		oy[i] = y[i];
+		x[i] += vx;
+		y[i] += vy;
+	}
+	x[0] = px;
+	y[0] = py;
+	x[n - 1] = ax;
+	y[n - 1] = ay;
+	for (int it = 0; it < 3; it++) {
+		for (int i = 0; i < n - 1; i++) {
+			double dx = x[i + 1] - x[i], dy = y[i + 1] - y[i], d = hypot(dx, dy);
+			if (d < 1e-6) {
+				continue;
+			}
+			double f = (d - len) / d;
+			double a = i == 0 ? 0.0 : i + 1 == n - 1 ? 1.0 : 0.5;
+			x[i] += dx * f * a;
+			y[i] += dy * f * a;
+			x[i + 1] -= dx * f * (1.0 - a);
+			y[i + 1] -= dy * f * (1.0 - a);
+		}
+		/* the shelf under it, and the edges of the card */
+		for (int i = 1; i < n - 1; i++) {
+			y[i] = fmin(y[i], 312.0);
+			x[i] = clampf_d(x[i], 8.0, 1192.0);
+		}
+	}
+	/* and never stretched past twice its length a piece, from the shelf
+	 * up, whatever three passes could not mend */
+	for (int i = n - 2; i >= 1; i--) {
+		double dx = x[i] - x[i + 1], dy = y[i] - y[i + 1], d = hypot(dx, dy);
+		if (d > 2.0 * len) {
+			x[i] = x[i + 1] + dx * 2.0 * len / d;
+			y[i] = y[i + 1] + dy * 2.0 * len / d;
+		}
+	}
+	double moved = 0.0;
+	for (int i = 1; i < n - 1; i++) {
+		moved = fmax(moved, fabs(x[i] - ox[i]) + fabs(y[i] - oy[i]));
+	}
+	return moved;
+}
+
+/* The cord laid out straight from the plug to the shelf, and let hang, so
+ * it is already still when it is first seen. */
+static void ccd_cord_lay(struct desk_server *server, const struct desk_tuner *t)
+{
+	double px, py, ax, ay;
+	server->ccd_from_at = -1e9;
+	ccd_plug_to(server, t, real_sec(), &px, &py);
+	desk_tuner_spot(t, DESK_TUNER_CORD, 0, &ax, &ay);
+	for (int i = 0; i < CCD_CORD_N; i++) {
+		double f = (double)i / (CCD_CORD_N - 1);
+		server->ccd_cord_x[i] = server->ccd_cord_ox[i] = px + (ax - px) * f;
+		server->ccd_cord_y[i] = server->ccd_cord_oy[i] = py + (ay - py) * f;
+	}
+	server->ccd_cord_len = hypot(px - ax, py - ay) / (CCD_CORD_N - 1) + 1.0;
+	for (int s = 0; s < 240; s++) {
+		ccd_cord_step(server, px, py, ax, ay);
+	}
+	memcpy(server->ccd_cord_sx, server->ccd_cord_x, sizeof server->ccd_cord_sx);
+	memcpy(server->ccd_cord_sy, server->ccd_cord_y, sizeof server->ccd_cord_sy);
+	server->ccd_cord_on = false;
+}
+
+static void ccd_row(struct desk_server *server, int by);
+
+/* The cord on a frame: stepped up to now a fixed step at a time -- no more
+ * than four steps a frame, so a machine that has fallen behind drops time
+ * rather than falling further behind -- and the points it is drawn from
+ * taken no oftener than 60 times a second, or 30 while drawing it costs
+ * more than a frame can spare. Held at an end of the row, the plug slides
+ * the row along. True while it is still moving. */
+static bool ccd_cord_tick(struct desk_server *server, const struct desk_tuner *t, double now)
+{
+	double px, py, ax, ay;
+	desk_tuner_spot(t, DESK_TUNER_CORD, 0, &ax, &ay);
+	if (server->ccd_grab) {
+		px = clampf_d(server->ccd_hand_x, 20.0, 1180.0);
+		py = clampf_d(server->ccd_hand_y, 20.0, 300.0);
+	} else {
+		ccd_plug_to(server, t, now, &px, &py);
+	}
+	server->ccd_cord_acc += clampf_d(now - server->ccd_cord_at, 0.0, 0.1);
+	server->ccd_cord_at = now;
+	int steps = 0;
+	double moved = 0.0;
+	while (server->ccd_cord_acc >= CCD_CORD_DT && steps < 4) {
+		moved = fmax(moved, ccd_cord_step(server, px, py, ax, ay));
+		server->ccd_cord_acc -= CCD_CORD_DT;
+		steps++;
+	}
+	if (steps == 4) {
+		server->ccd_cord_acc = 0.0;
+	}
+	if (steps > 0 && (moved > 0.04 || now - server->ccd_from_at < CCD_PLUG_S)) {
+		server->ccd_cord_still = now;
+	}
+	bool creep = server->ccd_grab
+		&& (server->ccd_hot == DESK_TUNER_PREV || server->ccd_hot == DESK_TUNER_NEXT);
+	if (creep && now - server->ccd_creep_at > 0.22) {
+		server->ccd_creep_at = now;
+		ccd_row(server, server->ccd_hot == DESK_TUNER_PREV ? -1 : 1);
+	}
+	/* still for a quarter of a second -- or stirred four seconds ago and
+	 * not yet still, which a cord should never be -- and it is left be */
+	bool on = creep || (now - server->ccd_cord_still < 0.25
+		&& (server->ccd_grab || now - server->ccd_cord_wake < 4.0));
+	double gap = (server->ccd_cord_slow ? 1.0 / 30.0 : 1.0 / 60.0) - 0.002;
+	if (now - server->ccd_cord_drawn >= gap || !on) {
+		memcpy(server->ccd_cord_sx, server->ccd_cord_x, sizeof server->ccd_cord_sx);
+		memcpy(server->ccd_cord_sy, server->ccd_cord_y, sizeof server->ccd_cord_sy);
+		server->ccd_cord_drawn = now;
+	}
+	server->ccd_cord_on = on;
+	return on;
+}
+
+/* The cord's picture over the card's: only as big as the cord and its
+ * plug, so that a frame of it moving is only that much to draw and to
+ * send, and drawn again only when what it is drawn from has moved. */
+static void ccd_cord_put(struct desk_server *server, const struct desk_tuner *t,
+	const struct desk_tuner_place *pl, int m, double ox, double oy, double clip)
+{
+	const double *x = server->ccd_cord_sx, *y = server->ccd_cord_sy;
+	double rx = -1.0, ry = -1.0;
+	if (server->ccd_grab && (server->ccd_hot == DESK_TUNER_REST
+			|| (server->ccd_hot == DESK_TUNER_JACK && server->ccd_hot_at < t->n))) {
+		if (!desk_tuner_spot(t, server->ccd_hot, server->ccd_hot_at, &rx, &ry)) {
+			rx = -1.0;
+		}
+	}
+	double x0 = x[0], y0 = y[0], x1 = x[0], y1 = y[0];
+	for (int i = 1; i < CCD_CORD_N; i++) {
+		x0 = fmin(x0, x[i]);
+		y0 = fmin(y0, y[i]);
+		x1 = fmax(x1, x[i]);
+		y1 = fmax(y1, y[i]);
+	}
+	if (rx >= 0.0) {
+		x0 = fmin(x0, rx);
+		y0 = fmin(y0, ry);
+		x1 = fmax(x1, rx);
+		y1 = fmax(y1, ry);
+	}
+	const double pad = 40.0;   /* the plug, its shadow, the ring round a jack */
+	double k = pl->k;
+	int bx = (int)floor(m + (x0 - pad) * k), by = (int)floor(m + (y0 - pad) * k);
+	int bw = (int)ceil(m + (x1 + pad) * k) - bx, bh = (int)ceil(m + (y1 + pad) * k) - by;
+	uint64_t key = 1469598103934665603ull;
+	key = key_add(key, x, sizeof server->ccd_cord_sx);
+	key = key_add(key, y, sizeof server->ccd_cord_sy);
+	key = key_add(key, &rx, sizeof rx);
+	key = key_add(key, &ry, sizeof ry);
+	key = key_add(key, &k, sizeof k);
+	key = key_add(key, &server->ccd_grab, sizeof server->ccd_grab);
+	if (!server->ccd_cord || server->ccd_cord_key != key) {
+		double t0 = real_sec();
+		struct desk_buf *b = buf_create(bw, bh);
+		struct desk_tuner_place at = *pl;
+		at.x = m - bx;
+		at.y = m - by;
+		desk_draw_cord(b->cr, &at, x, y, CCD_CORD_N, rx, ry, server->ccd_grab);
+		scene_put(&server->ccd_cord, server->layer_console, b, 0, 0, NULL);
+		wlr_scene_buffer_set_source_box(server->ccd_cord, NULL);
+		server->ccd_cord->point_accepts_input = shadow_accepts;
+		server->ccd_cord_key = key;
+		/* what drawing it costs: past half a frame at 60, it is drawn at 30 */
+		server->ccd_cord_cost += (real_sec() - t0 - server->ccd_cord_cost) * 0.2;
+		if (server->ccd_cord_cost > 0.008) {
+			server->ccd_cord_slow = true;
+		} else if (server->ccd_cord_cost < 0.003) {
+			server->ccd_cord_slow = false;
+		}
+	}
+	wlr_scene_node_raise_to_top(&server->ccd_cord->node);
+	/* over the card's picture (ox, oy), wherever it has risen to, and
+	 * cut at the slot's lip with it */
+	node_show_within(server->ccd_cord, bw, bh, ox + bx, oy + by, 1.0, 0.0, -pl->pan,
+		server->desk_w, clip);
+}
+
+static void ccd_paint(struct desk_server *server);
+
+static int ccd_blink_cb(void *data)
+{
+	struct desk_server *server = data;
+	ccd_paint(server);
+	server_schedule_frames(server);
+	return 0;
+}
+
+/* The card where it is now (ccd_pose), drawn again only when what is on
+ * it has changed, and cut off at the lip of the slot it comes up out of;
+ * the cord over it. It is in the set's own layer, as the set is laid out,
+ * and goes down the screen with it. */
+static void ccd_paint(struct desk_server *server)
+{
+	int w = server->desk_w;
+	if (server->ccd_which < 0 || !console_up(server) || server->cc_t < 0.9995
+		|| server->ccd_pull <= 0.0) {
+		ccd_let_go(server);
+		ccd_hide(server);
+		return;
+	}
+	static struct desk_tuner t;
+	if (!ccd_build(server, &t)) {
+		ccd_gone(server);
+		return;
+	}
+	struct desk_tuner_place pl;
+	double clip;
+	int m;
+	/* as the set is laid out: the layer they are in goes down with it */
+	if (!desk_console_card_place(server->desk_w, server->desk_h, &pl, &clip, &m)) {
+		ccd_hide(server);
+		return;
+	}
+	if (server->ccd_cord_len <= 0.0) {
+		ccd_cord_lay(server, &t);
+	}
+	int tw = (int)ceil(pl.w) + 2 * m, th = (int)ceil(pl.h) + 2 * m;
+	uint64_t key = 1469598103934665603ull;
+	key = key_add(key, &tw, sizeof tw);
+	key = key_add(key, &th, sizeof th);
+	key = key_add(key, &t.n, sizeof t.n);
+	key = key_add(key, &t.pos, sizeof t.pos);
+	key = key_add(key, &t.sel, sizeof t.sel);
+	key = key_add(key, &t.want, sizeof t.want);
+	key = key_add(key, &t.failed, sizeof t.failed);
+	key = key_add(key, &t.hot, sizeof t.hot);
+	key = key_add(key, &t.hot_at, sizeof t.hot_at);
+	key = key_add(key, &t.band, sizeof t.band);
+	key = key_add(key, &t.busy, sizeof t.busy);
+	key = key_add(key, t.title, strlen(t.title));
+	key = key_add(key, t.read1, strlen(t.read1));
+	key = key_add(key, t.read2, strlen(t.read2));
+	key = key_add(key, t.read3, strlen(t.read3));
+	key = key_add(key, t.read4, strlen(t.read4));
+	for (int i = 0; i < t.n; i++) {
+		key = key_add(key, t.name[i], strlen(t.name[i]));
+		key = key_add(key, &t.lit[i], sizeof t.lit[i]);
+		key = key_add(key, &t.known[i], sizeof t.known[i]);
+		key = key_add(key, &t.secure[i], sizeof t.secure[i]);
+		key = key_add(key, &t.signal[i], sizeof t.signal[i]);
+	}
+	if (t.busy) {
+		/* the busy lamps blink: a new picture a blink, four a second, and
+		 * a timer for the next one, which stops when nothing is busy */
+		key = key_add(key, &t.clock, sizeof t.clock);
+		if (!server->ccd_blink) {
+			server->ccd_blink = wl_event_loop_add_timer(
+				wl_display_get_event_loop(server->wl_display), ccd_blink_cb, server);
+		}
+		if (server->ccd_blink) {
+			double now = real_sec();
+			wl_event_source_timer_update(server->ccd_blink,
+				(int)ceil(((t.clock + 1.0) / 4.0 - now) * 1000.0) + 1);
+		}
+	}
+	if (!server->ccd_card || server->ccd_card_key != key) {
+		struct desk_buf *b = buf_create(tw, th);
+		struct desk_tuner_place at = pl;
+		at.x = m;
+		at.y = m;
+		desk_draw_tuner(b->cr, &t, &at, 1.0);
+		scene_put(&server->ccd_card, server->layer_console, b, 0, 0, NULL);
+		wlr_scene_buffer_set_source_box(server->ccd_card, NULL);
+		server->ccd_card->point_accepts_input = shadow_accepts;
+		server->ccd_card_key = key;
+		server->ccd_card_w = tw;
+		server->ccd_card_h = th;
+	}
+	/* the card over the set and the cord over the card, moved only when
+	 * something has come over them: moving a picture is a frame, and the
+	 * frame would paint it again */
+	if (server->ccd_cord) {
+		wlr_scene_node_raise_to_top(&server->ccd_cord->node);
+		wlr_scene_node_place_below(&server->ccd_card->node, &server->ccd_cord->node);
+	} else {
+		wlr_scene_node_raise_to_top(&server->ccd_card->node);
+	}
+	double rise, pan;
+	ccd_pose(server, &rise, &pan);
+	cc_pan_set(server, pl.pan * pan);
+	/* up out of the slot by rise of its height, cut off at the lip */
+	double ox = pl.x - m, oy = pl.y - m + (1.0 - rise) * pl.travel;
+	node_show_within(server->ccd_card, tw, th, ox, oy, 1.0, 0.0, -pl.pan, w, clip);
+	ccd_cord_put(server, &t, &pl, m, ox, oy, clip);
+}
+
+static void ccd_pull(struct desk_server *server, double to)
+{
+	/* the card drawn up out of its slot, or put back in it; coming out,
+	 * it clicks onto its stop */
+	desk_sound_play(DESK_SND_CARD_SLIDE, -0.30, to > 0.5 ? 0.8 : 0.6, to > 0.5 ? 0.25 : 1.0);
+	if (to > 0.5 && server->ccd_pull < CCD_SEAT && !gfx_flat()) {
+		desk_sound_play_in(DESK_SND_GUARD_STOP, -0.30, 0.45, 1.25,
+			CCD_OPEN_S * (CCD_SEAT - server->ccd_pull) / (1.0 - server->ccd_pull));
+	}
+	server->ccd_pull_from = server->ccd_pull;
+	server->ccd_pull_to = to;
+	server->ccd_pull_start = monotonic_sec();
+	server->ccd_pulling = true;
+	server_schedule_frames(server);
+}
+
+static void ccd_put_back(struct desk_server *server)
+{
+	if (ccd_out(server)) {
+		ccd_let_go(server);
+		ccd_pull(server, 0.0);
+	}
+}
+
+/* CHOOSE for which (DESK_CC_WIFI, _BT, _VOL): the card out with that
+ * tuner on it; with another tuner on it, this one instead; with this one
+ * on it, the card put back. */
+static void ccd_open(struct desk_server *server, int which)
+{
+	devices_start(server);
+	if (server->ccd_which == which && ccd_out(server)) {
+		ccd_put_back(server);
+		return;
+	}
+	bool up = ccd_out(server);
+	server->ccd_which = which;
+	server->ccd_hot = -1;
+	server->ccd_band = 0;
+	server->ccd_sel = 0;
+	server->ccd_chose = false;
+	server->ccd_sel_id[0] = '\0';
+	server->ccd_pos = -1.0;
+	server->ccd_grab = false;
+	server->ccd_resort = server->ccd_scanned = true;
+	server->ccd_want = 0;
+	server->ccd_plug_id[0] = server->ccd_fail_id[0] = '\0';
+	server->ccd_home = -2;
+	server->ccd_cord_len = 0.0;
+	server->ccd_list_key = 0;
+	desk_devices_refresh(which == DESK_CC_WIFI ? DESK_DEV_WIFI
+		: which == DESK_CC_BT ? DESK_DEV_BT : DESK_DEV_SINK);
+	if (which == DESK_CC_WIFI) {
+		/* and the air listened to again, behind what is already known */
+		desk_devices_act(DESK_DEV_WIFI, DESK_DEV_SCAN, NULL);
+	}
+	if (!up) {
+		ccd_pull(server, 1.0);
+	}
+	ccd_paint(server);
+	server_schedule_frames(server);
+}
+
+/* The row slid to off, held to its ends. */
+static void ccd_slide(struct desk_server *server, int off, int n)
+{
+	int max = n > DESK_TUNER_ROW ? n - DESK_TUNER_ROW : 0;
+	off = off < 0 ? 0 : off > max ? max : off;
+	if (off != server->ccd_off) {
+		server->ccd_off = off;
+		server_schedule_frames(server);
+	}
+}
+
+/* The keys on jack sel (held to the ends of the row), with a click for
+ * each one passed, and the row slid to keep it on the board. */
+static void ccd_turn_to(struct desk_server *server, int sel)
+{
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	if (n == 0) {
+		return;
+	}
+	sel = sel < 0 ? 0 : sel >= n ? n - 1 : sel;
+	if (sel < server->ccd_off) {
+		ccd_slide(server, sel, n);
+	} else if (sel >= server->ccd_off + DESK_TUNER_ROW) {
+		ccd_slide(server, sel - DESK_TUNER_ROW + 1, n);
+	}
+	if (sel != server->ccd_sel || !server->ccd_chose) {
+		if (sel != server->ccd_sel) {
+			snd_at(server, DESK_SND_KNOB_TICK, server->cursor->x, 0.8);
+		}
+		server->ccd_sel = sel;
+		server->ccd_chose = true;
+		snprintf(server->ccd_sel_id, sizeof server->ccd_sel_id, "%s", L.d[map[sel]].id);
+		server_schedule_frames(server);
+	}
+}
+
+/* The row slid along by so many jacks, the keys' jack kept on the board. */
+static void ccd_row(struct desk_server *server, int by)
+{
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	int was = server->ccd_off;
+	ccd_slide(server, server->ccd_off + by, n);
+	if (server->ccd_off == was) {
+		return;
+	}
+	snd_at(server, DESK_SND_KNOB_TICK, server->cursor->x, 0.8);
+	int sel = server->ccd_sel;
+	sel = sel < server->ccd_off ? server->ccd_off
+		: sel >= server->ccd_off + DESK_TUNER_ROW ? server->ccd_off + DESK_TUNER_ROW - 1 : sel;
+	if (sel != server->ccd_sel && sel < n) {
+		server->ccd_sel = sel;
+		server->ccd_chose = true;
+		snprintf(server->ccd_sel_id, sizeof server->ccd_sel_id, "%s", L.d[map[sel]].id);
+	}
+}
+
+/* The plug put in jack i: that one taken -- joined, connected, played or
+ * recorded through. One already in use is only where the plug now is. */
+static void ccd_seat(struct desk_server *server, int i)
+{
+	enum desk_dev_kind kind = ccd_kind(server);
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	if (!L.read || !L.have || L.off || i < 0 || i >= n) {
+		return;
+	}
+	const struct desk_dev *d = &L.d[map[i]];
+	snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.8);
+	server->ccd_sel = i;
+	server->ccd_chose = true;
+	snprintf(server->ccd_sel_id, sizeof server->ccd_sel_id, "%s", d->id);
+	snprintf(server->ccd_plug_id, sizeof server->ccd_plug_id, "%s", d->id);
+	server->ccd_fail_id[0] = '\0';
+	if (ccd_hushed(server)) {
+		/* out of the hole: the band heard again, whichever jack it went in */
+		bool mic = kind == DESK_DEV_SOURCE;
+		if (mic ? desk_meters_set_mic_muted(0) : desk_meters_set_muted(0)) {
+			wlr_log(WLR_INFO, "console: the %s unmuted", mic ? "microphone" : "output");
+		}
+	}
+	if (server->ccd_want == 1 && !strcmp(server->ccd_want_id, d->id)) {
+		/* already being put through: asked once */
+	} else if (!d->active) {
+		wlr_log(WLR_INFO, "console: %s, %s", d->label, kind == DESK_DEV_SINK
+			|| kind == DESK_DEV_SOURCE ? "to be the one used" : "to be joined");
+		desk_devices_act(kind, kind == DESK_DEV_SINK || kind == DESK_DEV_SOURCE
+			? DESK_DEV_DEFAULT : DESK_DEV_CONNECT, d->id);
+		server->ccd_want = 1;
+		snprintf(server->ccd_want_id, sizeof server->ccd_want_id, "%s", d->id);
+	}
+	ccd_paint(server);
+	server_schedule_frames(server);
+}
+
+/* The plug put in the hole: the network or the device it was in let go
+ * of. Sound has always one in use, so there the band is muted instead,
+ * and the plug stays in the hole until it is put in a jack again. */
+static void ccd_unplug(struct desk_server *server)
+{
+	enum desk_dev_kind kind = ccd_kind(server);
+	if (kind == DESK_DEV_SINK || kind == DESK_DEV_SOURCE) {
+		bool mic = kind == DESK_DEV_SOURCE;
+		if (!ccd_hushed(server)
+			&& (mic ? desk_meters_set_mic_muted(1) : desk_meters_set_muted(1))) {
+			snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.8);
+			wlr_log(WLR_INFO, "console: the %s muted", mic ? "microphone" : "output");
+		}
+		ccd_paint(server);
+		server_schedule_frames(server);
+		return;
+	}
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	int i = ccd_plug_in(server, &L, map, n);
+	if (i < 0 || !L.d[map[i]].active) {
+		return;
+	}
+	const struct desk_dev *d = &L.d[map[i]];
+	snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.8);
+	wlr_log(WLR_INFO, "console: %s, to be let go of", d->label);
+	desk_devices_act(kind, DESK_DEV_DISCONNECT, d->id);
+	server->ccd_want = 2;
+	server->ccd_fail_id[0] = '\0';
+	ccd_paint(server);
+	server_schedule_frames(server);
+}
+
+/* Return: take the jack the keys are on, the plug going into it; one
+ * already connected is let go of (sound: muted), as the plug put in the
+ * hole does; on a muted band, any jack is heard again. */
+static void ccd_take(struct desk_server *server)
+{
+	enum desk_dev_kind kind = ccd_kind(server);
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	int sel = ccd_sel_in(server, &L, map, n);
+	if (!L.read || !L.have || L.off || sel >= n) {
+		return;
+	}
+	if (L.d[map[sel]].active && (kind == DESK_DEV_WIFI || kind == DESK_DEV_BT
+			|| !ccd_hushed(server))) {
+		/* the one in use: let go of, or for sound, muted */
+		snprintf(server->ccd_plug_id, sizeof server->ccd_plug_id, "%s", L.d[map[sel]].id);
+		ccd_unplug(server);
+	} else {
+		ccd_seat(server, sel);
+	}
+}
+
+/* Once a frame: the tuner on its way out or in, the row sliding to where
+ * it has been slid, and the cord swinging. */
+static void ccd_tick(struct desk_server *server)
+{
+	double now = monotonic_sec();
+	if (server->ccd_which < 0) {
+		/* the card gone at once (the set turned away from, the desk
+		 * locked): the set comes back up after it, not in a jump */
+		static double was;
+		double dt = clampf_d(now - was, 0.0, 0.1);
+		was = now;
+		if (server->cc_pan > 0.0) {
+			double k = gfx_flat() ? 1.0 : 1.0 - exp(-dt / 0.08);
+			double to = server->cc_pan * (1.0 - k);
+			cc_pan_set(server, to < 0.5 ? 0.0 : to);
+			server_schedule_frames(server);
+		}
+		return;
+	}
+	bool more = false;
+	if (server->ccd_pulling) {
+		double u = clampf_d((now - server->ccd_pull_start) / CCD_OPEN_S, 0.0, 1.0);
+		if (gfx_flat()) {
+			u = 1.0;
+		}
+		/* even in time: ccd_pose gives the rise and the set's move their ease */
+		server->ccd_pull = server->ccd_pull_from
+			+ (server->ccd_pull_to - server->ccd_pull_from) * u;
+		if (u >= 1.0) {
+			server->ccd_pulling = false;
+			if (server->ccd_pull_to < 0.5) {
+				ccd_gone(server);
+				return;
+			}
+		} else {
+			more = true;
+		}
+	}
+	double dt = clampf_d(now - server->ccd_pos_at, 0.0, 0.1);
+	server->ccd_pos_at = now;
+	double to = server->ccd_off;
+	if (server->ccd_pos >= -0.5 && fabs(to - server->ccd_pos) > 0.002) {
+		double k = gfx_flat() ? 1.0 : 1.0 - exp(-dt / 0.075);
+		server->ccd_pos += (to - server->ccd_pos) * k;
+		if (fabs(to - server->ccd_pos) <= 0.002) {
+			server->ccd_pos = to;
+		}
+		/* the plug goes along with its jack */
+		ccd_wake(server);
+		more = true;
+	}
+	if (server->ccd_cord_on || server->ccd_grab) {
+		static struct desk_tuner t;
+		if (ccd_build(server, &t) && ccd_cord_tick(server, &t, real_sec())) {
+			more = true;
+		}
+	}
+	ccd_paint(server);
+	if (more) {
+		server_schedule_frames(server);
+	}
+}
+
+/* What of the card is under the pointer, where it has got to. */
+static int ccd_under(struct desk_server *server, const struct desk_tuner *t, double *at)
+{
+	struct desk_tuner_place pl;
+	double clip;
+	int m;
+	if (server->ccd_pulling || !ccd_where(server, &pl, &clip, &m)) {
+		return DESK_TUNER_OUT;
+	}
+	return desk_tuner_hit(t, &pl, server->cursor->x, server->cursor->y, at);
+}
+
+/* The pointer in the board's units. */
+static bool ccd_hand(struct desk_server *server, double *x, double *y)
+{
+	struct desk_tuner_place pl;
+	double clip;
+	int m;
+	if (!ccd_where(server, &pl, &clip, &m)) {
+		return false;
+	}
+	*x = (server->cursor->x - pl.x) / pl.k;
+	*y = (server->cursor->y - pl.y) / pl.k;
+	return true;
+}
+
+/* A hand put down with the card out: on it, its own; anywhere else is
+ * the set's, which is all still there under it. */
+static bool ccd_press(struct desk_server *server, uint32_t button)
+{
+	if (!ccd_out(server) || server->ccd_pulling) {
+		return false;
+	}
+	if (server->ccd_grab) {
+		/* another button, with the plug in hand: it goes back */
+		ccd_let_go(server);
+		return true;
+	}
+	static struct desk_tuner t;
+	if (!ccd_build(server, &t)) {
+		ccd_gone(server);
+		return false;
+	}
+	double at = 0.0;
+	int hit = ccd_under(server, &t, &at);
+	if (hit == DESK_TUNER_OUT) {
+		return false;
+	}
+	if (button != BTN_LEFT) {
+		return true;
+	}
+	switch (hit) {
+	case DESK_TUNER_PLUG: {
+		/* pulled out: it follows the hand until it is let go */
+		double hx, hy;
+		if (!ccd_hand(server, &hx, &hy)) {
+			break;
+		}
+		snd_at(server, DESK_SND_KEY_RELEASE, server->cursor->x, 0.8);
+		server->ccd_grab = true;
+		server->ccd_grab_dx = t.plug_x - hx;
+		server->ccd_grab_dy = t.plug_y - hy;
+		server->ccd_hand_x = t.plug_x;
+		server->ccd_hand_y = t.plug_y;
+		server->ccd_hot = -1;
+		server->ccd_creep_at = real_sec();
+		ccd_wake(server);
+		break;
+	}
+	case DESK_TUNER_JACK:
+		/* a jack: the keys on it */
+		ccd_turn_to(server, (int)at);
+		break;
+	case DESK_TUNER_PREV:
+	case DESK_TUNER_NEXT:
+		ccd_row(server, hit == DESK_TUNER_PREV ? -1 : 1);
+		break;
+	case DESK_TUNER_STOP:
+		ccd_row(server, (int)at * DESK_TUNER_ROW - server->ccd_off);
+		break;
+	case DESK_TUNER_LEFT:
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.8);
+		desk_devices_act(ccd_kind(server), DESK_DEV_SCAN, NULL);
+		server->ccd_scanned = true;
+		ccd_paint(server);
+		server_schedule_frames(server);
+		break;
+	case DESK_TUNER_BAND:
+		snd_at(server, DESK_SND_TOGGLE, server->cursor->x, 0.9);
+		server->ccd_band = !server->ccd_band;
+		server->ccd_chose = false;
+		server->ccd_sel_id[0] = '\0';
+		server->ccd_pos = -1.0;
+		server->ccd_resort = true;
+		server->ccd_want = 0;
+		server->ccd_plug_id[0] = server->ccd_fail_id[0] = '\0';
+		ccd_paint(server);
+		server_schedule_frames(server);
+		break;
+	case DESK_TUNER_RIGHT: {
+		int which = server->ccd_which;
+		ccd_gone(server);
+		console_open_settings(server, which);
+		break;
+	}
+	default:
+		break;
+	}
+	return true;
+}
+
+/* Let go of the plug: into the jack under it, which takes that one; into
+ * the hole, which lets go of the one in use; anywhere else, back where it
+ * came from. */
+static bool ccd_release(struct desk_server *server)
+{
+	if (!server->ccd_grab) {
+		return false;
+	}
+	int hot = server->ccd_hot, at = server->ccd_hot_at;
+	ccd_let_go(server);
+	if (hot == DESK_TUNER_JACK) {
+		ccd_seat(server, at);
+	} else if (hot == DESK_TUNER_REST) {
+		ccd_unplug(server);
+	}
+	return true;
+}
+
+/* The hand with the plug in it, or over the tuner: what is under it lit.
+ * True when it is the tuner's. */
+static bool ccd_motion(struct desk_server *server)
+{
+	if (!ccd_out(server)) {
+		return false;
+	}
+	static struct desk_tuner t;
+	if (!ccd_build(server, &t)) {
+		return false;
+	}
+	double at = 0.0;
+	if (server->ccd_grab) {
+		/* what the plug is over -- a jack, the hole, a stop to jump to, an
+		 * end of the row to slide it by -- looked at where the plug is,
+		 * not the hand; the frames do the rest */
+		double hx, hy;
+		struct desk_tuner_place pl;
+		double clip;
+		int m;
+		if (!ccd_hand(server, &hx, &hy) || !ccd_where(server, &pl, &clip, &m)) {
+			return true;
+		}
+		server->ccd_hand_x = hx + server->ccd_grab_dx;
+		server->ccd_hand_y = hy + server->ccd_grab_dy;
+		t.plug_x = t.plug_y = -1e9;
+		int hit = desk_tuner_hit(&t, &pl, pl.x + server->ccd_hand_x * pl.k,
+			pl.y + server->ccd_hand_y * pl.k, &at);
+		if (hit == DESK_TUNER_STOP
+			&& (server->ccd_hot != DESK_TUNER_STOP || server->ccd_hot_at != (int)at)) {
+			ccd_row(server, (int)at * DESK_TUNER_ROW - server->ccd_off);
+		}
+		server->ccd_hot = hit >= 0 ? hit : -1;
+		server->ccd_hot_at = (int)at;
+		ccd_wake(server);
+		return true;
+	}
+	int hit = server->ccd_pulling ? DESK_TUNER_OUT : ccd_under(server, &t, &at);
+	int hot = hit >= 0 ? hit : -1;
+	int hot_at = hot == DESK_TUNER_JACK || hot == DESK_TUNER_STOP ? (int)at : -1;
+	if (hot != server->ccd_hot || hot_at != server->ccd_hot_at) {
+		server->ccd_hot = hot;
+		server->ccd_hot_at = hot_at;
+		ccd_paint(server);
+		server_schedule_frames(server);
+	}
+	return hit != DESK_TUNER_OUT;
+}
+
+/* The wheel anywhere over the tuner moves the keys along the row. */
+static bool ccd_axis(struct desk_server *server, const struct wlr_pointer_axis_event *event)
+{
+	if (!ccd_out(server) || event->orientation != WL_POINTER_AXIS_VERTICAL_SCROLL) {
+		return false;
+	}
+	static struct desk_tuner t;
+	if (!ccd_build(server, &t) || ccd_under(server, &t, NULL) == DESK_TUNER_OUT) {
+		return false;
+	}
+	if (event->delta != 0.0) {
+		ccd_turn_to(server, server->ccd_sel + (event->delta > 0.0 ? 1 : -1));
+	}
+	return true;
+}
+
+/* The keys, with the tuner out: arrows along the row, Page Up and Down a
+ * board along, Return takes it, Esc puts it back. */
+static bool ccd_keys(struct desk_server *server, xkb_keysym_t sym)
+{
+	if (!ccd_out(server)) {
+		return false;
+	}
+	switch (sym) {
+	case XKB_KEY_Left:
+	case XKB_KEY_Up:
+		ccd_turn_to(server, server->ccd_sel - 1);
+		return true;
+	case XKB_KEY_Right:
+	case XKB_KEY_Down:
+		ccd_turn_to(server, server->ccd_sel + 1);
+		return true;
+	case XKB_KEY_Page_Up:
+	case XKB_KEY_Page_Down:
+		ccd_row(server, sym == XKB_KEY_Page_Up ? -DESK_TUNER_ROW : DESK_TUNER_ROW);
+		return true;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+	case XKB_KEY_space:
+		ccd_take(server);
+		return true;
+	case XKB_KEY_Escape:
+		ccd_put_back(server);
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* devices.c has read a list again, or done what it was asked. */
+static void devices_changed(void *data)
+{
+	struct desk_server *server = data;
+	if (server->ccd_which < 0) {
+		return;
+	}
+	struct desk_dev_list L;
+	int map[DESK_TUNER_MAX];
+	int n = ccd_list(server, &L, map);
+	uint64_t key = 1469598103934665603ull;
+	for (int i = 0; i < n; i++) {
+		key = key_add(key, L.d[map[i]].id, strlen(L.d[map[i]].id));
+	}
+	if (key != server->ccd_list_key) {
+		/* the jacks are not the ones the plug was taken over */
+		ccd_let_go(server);
+		server->ccd_list_key = key;
+	}
+	if (!L.busy) {
+		/* what was asked is answered: a plug put in a jack that is not
+		 * in use now did not go through */
+		if (server->ccd_want == 1) {
+			int i = ccd_find(&L, map, n, server->ccd_want_id);
+			if (i < 0 || !L.d[map[i]].active) {
+				wlr_log(WLR_INFO, "console: %s did not go through", server->ccd_want_id);
+				snprintf(server->ccd_fail_id, sizeof server->ccd_fail_id, "%s",
+					server->ccd_want_id);
+			}
+		}
+		server->ccd_want = 0;
+		if (server->ccd_scanned && !server->ccd_grab) {
+			/* a scan back: the jacks in order again */
+			server->ccd_scanned = false;
+			server->ccd_resort = true;
+		}
+	}
+	ccd_paint(server);
+	server_schedule_frames(server);
 }
 
 static void console_drag(struct desk_server *server)
@@ -9878,7 +12216,8 @@ static void console_drag(struct desk_server *server)
 /* ================================================================
  * The post box
  *
- * It stands at the back right, and from the desk all you see of it is its
+ * It stands at the back -- at the right as the desk is made, wherever the
+ * blueprint has put it (draw.c back_at) -- and from the desk all you see of it is its
  * cap: the slot, the nameplate, and the corner of an envelope when there
  * is something in it. Clicking takes you round to the front, where the
  * door has fallen open and the letters are standing in it.
@@ -9950,6 +12289,12 @@ static int post_unread(void)
 }
 #endif
 
+static void pb_tag_draw(cairo_t *cr, int w, int h, void *data)
+{
+	(void)data;
+	desk_draw_post_tag(cr, w, h);
+}
+
 static void pb_view_draw(cairo_t *cr, int w, int h, void *data)
 {
 	struct desk_server *server = data;
@@ -9996,6 +12341,11 @@ static void paint_post_body(struct desk_server *server)
 	if (!post_up(server)) {
 		if (server->pb_sprite.node) {
 			wlr_scene_node_set_enabled(&server->pb_sprite.node->node, false);
+		}
+		/* (and do not disturb's card with them: in 2D, where the box goes at once with no film to fade
+		 * it out on, it was left lying on the desk over the windows; found 2026-12-23) */
+		if (server->pb_tag_sp.node) {
+			wlr_scene_node_set_enabled(&server->pb_tag_sp.node->node, false);
 		}
 		if (server->pb_base) {
 			wlr_scene_node_set_enabled(&server->pb_base->node, false);
@@ -10071,6 +12421,23 @@ static void paint_post_body(struct desk_server *server)
 	if (server->pb_sprite.node) {
 		wlr_scene_node_set_enabled(&server->pb_sprite.node->node, have_view);
 	}
+	/* do not disturb's card, a picture of its own: drawn again only when it is hung or taken down --
+	 * and on every step of its way there, as big as where it is on that step */
+	if (have_view) {
+		bool moving = desk_post_tag_moving();
+		unsigned tkey = (server->quiet_hung ? 1u : 2u) + (unsigned)pb_room * 4u + (unsigned)w * 7u
+			+ (unsigned)h * 13u + (moving ? 7919u * (server->pb_tag_step + 1u) : 0u);
+		if (!server->pb_tag_sp.drawn || server->pb_tag_key != (int)tkey) {
+			double tb[4];
+			server->pb_tag_key = (int)tkey;
+			if (desk_post_tag_area(w, h, tb)) {
+				sprite_paint(server, &server->pb_tag_sp, server->layer_post, tb, pb_tag_draw, server);
+			}
+		}
+	}
+	if (server->pb_tag_sp.node) {
+		wlr_scene_node_set_enabled(&server->pb_tag_sp.node->node, have_view && server->pb_tag_sp.drawn);
+	}
 	wlr_scene_node_set_enabled(&server->pb_base->node, server->pb_t > 0.70);
 
 	double t = server->pb_t;
@@ -10079,6 +12446,9 @@ static void paint_post_body(struct desk_server *server)
 		pb_follow(server, 0, 0);
 		if (server->pb_sprite.node) {
 			wlr_scene_buffer_set_opacity(server->pb_sprite.node, 1.0f);
+		}
+		if (server->pb_tag_sp.node) {
+			wlr_scene_buffer_set_opacity(server->pb_tag_sp.node, 1.0f);
 		}
 		wlr_scene_buffer_set_opacity(server->pb_base, 1.0f);
 		return;
@@ -10092,6 +12462,11 @@ static void paint_post_body(struct desk_server *server)
 		wlr_scene_buffer_set_opacity(server->pb_sprite.node, (float)(have_view ? a : 0.0));
 		wlr_scene_node_set_enabled(&server->pb_sprite.node->node,
 			have_view && (over > 0.001 || server->pb_fly_on));
+	}
+	if (server->pb_tag_sp.node) {
+		wlr_scene_buffer_set_opacity(server->pb_tag_sp.node, (float)(have_view ? over : 0.0));
+		wlr_scene_node_set_enabled(&server->pb_tag_sp.node->node,
+			have_view && over > 0.001 && server->pb_tag_sp.drawn);
 	}
 	wlr_scene_buffer_set_opacity(server->pb_base, (float)over);
 	wlr_scene_node_set_enabled(&server->pb_base->node, over > 0.001);
@@ -10203,6 +12578,7 @@ static void pb_pos_tick(struct desk_server *server)
  * and its corner comes up as it arrives. */
 
 static void post_take(struct desk_server *server, int idx);
+static void pbr_open(struct desk_server *server, int idx, bool from_box);
 
 static void pbc_reset(struct desk_server *server)
 {
@@ -10373,11 +12749,11 @@ static void pbc_tick(struct desk_server *server)
 		unsigned id = notes[idx].id;
 		switch (server->pbc_act) {
 		case DESK_LETTER_READ:
-			/* laid down again, and the letter comes out */
+			/* laid down again, and the letter comes out -- to be read here, at the box (#87) */
 			to = rest;
 			if (e > 0.14) {
 				pbc_reset(server);
-				post_take(server, idx);
+				pbr_open(server, idx, true);
 				return;
 			}
 			break;
@@ -10406,12 +12782,27 @@ static void pbc_tick(struct desk_server *server)
 			}
 			break;
 		default:
-			/* peeled right back, and the letter is thrown away */
+			/* peeled right back, and the letter is thrown away -- or all of them */
 			to = open * 1.9;
 			if (e > 0.22) {
+				bool all = server->pbc_act == DESK_LETTER_DISCARD_ALL;
 				pbc_reset(server);
 #ifdef DESK_HAVE_POST
-				desk_post_dismiss(id);
+				if (all) {
+					unsigned ids[256];
+					int k = 0;
+					for (int i = 0; i < n && k < 256; i++) {
+						ids[k++] = notes[i].id;
+					}
+					for (int i = 0; i < k; i++) {
+						desk_post_dismiss(ids[i]);
+					}
+					wlr_log(WLR_INFO, "post: every letter thrown away (%d)", k);
+				} else {
+					desk_post_dismiss(id);
+				}
+#else
+				(void)all;
 #endif
 				(void)id;
 				paint_post(server);
@@ -10669,6 +13060,308 @@ static void post_take(struct desk_server *server, int idx)
 	}
 }
 
+/* ---- a letter read at the post box (2026-12-16, GitHub #87, linlifeng) ----
+ *
+ * READ on a letter's corner at the open box: the letter is opened out and held up in front of the box to
+ * be read there -- as you would read your post standing by the box -- rather than carried down to the desk.
+ * Under it three tags: back in the box (read; Esc too), thrown away (Delete), down to the desk (Enter, as
+ * clicking a letter in the box always did). The wheel or the arrows: the letter before or after, read in
+ * the same place. The rest of the box goes a little dark behind it. (desk_post_reading_*) */
+#define PBR_UP_S 0.26
+#define PBR_MARGIN 22.0
+
+static void pbr_place(struct desk_server *server, double sheet[4], double tag[DESK_PBR_TAGS][4], double row[4])
+{
+	desk_post_reading_place(server->desk_w, server->desk_h, server->pbr_sw, server->pbr_sh, sheet, tag, row);
+}
+
+static void pbr_paint_tags(struct desk_server *server)
+{
+	double sheet[4], tag[DESK_PBR_TAGS][4], row[4];
+	pbr_place(server, sheet, tag, row);
+	double pt = desk_px_per_pt(server->desk_w);
+	int lift = (int)ceil(4.0 * pt);
+	struct desk_buf *b = buf_create((int)row[2] + 4, (int)row[3] + lift);
+	cairo_translate(b->cr, 0, lift);
+	desk_draw_post_reading_tags(b->cr, server->desk_w, server->desk_h, server->pbr_sw, server->pbr_sh,
+		server->pbr_hot);
+	scene_put(&server->pbr_tags, server->layer_post, b, (int)row[0], (int)row[1] - lift, NULL);
+	server->pbr_tags->point_accepts_input = shadow_accepts;
+}
+
+static void pbr_close(struct desk_server *server)
+{
+	if (!server->pbr_on) {
+		return;
+	}
+	server->pbr_on = false;
+	server->pbr_at = monotonic_sec();
+	server_schedule_frames(server);
+}
+
+/* letter idx in the box, read in front of it; up from where it stands, or (another one) in its place */
+static void pbr_open(struct desk_server *server, int idx, bool from_box)
+{
+	const struct desk_note *notes = NULL;
+	int n = post_count(&notes);
+	if (idx < 0 || idx >= n) {
+		return;
+	}
+	int w = server->desk_w, h = server->desk_h;
+	double pt = desk_px_per_pt(w);
+	cairo_surface_t *made = desk_letter_sheet(&notes[idx], lround(511.0 * pt), lround(410.0 * pt));
+	if (!made) {
+		return;
+	}
+	server->pbr_sw = cairo_image_surface_get_width(made);
+	server->pbr_sh = cairo_image_surface_get_height(made);
+	double m = PBR_MARGIN * pt;
+	cairo_surface_t *held = desk_post_reading_sheet(made, m);
+	cairo_surface_destroy(made);
+	int hw = cairo_image_surface_get_width(held), hh = cairo_image_surface_get_height(held);
+	struct desk_buf *b = buf_create(hw, hh);
+	cairo_set_source_surface(b->cr, held, 0, 0);
+	cairo_paint(b->cr);
+	cairo_surface_destroy(held);
+	scene_put(&server->pbr_sheet, server->layer_post, b, 0, 0, NULL);
+	server->pbr_sheet->point_accepts_input = shadow_accepts;
+	if (!server->pbr_veil) {
+		const float none[4] = { 0, 0, 0, 0 };
+		server->pbr_veil = wlr_scene_rect_create(server->layer_post, w, h, none);
+	}
+	wlr_scene_rect_set_size(server->pbr_veil, w, h);
+	wlr_scene_node_raise_to_top(&server->pbr_veil->node);
+	wlr_scene_node_raise_to_top(&server->pbr_sheet->node);
+	server->pbr_hot = -1;
+	pbr_paint_tags(server);
+	wlr_scene_node_raise_to_top(&server->pbr_tags->node);
+	double bx, by, bw, bh;
+	if (from_box && desk_post_letter_box(w, h, idx, n, server->pb_pos, &bx, &by, &bw, &bh)) {
+		server->pbr_from[0] = bx;
+		server->pbr_from[1] = by;
+		server->pbr_from[2] = bw;
+		server->pbr_from[3] = bh;
+		server->pbr_t = 0.0;
+	} else if (!server->pbr_on) {
+		server->pbr_t = 0.0;
+		double sheet[4], tag[DESK_PBR_TAGS][4], row[4];
+		pbr_place(server, sheet, tag, row);
+		memcpy(server->pbr_from, sheet, sizeof sheet);
+	}
+	server->pbr_on = true;
+	server->pbr_id = notes[idx].id;
+	server->pbr_at = monotonic_sec();
+	server->pbr_scroll = 0.0;
+#ifdef DESK_HAVE_POST
+	desk_post_mark_read(notes[idx].id);
+#endif
+	/* the box's letters turned to it, behind */
+	if ((int)lround(server->pb_pos_to) != idx) {
+		pb_turn_to(server, idx);
+	}
+	snd_at(server, DESK_SND_LETTER_TAKE, w * 0.5, 0.8);
+	wlr_log(WLR_INFO, "post: reading \"%s\" from %s at the box", notes[idx].summary, notes[idx].app);
+	server_schedule_frames(server);
+}
+
+/* where in the box the letter being read is now, -1 if it has gone */
+static int pbr_index(struct desk_server *server)
+{
+	const struct desk_note *notes = NULL;
+	int n = post_count(&notes);
+	for (int i = 0; i < n; i++) {
+		if (notes[i].id == server->pbr_id) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void pbr_do(struct desk_server *server, int what)
+{
+	int idx = pbr_index(server);
+	switch (what) {
+	case DESK_PBR_DISCARD:
+		if (idx >= 0) {
+			wlr_log(WLR_INFO, "post: the letter read at the box thrown away");
+			snd_at(server, DESK_SND_SHEET_TAKE, server->desk_w * 0.5, 0.6);
+#ifdef DESK_HAVE_POST
+			desk_post_dismiss(server->pbr_id);
+#endif
+		}
+		pbr_close(server);
+		break;
+	case DESK_PBR_DESK:
+		/* down to the desk, as a letter clicked in the box goes */
+		pbr_close(server);
+		server->pbr_t = 0.0;
+		if (idx >= 0) {
+			post_take(server, idx);
+		}
+		break;
+	default:
+		pbr_close(server);
+		break;
+	}
+	paint_post(server);
+}
+
+/* the letter before (-1) or after (+1), read in the same place */
+static void pbr_step(struct desk_server *server, int dir)
+{
+	const struct desk_note *notes = NULL;
+	int n = post_count(&notes);
+	int idx = pbr_index(server);
+	if (idx < 0 || idx + dir < 0 || idx + dir >= n) {
+		return;
+	}
+	pbr_open(server, idx + dir, false);
+}
+
+static void pbr_hover(struct desk_server *server)
+{
+	int hot = desk_post_reading_hit(server->desk_w, server->desk_h, server->pbr_sw, server->pbr_sh,
+		server->cursor->x, server->cursor->y);
+	hot = hot >= 0 ? hot : -1;
+	if (hot != server->pbr_hot) {
+		server->pbr_hot = hot;
+		pbr_paint_tags(server);
+		server_schedule_frames(server);
+	}
+}
+
+static bool pbr_press(struct desk_server *server, uint32_t button)
+{
+	if (!server->pbr_on) {
+		return false;
+	}
+	if (button != BTN_LEFT) {
+		return true;
+	}
+	int hit = desk_post_reading_hit(server->desk_w, server->desk_h, server->pbr_sw, server->pbr_sh,
+		server->cursor->x, server->cursor->y);
+	if (hit >= 0) {
+		desk_sound_play(DESK_SND_CORNER_TAP, 0.2, 1.0, 0.0);
+		pbr_do(server, hit);
+	} else if (hit == -1) {
+		/* beside it: back in the box */
+		pbr_do(server, DESK_PBR_BACK);
+	}
+	return true;
+}
+
+static bool pbr_key(struct desk_server *server, xkb_keysym_t sym, uint32_t mods, bool pressed)
+{
+	if (!server->pbr_on) {
+		return false;
+	}
+	/* the desk's own keys (Super+L, Alt+Tab ...) are the desk's still */
+	if (mods & (WLR_MODIFIER_LOGO | WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT)) {
+		return false;
+	}
+	if (!pressed) {
+		return true;
+	}
+	switch (sym) {
+	case XKB_KEY_Escape:
+	case XKB_KEY_BackSpace:
+		pbr_do(server, DESK_PBR_BACK);
+		break;
+	case XKB_KEY_Delete:
+	case XKB_KEY_KP_Delete:
+		pbr_do(server, DESK_PBR_DISCARD);
+		break;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		pbr_do(server, DESK_PBR_DESK);
+		break;
+	case XKB_KEY_Left:
+	case XKB_KEY_Up:
+	case XKB_KEY_Page_Up:
+		pbr_step(server, -1);
+		break;
+	case XKB_KEY_Right:
+	case XKB_KEY_Down:
+	case XKB_KEY_Page_Down:
+	case XKB_KEY_space:
+		pbr_step(server, 1);
+		break;
+	default:
+		break;
+	}
+	return true;
+}
+
+static bool pbr_axis(struct desk_server *server, double d)
+{
+	if (!server->pbr_on) {
+		return false;
+	}
+	server->pbr_scroll += d;
+	if (server->pbr_scroll >= DESK_NOTCH) {
+		server->pbr_scroll = 0.0;
+		pbr_step(server, 1);
+	} else if (server->pbr_scroll <= -DESK_NOTCH) {
+		server->pbr_scroll = 0.0;
+		pbr_step(server, -1);
+	}
+	return true;
+}
+
+/* once a frame: up from the box into the hand, or away again; gone with the box, or with the letter */
+static void pbr_tick(struct desk_server *server)
+{
+	if (!server->pbr_sheet || !server->pbr_sheet->node.enabled) {
+		if (!server->pbr_on) {
+			return;
+		}
+	}
+	if (server->pbr_on && (!post_up(server) || pbr_index(server) < 0)) {
+		pbr_close(server);
+	}
+	double now = monotonic_sec();
+	double dt = clampf_d(now - server->pbr_at, 0.0, 0.1);
+	server->pbr_at = now;
+	double to = server->pbr_on ? 1.0 : 0.0;
+	double *t = &server->pbr_t;
+	if (gfx_flat()) {
+		*t = to;
+	} else if (*t < to) {
+		*t = fmin(*t + dt / PBR_UP_S, 1.0);
+	} else if (*t > to) {
+		*t = fmax(*t - dt / (PBR_UP_S * 0.7), 0.0);
+	}
+	double e = server->pbr_on ? 1.0 - pow(1.0 - *t, 3.0) : *t;
+	bool shown = *t > 0.0;
+	if (server->pbr_veil) {
+		float a = (float)(0.42 * e);
+		const float veil[4] = { 0.0f, 0.0f, 0.0f, a };
+		wlr_scene_rect_set_color(server->pbr_veil, veil);
+		wlr_scene_node_set_enabled(&server->pbr_veil->node, shown);
+	}
+	if (server->pbr_sheet) {
+		double sheet[4], tag[DESK_PBR_TAGS][4], row[4];
+		pbr_place(server, sheet, tag, row);
+		double r[4];
+		for (int k = 0; k < 4; k++) {
+			r[k] = server->pbr_from[k] + (sheet[k] - server->pbr_from[k]) * e;
+		}
+		double k = r[2] / fmax(server->pbr_sw, 1.0), m = PBR_MARGIN * desk_px_per_pt(server->desk_w) * k;
+		wlr_scene_node_set_position(&server->pbr_sheet->node, (int)lround(r[0] - m), (int)lround(r[1] - m));
+		wlr_scene_buffer_set_dest_size(server->pbr_sheet, (int)lround(r[2] + 2.0 * m),
+			(int)lround(r[3] + 2.0 * m));
+		wlr_scene_buffer_set_opacity(server->pbr_sheet, (float)fmin(1.0, e * 1.6));
+		wlr_scene_node_set_enabled(&server->pbr_sheet->node, shown);
+	}
+	if (server->pbr_tags) {
+		wlr_scene_buffer_set_opacity(server->pbr_tags, (float)fmax(0.0, (e - 0.55) / 0.45));
+		wlr_scene_node_set_enabled(&server->pbr_tags->node, shown && server->pbr_on);
+	}
+	if (*t != to) {
+		server_schedule_frames(server);
+	}
+}
+
 static void post_toggle(struct desk_server *server)
 {
 	/* whatever was pulled out from under the Control Panel goes back */
@@ -10695,6 +13388,9 @@ static void post_toggle(struct desk_server *server)
 	}
 	server->pb_dur = 0.86 * span;
 	server->pb_moving = 1;
+	if (server->pb_to < 0.5) {
+		pbr_close(server);
+	}
 	desk_sound_play(server->pb_to > 0.5 ? DESK_SND_POST_OPEN : DESK_SND_POST_CLOSE,
 		0.55, 1.0, 0.0);
 	if (server->pb_to > 0.5 && server->drawer_t > 0.004) {
@@ -10741,7 +13437,7 @@ static void post_tick(struct desk_server *server)
 }
 
 /* The drawer on a finger, or let go of by one: its runs going round as fast as it goes, out or in,
- * as a sheet slid is (2026-11-20, the owner: 引き出しの動きと効果音があっていない -- the run was played
+ * as a sheet slid is (2026-11-20 -- the run was played
  * once as the finger took it, whatever the finger then did with it). The two runs' own speeds, as
  * drawer.dsp's speed (1 is 1200 points a second), and how quickly what is heard follows. */
 #define DRUN_SLOW (0.20 * 1200.0)
@@ -11022,6 +13718,10 @@ static void sheet_begin_unfold(struct desk_server *server, struct desk_sheet *sh
 	if (sheet->phase == SHEET_IDLE) {
 		return;
 	}
+	struct desk_toplevel *sv = wl_container_of(sheet, sv, sheet);
+	if (!view_here(server, sv)) {
+		view_to_desk(sv, server->desk_now);   /* (out of the drawer: onto this pad) */
+	}
 	sheet->passed = false;
 	/* in the drawer: out of it, from where it lies there; in the hand:
 	 * let go of first */
@@ -11245,6 +13945,11 @@ static bool paint_client(cairo_t *cr, struct wlr_surface *ws, double x, double y
 }
 
 static void curl_sizes(const struct desk_toplevel *view, double *rest, double *open);
+static void curl_look(struct desk_toplevel *view, struct desk_curl_look *look);
+static double curl_lift(const struct desk_toplevel *view, double sz, double rest, double open);
+static bool head_marks_wanted(const struct desk_toplevel *view, int w);
+static double head_clear(const struct desk_toplevel *view);
+static int head_title_clear(const struct desk_toplevel *view);
 
 static cairo_surface_t *view_snapshot(struct desk_toplevel *view)
 {
@@ -11266,7 +13971,12 @@ static cairo_surface_t *view_snapshot(struct desk_toplevel *view)
 	} else if (view_framed(view) && view->own_frame) {
 		desk_draw_window_mount(cr, 0, 0, w, h, view_title(view));
 	} else if (view_framed(view)) {
-		desk_draw_window_frame(cr, 0, 0, w, h, view_title(view), true, 0, false);
+		bool head = head_marks_wanted(view, w);
+		desk_draw_window_frame(cr, 0, 0, w, h, view_title(view), true, head ? head_title_clear(view) : 0,
+			false);
+		if (head) {
+			desk_draw_heading_marks(cr, 0, 0, w, head_clear(view), view->maximized != 0, true);
+		}
 	} else {
 		/* nothing of ours to fold: a plain sheet under what the client drew */
 		cairo_set_source_rgb(cr, 0.96, 0.95, 0.92);
@@ -11286,7 +13996,7 @@ static cairo_surface_t *view_snapshot(struct desk_toplevel *view)
 		curl_sizes(view, &rest, &open);
 		double sz = clampf_d(view->curl_s, 0.0, fmin(view->outer_w, view->outer_h) * 0.8);
 		double B = view->curl_box;
-		double lift = clampf_d((sz - rest) / fmax(open - rest, 1.0), 0.0, 1.3);
+		double lift = curl_lift(view, sz, rest, open);
 		cairo_save(cr);
 		cairo_translate(cr, w - B, 0);
 		cairo_move_to(cr, B - sz, 0);
@@ -11296,7 +14006,9 @@ static cairo_surface_t *view_snapshot(struct desk_toplevel *view)
 		cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
 		cairo_fill(cr);
 		cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-		desk_draw_curl(cr, B, sz, open, lift, -1, view->maximized != 0, view_title(view));
+		struct desk_curl_look look;
+		curl_look(view, &look);
+		desk_draw_curl(cr, B, sz, open, lift, -1, &look, view_title(view));
 		cairo_restore(cr);
 	}
 	cairo_destroy(cr);
@@ -11338,6 +14050,220 @@ static void cascade_next(struct desk_server *server, int *x, int *y)
 	*y = work_area(server).y + 8 + (n % 6) * 24;
 }
 
+/* ---- where each program's window was (2026-12-16) ----
+ *
+ * A program's window closed: where it lay and how big it was are kept, by its program
+ * ($XDG_STATE_HOME/desk/places, a line to a program, the last 64 programs). Its first window the next time
+ * comes up there, and is offered that size at its first configure -- a program that keeps its own size
+ * may pass the offer over; the place, which under Wayland only the desk can choose, it keeps. A second
+ * window of a program already open comes down the cascade as always. Not a dialog, nor one of the desk's
+ * own things, nor a window on the whole screen; one left opened out comes up opened out, one laid on a
+ * half where it was before. Somewhere no screen is any more: the cascade. (remember_places; after
+ * Nightshade's "Set/Save window properties" and PasqualePerilli's wish to have the desk remember) */
+#define PLACES_MAX 64
+
+struct place {
+	char key[96];
+	int x, y, w, h;
+	bool maxed;
+};
+static struct place g_places[PLACES_MAX];
+static int g_nplaces = -1;   /* -1: not read yet */
+
+static bool places_path(char *out, size_t n, bool make)
+{
+	char dir[512];
+	const char *st = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+	if (st && *st == '/') {
+		snprintf(dir, sizeof dir, "%s/desk", st);
+	} else if (home && *home == '/') {
+		snprintf(dir, sizeof dir, "%s/.local/state/desk", home);
+	} else {
+		return false;
+	}
+	if (make) {
+		mkdir(dir, 0700);
+	}
+	return (size_t)snprintf(out, n, "%s/places", dir) < n;
+}
+
+static void places_read(void)
+{
+	if (g_nplaces >= 0) {
+		return;
+	}
+	g_nplaces = 0;
+	char path[600];
+	FILE *f = places_path(path, sizeof path, false) ? fopen(path, "re") : NULL;
+	if (!f) {
+		return;
+	}
+	char line[256];
+	while (g_nplaces < PLACES_MAX && fgets(line, sizeof line, f)) {
+		struct place p = { 0 };
+		int maxed = 0;
+		if (sscanf(line, "%95s %d %d %d %d %d", p.key, &p.x, &p.y, &p.w, &p.h, &maxed) == 6 && p.w > 0
+			&& p.h > 0 && p.w < 20000 && p.h < 20000) {
+			p.maxed = maxed != 0;
+			g_places[g_nplaces++] = p;
+		}
+	}
+	fclose(f);
+}
+
+static void places_write(void)
+{
+	char path[600], tmp[640];
+	if (!places_path(path, sizeof path, true)) {
+		return;
+	}
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	FILE *f = fopen(tmp, "we");
+	if (!f) {
+		return;
+	}
+	fputs("# where each program's window was left: program x y width height opened-out (DEsk)\n", f);
+	for (int i = 0; i < g_nplaces; i++) {
+		const struct place *p = &g_places[i];
+		fprintf(f, "%s %d %d %d %d %d\n", p->key, p->x, p->y, p->w, p->h, p->maxed ? 1 : 0);
+	}
+	if (fclose(f) == 0) {
+		rename(tmp, path);
+	} else {
+		unlink(tmp);
+	}
+}
+
+/* the program a window is known by here: its app_id, else its X class, else its instance; lower case,
+ * no spaces */
+static bool place_key(const struct desk_toplevel *view, char *out, size_t n)
+{
+	const char *k = NULL;
+	if (view->xdg_toplevel && view->xdg_toplevel->app_id && *view->xdg_toplevel->app_id) {
+		k = view->xdg_toplevel->app_id;
+	}
+#ifdef DESK_HAVE_XWAYLAND
+	if (!k && view->xsurface && view->xsurface->class && *view->xsurface->class) {
+		k = view->xsurface->class;
+	}
+	if (!k && view->xsurface && view->xsurface->instance && *view->xsurface->instance) {
+		k = view->xsurface->instance;
+	}
+#endif
+	if (!k || !n) {
+		return false;
+	}
+	size_t i = 0;
+	for (; k[i] && i + 1 < n; i++) {
+		unsigned char c = (unsigned char)k[i];
+		out[i] = c <= ' ' ? '_' : (char)tolower(c);
+	}
+	out[i] = '\0';
+	return i > 0;
+}
+
+/* a window whose place is the program's to keep: not a dialog, nor the desk's own, nor passing */
+static bool place_kept(const struct desk_toplevel *view)
+{
+	if (view->unmanaged || view->thing || view->ime_popup || view_is_pip(view)) {
+		return false;
+	}
+	if (view->xdg_toplevel && view->xdg_toplevel->parent) {
+		return false;
+	}
+#ifdef DESK_HAVE_XWAYLAND
+	if (view->xsurface && (view->xsurface->parent || view->xsurface->modal)) {
+		return false;
+	}
+#endif
+	return true;
+}
+
+/* A window going: where it lay, kept for its program (the newest first, the oldest let go) */
+static void places_note(struct desk_toplevel *view)
+{
+	struct desk_server *server = view->server;
+	char key[96];
+	if (!server->conf.remember_places || !view->scene_tree || !place_kept(view) || view->fullscreen
+		|| view->outer_w <= 0 || !place_key(view, key, sizeof key)) {
+		return;
+	}
+	places_read();
+	int l, t, r, b;
+	view_insets(view, &l, &t, &r, &b);
+	struct place p = { 0 };
+	snprintf(p.key, sizeof p.key, "%s", key);
+	if (view->maximized) {
+		/* opened out: where it was before, to come back to, and opened out again */
+		p.x = view->saved_x;
+		p.y = view->saved_y;
+		p.w = view->saved_inner_w;
+		p.h = view->saved_inner_h;
+		p.maxed = true;
+	} else if (view->half) {
+		/* laid on a half: where it was before that */
+		p.x = view->half_x;
+		p.y = view->half_y;
+		p.w = view->half_inner_w;
+		p.h = view->half_inner_h;
+	} else {
+		p.x = view->scene_tree->node.x;
+		p.y = view->scene_tree->node.y;
+		p.w = view->outer_w - l - r;
+		p.h = view->outer_h - t - b;
+	}
+	if (p.w < 40 || p.h < 30) {
+		return;
+	}
+	int i = 0;
+	while (i < g_nplaces && strcmp(g_places[i].key, key)) {
+		i++;
+	}
+	if (i == g_nplaces) {
+		i = g_nplaces < PLACES_MAX ? g_nplaces++ : PLACES_MAX - 1;
+	}
+	memmove(&g_places[1], &g_places[0], sizeof g_places[0] * (size_t)i);
+	g_places[0] = p;
+	places_write();
+	wlr_log(WLR_INFO, "places: %s left at %d,%d, %dx%d%s", key, p.x, p.y, p.w, p.h, p.maxed ? ", opened out" : "");
+}
+
+/* Where a program's window was left, for a window of it coming: its size (*w, *h), and whether to put
+ * it there (where: not if another of its windows is up already, nor where no screen is now). */
+static bool place_for(struct desk_toplevel *view, int *x, int *y, int *w, int *h, bool *maxed, bool *where)
+{
+	struct desk_server *server = view->server;
+	char key[96];
+	if (!server->conf.remember_places || !place_kept(view) || !place_key(view, key, sizeof key)) {
+		return false;
+	}
+	places_read();
+	const struct place *p = NULL;
+	for (int i = 0; i < g_nplaces && !p; i++) {
+		if (!strcmp(g_places[i].key, key)) {
+			p = &g_places[i];
+		}
+	}
+	if (!p) {
+		return false;
+	}
+	*x = p->x;
+	*y = p->y;
+	*w = p->w;
+	*h = p->h;
+	*maxed = p->maxed;
+	*where = wlr_output_layout_output_at(server->output_layout, p->x + 40.0, p->y + 12.0) != NULL;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		char ok[96];
+		if (o != view && o->scene_tree && o->scene_tree->node.enabled && !o->unmanaged
+			&& place_key(o, ok, sizeof ok) && !strcmp(ok, key)) {
+			*where = false;
+		}
+	}
+	return true;
+}
+
 /* The size a new window is offered, within what the screen it will come
  * onto (the pointer's) has room for. A notebook is upright, and the size of
  * its page if it can be. */
@@ -11371,8 +14297,7 @@ static void window_room(struct desk_server *server, int *w, int *h)
 	*h = *h < 120 ? 120 : *h;
 }
 
-/* A window coming onto the desk, all of it on the screen (2026-11-12, the owner: 低解像度にも対応
- * できるように): one bigger than the room there is is asked to be that size, and one that would
+/* A window coming onto the desk, all of it on the screen (2026-11-12): one bigger than the room there is is asked to be that size, and one that would
  * come over an edge -- the cascade starts 320 in -- is put in from it. A thing has rules of its
  * own, and a window opened out or on the whole screen is where it is. */
 static void view_fit_on_screen(struct desk_toplevel *view)
@@ -12075,6 +15000,42 @@ static void terminal_open(void)
  *   corner_on_hover = yes | no            a corner turns up when the hand
  *                                         rests on its fold (yes), or only
  *                                         when it is clicked
+ *   corner_style = rolled | simple | classic
+ *                                         a window's corner: turned up, rolled
+ *                                         back over all seven lines (rolled);
+ *                                         Fold, Unfold and Discard printed on
+ *                                         its heading, the corner a little
+ *                                         curled up always and turned up for
+ *                                         the rest (simple); folded flat over
+ *                                         Fold, Unfold and Discard, as v0.1
+ *                                         had it (classic). corner_simple = yes
+ *                                         is simple
+ *   remember_places = yes | no            a program's first window comes up
+ *                                         where its last was closed, as big
+ *   super_opens_bookcase = yes | no       the Super key pressed and let go
+ *                                         with nothing in between opens the
+ *                                         bookcase, as Super+A does (yes)
+ *   desks = 1 | 2 | 3 | 4                 how many desks (pads) the paper can lie on,
+ *                                         each with a tab on the desk's left edge (1)
+ *   lamp = right | left | middle          where the lamp that lights the desk stands:
+ *                                         at its near right, near left, or the middle
+ *                                         of its near edge (right)
+ *   back = console clock post             what stands along the back, left to right;
+ *                                         all_apps among them puts the ALL APPS plate
+ *                                         before the next, which moves over for it with
+ *                                         those right of it (made: last, to the right of
+ *                                         the post box)
+ *   allapps_at = made | <-16 .. 16>       where a desk of 12/19-22 put the plate along the
+ *                                         back (units across the narrowest desk): read as
+ *                                         before the first of the three whose middle is
+ *                                         right of it, where back does not say
+ *   update_check = yes | no               once a day, a newer DEsk looked
+ *                                         for on GitHub, and a letter if
+ *                                         there is one (yes; update.c)
+ *   shortcut.<action> = <keys> | none     one of the desk's keys moved:
+ *                                         Super+Return, Ctrl+Alt+t (the
+ *                                         actions are shortcuts.h's; see
+ *                                         docs/CONFIGURATION.md)
  *   scale = auto | 1 | 1.25 | 1.5 | 2     how big things on the desk are:
  *                                         pixels to a point (DESK_SCALE,
  *                                         if set, comes first); a display
@@ -12098,8 +15059,63 @@ static void terminal_open(void)
  *   fold_into_drawer = yes | no           a window folded away goes into
  *                                         the drawer, not onto the desk
  *   sound = off | quiet | normal          the desk's sounds
+ *   quiet_when_shared = yes | no          letters come quietly while the
+ *                                         screen is shared or recorded
  *   letter_sound = yes | no               a letter arriving in the post box
  *                                         is heard
+ *   games_tv = flat | tube | cabinet      the TV in the game space
+ *   games_sign = left | lower_left | lower_right   where its board back to ALL APPS
+ *                                         hangs on its wall
+ *   games_vrr = yes | no                  while a game has the screen, the
+ *                                         screen's refresh follows its frames
+ *                                         (where the screen can)
+ *   games_tearing = yes | no              and its frames go up at once when
+ *                                         it asks (tearing, the least wait)
+ *   games_other_screens = desk | dark     the other screens meanwhile
+ *   games_hold_pointer = yes | no         the pointer kept on its screen
+ *   games_talk_key = <key> | off          a push-to-talk key (Caps_Lock,
+ *                                         grave, v...) passed on to chat
+ *                                         programs too while it plays
+ *   games_pad_home = yes | no             a controller's middle button (PS,
+ *                                         Xbox, Home) does what Super+G does
+ *   shelf_order = <the eight shelves>     the bookcase's binders, left to right (and
+ *                                         favourites, all_apps among them if moved)
+ *   shelf_cover.<shelf> = <cover>         what one is bound in (oxblood green
+ *                                         mustard navy black tan grey plum blue red)
+ *   shelf_things = <six>                  the lower board's places: memo calendar
+ *                                         clock plant frame hourglass frame2 frame3
+ *                                         none
+ *   shelf_front = away | forward          as the bookcase is looked at, the post box
+ *                                         and the Control Panel go back into the desk
+ *                                         (as made), or the post box comes forward
+ *   drawer_length = 0.61..1.15            the drawer across, against as made
+ *   drawer_depth = 0.8..1.3               and deep (it comes out as much further)
+ *   console_lid = right | left            the Control Panel's lid, and the dials
+ *                                         over it, at the right (as made) or left
+ *   console_left = <part>                 what is in its left switch's place, and
+ *   console_right = <part>                its right's: wireless bluetooth
+ *                                         keep_awake performance switchboard none
+ *   console_lid_order = <four>            the four on the lid, read left to right,
+ *                                         the top row first: airplane power_save
+ *                                         night display
+ *   console_under_order = <four>          and under it: shut_down restart log_out
+ *                                         suspend
+ *   console_size = compact | standard | large   how big it is made
+ *   console_finish = black | green | navy | grey | oxblood   its case's enamel
+ *   console_wood = walnut | desk          its cheeks and lid: walnut, or the
+ *                                         desk's own wood and stain
+ *   console_at.<part> = <across> <up>     one of its tower's parts put there:
+ *                                         tube battery line volume lamp screen
+ *                                         (units from the tower's middle; all of
+ *                                         them where they fit together, or none);
+ *                                         or of its panel's: left right (the
+ *                                         switches' places) lock sleep, and
+ *                                         lid = <across> (across only)
+ *   console_scale.<part> = 0.60 .. 1.60   how big one of its parts is made: the
+ *                                         tower's six, left right lock sleep,
+ *                                         and the twelve buttons (airplane ..
+ *                                         custom4); a large set is more room
+ *                                         for them, as big as they were
  *   desk_mat = none | green | navy | burgundy | charcoal | cream | #rrggbb | leather
  *              | linoleum | photo | clear a mat on the desk under the windows
  *                                         (none): felt, green leather tooled in
@@ -12107,16 +15123,24 @@ static void terminal_open(void)
  *                                         all the open desk, with pictures under it
  *   desk_mat_photo = /path/to/picture     the picture, for desk_mat = photo, and
  *                                         for a clear mat's whole
+ *   desk_mat_out = yes | no               the mat out on the desk (yes), or rolled up
+ *                                         in its leather case in the drawer, which
+ *                                         is what does it (thing-matcase.c)
  *   desk_mat_size = small | medium | large | full, or 0% to 100%
  *                                         how much of the desk it covers (medium)
  *   desk_mat_under = free | whole         under a clear mat: prints laid where
  *                                         you like ($XDG_CONFIG_HOME/desk/desk-mat),
  *                                         or desk_mat_photo all over it (free)
- *   desk_wood = walnut | oak | cherry | maple | ebony
+ *   desk_wood = walnut | oak | cherry | maple | ebony | metal | plastic | stone
  *                                         what the desk is made of (walnut)
  *   desk_stain = natural | honey | brown | dark | grey
  *                                         over the desk's wood (natural); ebony
- *                                         is not stained brown or dark
+ *                                         is not stained brown or dark; a desk not
+ *                                         of timber in its finish instead (the stain
+ *                                         in its place): steel brass copper
+ *                                         black_steel zinc, white mustard terracotta
+ *                                         black grey, white_marble travertine
+ *                                         brown_marble black_marble concrete
  *   binder_ink = faded | normal | dark | darkest, or 0 to 1
  *                                         how dark the binders' labels are
  *                                         typed (normal)
@@ -12148,6 +15172,9 @@ static void terminal_open(void)
  *                                         the fingers do (no)
  *   natural_scrolling_mouse = yes | no    a mouse: the page goes the way the
  *                                         wheel turns (no)
+ *   touchpad_gestures = yes | no          a touchpad: three fingers are a hand on
+ *                                         what is under the pointer, four go to the
+ *                                         drawer and the looks round (yes)
  *   left_handed = yes | no                mice and touchpads: the buttons
  *                                         the other way round (no)
  *   pointer_speed = slow | normal | fast  or libinput's -1 to 1 (normal)
@@ -12216,31 +15243,104 @@ static char *conf_trim(char *s)
 	return s;
 }
 
+/* A key's name in shell.conf (shortcut.*) to its keysym in lower case:
+ * xkbcommon's names, in any case, and Enter and Esc as people say them.
+ * Shift+Tab is Tab with Shift held, whatever the keymap calls it. 0 for
+ * no such key. */
+static uint32_t key_named(const char *name)
+{
+	if (!strcasecmp(name, "Enter")) {
+		name = "Return";
+	} else if (!strcasecmp(name, "Esc")) {
+		name = "Escape";
+	}
+	xkb_keysym_t k = xkb_keysym_from_name(name, XKB_KEYSYM_CASE_INSENSITIVE);
+	if (k == XKB_KEY_ISO_Left_Tab) {
+		k = XKB_KEY_Tab;
+	}
+	return k == XKB_KEY_NoSymbol ? 0 : xkb_keysym_to_lower(k);
+}
+
 static void shell_conf_defaults(struct shell_conf *c)
 {
 	for (int i = 0; i < DESK_STD_COUNT; i++) {
 		desk_apps_set_std(i, "");
 	}
 	c->paper_all = true;
+	c->remember_places = true;
 	c->throw_closed = true;
 	c->corner_hover = true;
+	c->corner_style = CORNER_ROLLED;
+	desk_shortcuts_defaults(&c->keys, key_named);
+	c->super_bookcase = true;
+	c->update_check = true;
+	/* one desk to begin with, the others asked for in Shell Settings (2026-12-19) */
+	c->desks = 1;
 	c->scale = 0.0;
 	c->motion = 1.0;
 	c->bounce = 1.0;
+	c->games_tv = DESK_GS_TV_FLAT;
+	c->games_sign = DESK_GS_SIGN_LEFT;
+	c->games_vrr = true;
+	c->games_tearing = true;
+	c->games_dark_others = false;
+	c->games_hold = false;
+	c->games_talk[0] = '\0';
+	c->games_pad_home = true;
+	c->back[0] = DESK_BACK_CONSOLE;
+	c->back[1] = DESK_BACK_CLOCK;
+	c->back[2] = DESK_BACK_POST;
+	c->back_plate = -1;
+	for (int i = 0; i < DESK_SHELF_COUNT; i++) {
+		c->books[i] = i;
+	}
+	for (int i = 0; i <= DESK_SHELF_COUNT; i++) {
+		c->covers[i] = -1;
+	}
+	c->drawer_len = 1.0;
+	c->drawer_deep = 1.0;
+	desk_console_layout_made(&c->console);
+	memset(&c->console_words, 0, sizeof c->console_words);
+	for (int k = 0; k < DESK_CC_CUSTOMS; k++) {
+		c->console_desk[k] = -1;
+		c->console_run[k][0] = '\0';
+	}
+	for (int k = 0; k < DESK_CC_CUSTOM_SWS; k++) {
+		c->console_on[k][0] = c->console_off[k][0] = '\0';
+	}
+	for (int i = 0; i < DESK_LOWER_COUNT; i++) {
+		c->things[i] = i < 3 ? i + 1 : -1;
+	}
+	c->shelf_front = DESK_SHELF_FRONT_AWAY;
+	c->book_fav_at = 0;
+	c->book_book_at = DESK_SHELF_COUNT + 1;
 	c->clock_12h = false;
+	c->clock_case = DESK_CKC_BAKELITE;
+	c->clock_display = DESK_CKD_RED;
+	memcpy(c->clock_keys, DESK_CKK_MADE, sizeof c->clock_keys);
+	c->clock_seconds = true;
+	c->clock_colon = true;
+	for (int i = 0; i < DESK_CLOCK_TOWNS; i++) {
+		snprintf(c->clock_world[i], sizeof c->clock_world[i], "%s", DESK_CK_TOWN_MADE[i]);
+	}
 	c->binder_ink = 0.4;
 	snprintf(c->desk_mat, sizeof c->desk_mat, "none");
+	c->desk_mat_out = true;
 	c->desk_mat_photo[0] = '\0';
 	c->desk_mat_size = DESK_MAT_MEDIUM;
 	c->desk_mat_under = DESK_MAT_UNDER_FREE;
 	c->desk_wood = DESK_WOOD_WALNUT;
+	c->lamp = DESK_LAMP_RIGHT;
+	c->allapps_at = NAN;
 	c->desk_stain = DESK_STAIN_NATURAL;
+	c->door[0] = c->door[1] = c->door[2] = 0;
 	snprintf(c->language, sizeof c->language, "auto");
 	c->drawer_closes = true;
 	c->take_sheet = true;
 	c->fold_drawer = false;
 	c->sound = 1.0;
 	c->letter_sound = true;
+	c->quiet_when_shared = true;
 	c->night = 1.0;
 	c->termites = false;
 	c->termites_wait = 60;
@@ -12260,6 +15360,7 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->lock_screen_off = true;
 	c->tap_click = true;
 	c->natural_scroll = false;
+	c->pad_gestures = true;
 	c->natural_wheel = false;
 	c->left_handed = false;
 	c->pointer_speed = 0.0;
@@ -12273,6 +15374,54 @@ static void shell_conf_defaults(struct shell_conf *c)
 /* The settings that are not yes or no. False if the key is not one. */
 static bool conf_other(struct shell_conf *c, const char *path, const char *key, const char *val)
 {
+	if (!strcmp(key, "corner_style")) {
+		if (!strcmp(val, "rolled") || !strcmp(val, "simple") || !strcmp(val, "classic")) {
+			c->corner_style = !strcmp(val, "simple") ? CORNER_SIMPLE
+				: !strcmp(val, "classic") ? CORNER_CLASSIC : CORNER_ROLLED;
+		} else {
+			wlr_log(WLR_ERROR, "%s: corner_style is rolled, simple or classic, not \"%s\"", path,
+				val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "desks")) {
+		int n = atoi(val);
+		if (n >= 1 && n <= DESKS_MAX) {
+			c->desks = n;
+		} else {
+			wlr_log(WLR_ERROR, "%s: desks is 1 to %d, not \"%s\"", path, DESKS_MAX, val);
+		}
+		return true;
+	}
+	if (!strncmp(key, "shortcut.", 9)) {
+		/* one of the desk's keys moved (PR #8): the last line said wins */
+		int took;
+		const char *bad = desk_shortcut_set(&c->keys, key + 9, val, key_named, &took);
+		if (bad) {
+			wlr_log(WLR_ERROR, "%s: %s = %s: %s; left as it was", path, key, val, bad);
+		} else if (took >= 0) {
+			wlr_log(WLR_INFO, "%s: %s = %s, taken from shortcut.%s, which has no keys now",
+				path, key, val, desk_shortcut_name(took));
+		} else if (took == -2) {
+			wlr_log(WLR_INFO, "%s: %s = %s, taken from a launch line, which is gone", path, key, val);
+		}
+		return true;
+	}
+	if (!strncmp(key, "launch.", 7)) {
+		/* a program started by keys of your own (2026-12-16): the last line said wins, as above */
+		int took;
+		const char *bad = desk_launch_set(&c->keys, key + 7, val, key_named, &took);
+		if (bad) {
+			wlr_log(WLR_ERROR, "%s: %s = %s: %s; left out", path, key, val, bad);
+		} else if (took >= 0) {
+			wlr_log(WLR_INFO, "%s: %s = %s, taken from shortcut.%s, which has no keys now",
+				path, key, val, desk_shortcut_name(took));
+		} else if (took == -2) {
+			wlr_log(WLR_INFO, "%s: %s = %s, in place of an earlier launch line with those keys", path,
+				key, val);
+		}
+		return true;
+	}
 	if (!strcmp(key, "termites_wait")) {
 		int sec = atoi(val);
 		if (sec == 30 || sec == 60 || sec == 120 || sec == 300) {
@@ -12351,16 +15500,54 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		}
 		return true;
 	}
+	if (!strcmp(key, "door") || !strcmp(key, "door_colour") || !strcmp(key, "door_wall")) {
+		/* the front door as chosen */
+		int which = !strcmp(key, "door") ? 0 : !strcmp(key, "door_wall") ? 2 : 1;
+		if (!desk_door_parse(which, val, &c->door[which])) {
+			wlr_log(WLR_ERROR, "%s: %s is %s, not \"%s\"", path, key, which == 0
+				? "glazed, panelled, planks or flush" : which == 1
+				? "walnut, oak, green, blue, red, white, black or grey"
+				: "brick, white_brick, stone, plaster, boards or concrete", val);
+		}
+		return true;
+	}
 	if (!strcmp(key, "desk_wood")) {
 		if (!desk_wood_parse(val, &c->desk_wood)) {
-			wlr_log(WLR_ERROR, "%s: desk_wood is walnut, oak, cherry, maple or ebony, not \"%s\"",
+			wlr_log(WLR_ERROR, "%s: desk_wood is walnut, oak, cherry, maple, ebony, metal, plastic or "
+				"stone, not \"%s\"",
 				path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "allapps_at")) {
+		char *end = NULL;
+		double v = strtod(val, &end);
+		if (!strcasecmp(val, "made")) {
+			c->allapps_at = NAN;
+		} else if (end != val && isfinite(v)) {
+			c->allapps_at = v < -16.0 ? -16.0 : v > 16.0 ? 16.0 : v;
+		} else {
+			wlr_log(WLR_ERROR, "%s: allapps_at is made or a number from -16 to 16, not \"%s\"", path,
+				val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "lamp")) {
+		if (!strcasecmp(val, "right")) {
+			c->lamp = DESK_LAMP_RIGHT;
+		} else if (!strcasecmp(val, "left")) {
+			c->lamp = DESK_LAMP_LEFT;
+		} else if (!strcasecmp(val, "middle")) {
+			c->lamp = DESK_LAMP_MIDDLE;
+		} else {
+			wlr_log(WLR_ERROR, "%s: lamp is right, left or middle, not \"%s\"", path, val);
 		}
 		return true;
 	}
 	if (!strcmp(key, "desk_stain")) {
 		if (!desk_stain_parse(val, &c->desk_stain)) {
-			wlr_log(WLR_ERROR, "%s: desk_stain is natural, honey, brown, dark or grey, not \"%s\"",
+			wlr_log(WLR_ERROR, "%s: desk_stain is natural, honey, brown, dark or grey (or a finish: "
+				"steel, brass, ... concrete), not \"%s\"",
 				path, val);
 		}
 		return true;
@@ -12399,6 +15586,425 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 			wlr_log(WLR_ERROR, "%s: night_strength is light, normal, strong or strongest, "
 				"not \"%s\"", path, val);
 		}
+		return true;
+	}
+	if (!strcmp(key, "back")) {
+		/* the three at the back, left to right: each once, or as the desk was made; and among them,
+		 * where it is not last, the ALL APPS plate (2026-12-22: all_apps -- those to its right
+		 * move over for it) */
+		int got[3], n = 0, seen = 0, plate = -1;
+		char buf[96];
+		snprintf(buf, sizeof buf, "%s", val);
+		char *save = NULL;
+		for (char *w = strtok_r(buf, " \t,", &save); w; w = strtok_r(NULL, " \t,", &save)) {
+			if (!strcasecmp(w, "all_apps") || !strcasecmp(w, "allapps")) {
+				if (plate >= 0) {
+					n = -1;
+					break;
+				}
+				plate = n;
+				continue;
+			}
+			int k = !strcasecmp(w, "console") ? DESK_BACK_CONSOLE : !strcasecmp(w, "clock")
+				? DESK_BACK_CLOCK : !strcasecmp(w, "post") ? DESK_BACK_POST : -1;
+			if (k < 0 || n >= 3 || (seen >> k & 1)) {
+				n = -1;
+				break;
+			}
+			seen |= 1 << k;
+			got[n++] = k;
+		}
+		if (n == 3) {
+			memcpy(c->back, got, sizeof got);
+			c->back_plate = plate;
+		} else {
+			wlr_log(WLR_ERROR, "%s: back is console, clock and post in some order, all_apps among them or "
+				"not, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_lid")) {
+		if (!strcasecmp(val, "left") || !strcasecmp(val, "right")) {
+			c->console.lid_left = !strcasecmp(val, "left");
+		} else {
+			wlr_log(WLR_ERROR, "%s: console_lid is left or right, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_left") || !strcmp(key, "console_right")) {
+		int m;
+		if (desk_console_part_parse(val, &m)) {
+			c->console.place[key[8] == 'r'] = m;
+		} else {
+			wlr_log(WLR_ERROR, "%s: %s is wireless, bluetooth, keep_awake, performance, "
+				"switchboard, custom1, custom2 or none, not \"%s\"", path, key, val);
+		}
+		return true;
+	}
+	if (!strncmp(key, "console_custom", 14) || !strncmp(key, "console_switch", 14)) {
+		/* the user's own (2026-12-13): console_custom<1..4>.word, .sign, .cap, .desk, .run;
+		 * console_switch<1..2>.word, .lamp, .on, .off */
+		bool sw = key[8] == 's';
+		int k = key[14] - '1';
+		const char *what = key[15] == '.' ? key + 16 : "";
+		if (k < 0 || k >= (sw ? DESK_CC_CUSTOM_SWS : DESK_CC_CUSTOMS)) {
+			wlr_log(WLR_ERROR, "%s: %s: there is no such one of the user's own on the Control "
+				"Panel (custom1 .. custom4, switch1 .. switch2)", path, key);
+		} else if (!strcmp(what, "word")) {
+			snprintf(sw ? c->console_words.toggle[k] : c->console_words.button[k], DESK_CC_WORD,
+				"%s", val);
+		} else if (!sw && !strcmp(what, "sign")) {
+			if (!desk_console_sign_parse(val, &c->console_words.sign[k])) {
+				wlr_log(WLR_ERROR, "%s: %s is a sign (play, note, star, heart, home, mail, globe, "
+					"terminal, camera, microphone, bell, gear, folder, game, 1 .. 4, power, "
+					"restart, log_out, suspend, lock, sleep, airplane, leaf, night, display or "
+					"none), not \"%s\"", path, key, val);
+			}
+		} else if (!strcmp(what, sw ? "lamp" : "cap")) {
+			if (!desk_console_lens_parse(val, sw ? &c->console.lamp[k] : &c->console.cap[k])) {
+				wlr_log(WLR_ERROR, "%s: %s is white, amber, green, blue or red, not \"%s\"", path,
+					key, val);
+			}
+		} else if (!sw && !strcmp(what, "desk")) {
+			int sc = -1;
+			for (int a = 0; a < DESK_SC_COUNT; a++) {
+				if (desk_shortcut_name(a) && !strcasecmp(val, desk_shortcut_name(a))) {
+					sc = a;
+				}
+			}
+			if (sc < 0 && strcasecmp(val, "none")) {
+				wlr_log(WLR_ERROR, "%s: %s is one of the desk's keys as shell.conf names them "
+					"(terminal, bookcase, camera, ...), not \"%s\"", path, key, val);
+			}
+			c->console_desk[k] = sc;
+		} else if (!sw && !strcmp(what, "run")) {
+			snprintf(c->console_run[k], sizeof c->console_run[k], "%s", val);
+		} else if (sw && (!strcmp(what, "on") || !strcmp(what, "off"))) {
+			snprintf(what[1] == 'n' ? c->console_on[k] : c->console_off[k], sizeof c->console_on[k],
+				"%s", val);
+		} else {
+			wlr_log(WLR_ERROR, "%s: %s: not something of the user's own on the Control Panel "
+				"(%s)", path, key, sw ? "word, lamp, on, off" : "word, sign, cap, desk, run");
+		}
+		return true;
+	}
+	if (!strncmp(key, "console_scale.", 14)) {
+		/* (2026-12-13) how big one of its parts is made, times as made (console-parts.h) */
+		int part = -1;
+		for (int k = 0; k < DESK_CCZ_COUNT; k++) {
+			if (!strcasecmp(key + 14, DESK_CCZ_NAMES[k])) {
+				part = k;
+			}
+		}
+		double z = 0.0;
+		if (part < 0 || sscanf(val, "%lf", &z) != 1 || !isfinite(z) || z < DESK_CCZ_MIN - 1e-9
+			|| z > DESK_CCZ_MAX + 1e-9) {
+			wlr_log(WLR_ERROR, "%s: %s is how big one of the Control Panel's parts is made, from %.2f to "
+				"%.2f times as it was made, not \"%s\"", path, key, DESK_CCZ_MIN, DESK_CCZ_MAX, val);
+		} else {
+			int pc = (int)lround(z * 100.0);
+			c->console.scale[part] = pc == 100 ? 0 : pc;
+		}
+		return true;
+	}
+	if (!strncmp(key, "console_at.", 11)) {
+		/* one of the tower's parts put somewhere: across and up the tower from its middle, in its
+		 * own units (console-parts.h); or one of the panel's, across and up the panel -- the lid
+		 * across it only, which it runs the height of (2026-12-13) */
+		int part = -1, ppart = -1;
+		for (int k = 0; k < DESK_CCT_COUNT; k++) {
+			if (!strcasecmp(key + 11, DESK_CCT_NAMES[k])) {
+				part = k;
+			}
+		}
+		for (int k = 0; k < DESK_CCN_COUNT; k++) {
+			if (!strcasecmp(key + 11, DESK_CCN_NAMES[k])) {
+				ppart = k;
+			}
+		}
+		double u = 0.0, sv = 0.0;
+		int n = sscanf(val, "%lf %lf", &u, &sv);
+		if (ppart == DESK_CCN_LID) {
+			if (n < 1 || !isfinite(u) || fabs(u) > 5.0) {
+				wlr_log(WLR_ERROR, "%s: console_at.lid is how far across the panel the lid is put, "
+					"one number, not \"%s\"", path, val);
+			} else {
+				c->console.pat_set |= 1 << ppart;
+				c->console.pat_u[ppart] = (int)lround(u * 100.0);
+				c->console.pat_s[ppart] = 0;
+			}
+		} else if (ppart >= 0) {
+			if (n != 2 || !isfinite(u) || !isfinite(sv) || fabs(u) > 5.0 || fabs(sv) > 2.0) {
+				wlr_log(WLR_ERROR, "%s: %s is one of the Control Panel's (left, right, lock, sleep) "
+					"put across and up its panel, two numbers, not \"%s\"", path, key, val);
+			} else {
+				c->console.pat_set |= 1 << ppart;
+				c->console.pat_u[ppart] = (int)lround(u * 100.0);
+				c->console.pat_s[ppart] = (int)lround(sv * 100.0);
+			}
+		} else if (part < 0 || n != 2 || !isfinite(u) || !isfinite(sv)
+			|| fabs(u) > 5.0 || fabs(sv) > 2.0) {
+			wlr_log(WLR_ERROR, "%s: %s is a part of the Control Panel's tower (tube, battery, line, "
+				"volume, lamp, screen) put across and up it, two numbers (and panel, put on the "
+				"panel instead), not \"%s\"", path, key, val);
+		} else {
+			c->console.at_set |= 1 << part;
+			c->console.at_u[part] = (int)lround(u * 100.0);
+			c->console.at_s[part] = (int)lround(sv * 100.0);
+			/* (2026-12-13) and on the panel instead,
+			 * across and up it: a third word, panel */
+			if (strstr(val, "panel")) {
+				c->console.at_panel |= 1 << part;
+			} else {
+				c->console.at_panel &= ~(1 << part);
+			}
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_style")) {
+		/* (2026-12-16) the Control Panel as made, or as v0.1 had it */
+		if (!strcmp(val, "classic") || !strcmp(val, "made")) {
+			c->console.classic = !strcmp(val, "classic");
+		} else {
+			wlr_log(WLR_ERROR, "%s: console_style is made or classic, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_finish")) {
+		if (!desk_console_finish_parse(val, &c->console.finish)) {
+			wlr_log(WLR_ERROR, "%s: console_finish is black, green, navy, grey or oxblood, not \"%s\"",
+				path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_wood")) {
+		if (!desk_console_wood_parse(val, &c->console.wood)) {
+			wlr_log(WLR_ERROR, "%s: console_wood is walnut or desk, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_size")) {
+		if (!desk_console_size_parse(val, &c->console.size)) {
+			wlr_log(WLR_ERROR, "%s: console_size is compact, standard or large, not \"%s\"",
+				path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "console_lid_order") || !strcmp(key, "console_under_order")) {
+		/* the four places on the lid, or the four under it, read left to right with the top row
+		 * first: each a button (airplane, power_save, night, display, shut_down, restart, log_out,
+		 * suspend, custom1 .. custom4) or none -- a button once at most, and shut_down, restart
+		 * and log_out under the lid only (2026-12-13: any button in any of them) */
+		bool lid = key[8] == 'l';
+		char buf[200];
+		snprintf(buf, sizeof buf, "%s", val);
+		int got[4] = { -1, -1, -1, -1 }, n = 0;
+		bool ok = true;
+		char *save = NULL;
+		for (char *t = strtok_r(buf, " ,\t", &save); t; t = strtok_r(NULL, " ,\t", &save)) {
+			int b = strcasecmp(t, "none") ? desk_console_button_parse(t) : -1;
+			bool twice = false;
+			for (int j = 0; j < n; j++) {
+				twice |= b >= 0 && got[j] == b;
+			}
+			if (n == 4 || (b < 0 && strcasecmp(t, "none")) || twice || (lid && (b == DESK_CC_PW_OFF
+				|| b == DESK_CC_PW_BOOT || b == DESK_CC_PW_OUT))) {
+				ok = false;
+				break;
+			}
+			got[n++] = b;
+		}
+		if (ok && n == 4) {
+			memcpy(lid ? c->console.lid : c->console.under, got, sizeof got);
+		} else {
+			wlr_log(WLR_ERROR, "%s: %s is four of airplane, power_save, night, display, %ssuspend, "
+				"custom1 .. custom4 or none, each once, not \"%s\"", path, key,
+				lid ? "" : "shut_down, restart, log_out, ", val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "drawer_length") || !strcmp(key, "drawer_depth")) {
+		/* how long and how deep the drawer is, against how it was made: a number (1 as made), or a
+		 * percentage */
+		char *end = NULL;
+		double v = strtod(val, &end);
+		if (end != val && end && *end == '%') {
+			v /= 100.0;
+		}
+		bool len = key[7] == 'l';
+		double lo = len ? 8.0 / 13.2 : 0.80, hi = len ? 15.2 / 13.2 : 1.30;
+		if (end == val || !(v >= lo - 1e-9 && v <= hi + 1e-9)) {
+			wlr_log(WLR_ERROR, "%s: %s is a number from %.2f to %.2f (1 as the drawer was made), not \"%s\"",
+				path, key, lo, hi, val);
+		} else if (len) {
+			c->drawer_len = v;
+		} else {
+			c->drawer_deep = v;
+		}
+		return true;
+	}
+	if (!strcmp(key, "shelf_front")) {
+		int how;
+		if (desk_shelf_front_parse(val, &how)) {
+			c->shelf_front = how;
+		} else {
+			wlr_log(WLR_ERROR, "%s: shelf_front is away or forward, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "shelf_things")) {
+		/* what stands on the lower board, left to right: its six places (the left end of the left
+		 * bay, where the memo pad, the calendar and the clock were made to stand, the right bay's
+		 * middle and its right end), each one of memo, calendar, clock, plant, frame, hourglass,
+		 * frame2, frame3 (three frames since 12/17) or none; three said are the second to the
+		 * fourth, four said the first four (as the board had them before it had six) */
+		static const char *const NAME[DESK_LOWER_COUNT] = { "memo", "calendar", "clock", "plant", "frame",
+			"hourglass", "frame2", "frame3" };
+		int got[DESK_LOWER_PLACES], n = 0;
+		unsigned seen = 0;
+		char buf[160];
+		snprintf(buf, sizeof buf, "%s", val);
+		char *save = NULL;
+		for (char *w = strtok_r(buf, " \t,", &save); w; w = strtok_r(NULL, " \t,", &save)) {
+			int k = !strcasecmp(w, "none") ? -1 : -2;
+			for (int t = 0; t < DESK_LOWER_COUNT; t++) {
+				k = !strcasecmp(w, NAME[t]) || (t == DESK_LOWER_FRAME && !strcasecmp(w, "photo"))
+					|| (t == DESK_LOWER_FRAME2 && !strcasecmp(w, "photo2"))
+					|| (t == DESK_LOWER_FRAME3 && !strcasecmp(w, "photo3")) ? t : k;
+			}
+			if (k == -2 || (k >= 0 && (seen >> k & 1u)) || n == DESK_LOWER_PLACES) {
+				n = -1;
+				break;
+			}
+			if (k >= 0) {
+				seen |= 1u << k;
+			}
+			got[n++] = k;
+		}
+		if (n == 3 || n == 4 || n == DESK_LOWER_PLACES) {
+			for (int t = 0; t < DESK_LOWER_COUNT; t++) {
+				c->things[t] = -1;
+			}
+			for (int i = 0; i < n; i++) {
+				if (got[i] >= 0) {
+					c->things[got[i]] = n == 3 ? i + 1 : i;
+				}
+			}
+		} else {
+			wlr_log(WLR_ERROR, "%s: shelf_things is what stands at the lower board's six places, left to "
+				"right (memo, calendar, clock, plant, frame, hourglass, frame2, frame3 or none), not "
+				"\"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "shelf_order") || !strncmp(key, "shelf_cover.", 12)) {
+		/* the binders: the eight shelves in the order they stand, or what one is bound in */
+		static const char *const NAME[DESK_SHELF_COUNT + 1] = { "development", "internet", "office",
+			"graphics", "media", "games", "utilities", "system", "favourites" };
+		if (key[6] == 'o') {
+			/* (and since 2026-12-13, the favourites and
+			 * the book of every program among them where they stand: the favourites first and the
+			 * book last when they are not said) */
+			int got[DESK_SHELF_COUNT], n = 0, at = 0, fav = -1, book = -1;
+			unsigned seen = 0;
+			char buf[200];
+			snprintf(buf, sizeof buf, "%s", val);
+			char *save = NULL;
+			for (char *w = strtok_r(buf, " \t,", &save); w; w = strtok_r(NULL, " \t,", &save)) {
+				if (!strcasecmp(w, "favourites") || !strcasecmp(w, "favorites")) {
+					if (fav >= 0) {
+						n = -1;
+						break;
+					}
+					fav = at++;
+					continue;
+				}
+				if (!strcasecmp(w, "all_apps") || !strcasecmp(w, "allapps") || !strcasecmp(w, "index")) {
+					if (book >= 0) {
+						n = -1;
+						break;
+					}
+					book = at++;
+					continue;
+				}
+				int k = -1;
+				for (int i = 0; i < DESK_SHELF_COUNT; i++) {
+					k = !strcasecmp(w, NAME[i]) ? i : k;
+				}
+				if (k < 0 || (seen >> k & 1u) || n == DESK_SHELF_COUNT) {
+					n = -1;
+					break;
+				}
+				seen |= 1u << k;
+				got[n++] = k;
+				at++;
+			}
+			if (n == DESK_SHELF_COUNT) {
+				memcpy(c->books, got, sizeof got);
+				/* (the one not said where it was made: the favourites in front of the rest, the
+				 * book after them) */
+				if (fav < 0) {
+					fav = 0;
+					book = book >= 0 ? book + 1 : -1;
+				}
+				c->book_fav_at = fav;
+				c->book_book_at = book >= 0 ? book : DESK_SHELF_COUNT + 1;
+			} else {
+				wlr_log(WLR_ERROR, "%s: shelf_order is the eight shelves (development internet office "
+					"graphics media games utilities system) in some order, with favourites and all_apps "
+					"among them if they are not at the two ends, not \"%s\"", path, val);
+			}
+		} else {
+			int k = -1;
+			for (int i = 0; i <= DESK_SHELF_COUNT; i++) {
+				k = !strcasecmp(key + 12, NAME[i]) ? i : k;
+			}
+			if (k < 0 && !strcasecmp(key + 12, "favorites")) {
+				k = DESK_SHELF_COUNT;
+			}
+			int cv = !strcasecmp(val, "made") || !strcasecmp(val, "default") ? -1 : desk_cover_parse(val);
+			if (k < 0 || (cv < 0 && strcasecmp(val, "made") && strcasecmp(val, "default"))) {
+				wlr_log(WLR_ERROR, "%s: %s = %s: not a shelf, or not one of oxblood, green, mustard, navy, "
+					"black, tan, grey, plum, blue, red", path, key, val);
+			} else {
+				c->covers[k] = cv;
+			}
+		}
+		return true;
+	}
+	if (!strcmp(key, "games_other_screens")) {
+		if (strcasecmp(val, "desk") && strcasecmp(val, "dark")) {
+			wlr_log(WLR_ERROR, "%s: games_other_screens is desk or dark, not \"%s\"", path, val);
+		}
+		c->games_dark_others = !strcasecmp(val, "dark");
+		return true;
+	}
+	if (!strcmp(key, "games_talk_key")) {
+		/* a key's name as xkb has it (Caps_Lock, grave, v...), or off */
+		if (!strcasecmp(val, "off") || !strcasecmp(val, "none") || !val[0]) {
+			c->games_talk[0] = '\0';
+		} else if (xkb_keysym_from_name(val, XKB_KEYSYM_CASE_INSENSITIVE) == XKB_KEY_NoSymbol) {
+			wlr_log(WLR_ERROR, "%s: games_talk_key is a key's name (Caps_Lock, grave, v...) or off, not \"%s\"",
+				path, val);
+			c->games_talk[0] = '\0';
+		} else {
+			snprintf(c->games_talk, sizeof c->games_talk, "%s", val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "games_sign")) {
+		int k = desk_gs_sign_parse(val);
+		if (k < 0) {
+			wlr_log(WLR_ERROR, "%s: games_sign is left, lower_left or lower_right, not \"%s\"", path, val);
+		}
+		c->games_sign = k < 0 ? DESK_GS_SIGN_LEFT : k;
+		return true;
+	}
+	if (!strcmp(key, "games_tv")) {
+		if (strcasecmp(val, "flat") && strcasecmp(val, "tube") && strcasecmp(val, "cabinet")) {
+			wlr_log(WLR_ERROR, "%s: games_tv is flat, tube or cabinet, not \"%s\"", path, val);
+		}
+		c->games_tv = desk_gs_tv_parse(val);
 		return true;
 	}
 	if (!strcmp(key, "camera_bounce")) {
@@ -12485,6 +16091,74 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 			c->clock_12h = false;
 		} else {
 			wlr_log(WLR_ERROR, "%s: clock is 24h or 12h, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	/* the clock put together otherwise (2026-12-16, clock-parts.h) */
+	if (!strcmp(key, "clock_case") || !strcmp(key, "clock_display")) {
+		bool cs = !strcmp(key, "clock_case");
+		int v = cs ? desk_ck_name(val, DESK_CKC_NAMES, DESK_CKC_COUNT, -1)
+			: desk_ck_name(val, DESK_CKD_NAMES, DESK_CKD_COUNT, -1);
+		if (v < 0) {
+			wlr_log(WLR_ERROR, "%s: %s is %s, not \"%s\"", path, key, cs ? "bakelite, teak, aluminium or ivory"
+				: "red, amber, green, blue or vfd", val);
+		} else if (cs) {
+			c->clock_case = v;
+		} else {
+			c->clock_display = v;
+		}
+		return true;
+	}
+	if (!strcmp(key, "clock_keys")) {
+		if (!desk_ck_keys_parse(val, c->clock_keys)) {
+			wlr_log(WLR_ERROR, "%s: clock_keys is four of clock, day, media, pc, world and timer, each once, "
+				"not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "clock_seconds") || !strcmp(key, "clock_colon")) {
+		bool sec = !strcmp(key, "clock_seconds");
+		bool on = !strcasecmp(val, sec ? "on" : "blink") || !strcasecmp(val, "yes") || !strcmp(val, "1")
+			|| !strcasecmp(val, "true");
+		bool off = !strcasecmp(val, sec ? "off" : "steady") || !strcasecmp(val, "no") || !strcmp(val, "0")
+			|| !strcasecmp(val, "false");
+		if (!on && !off) {
+			wlr_log(WLR_ERROR, "%s: %s is %s, not \"%s\"", path, key, sec ? "on or off" : "blink or steady", val);
+		} else if (sec) {
+			c->clock_seconds = on;
+		} else {
+			c->clock_colon = on;
+		}
+		return true;
+	}
+	if (!strcmp(key, "clock_world")) {
+		/* three towns (clock-parts.h's, or zones of the system's own) */
+		char got[DESK_CLOCK_TOWNS][96];
+		int n = 0;
+		bool ok = true;
+		for (const char *p = val; *p && ok;) {
+			while (*p == ' ' || *p == '\t' || *p == ',') {
+				p++;
+			}
+			if (!*p) {
+				break;
+			}
+			size_t len = strcspn(p, " \t,");
+			char name[16], zone[96];
+			if (n == DESK_CLOCK_TOWNS || !desk_ck_town(p, len, name, sizeof name, zone, sizeof zone)
+				|| len >= sizeof got[0]) {
+				ok = false;
+				break;
+			}
+			memcpy(got[n], p, len);
+			got[n++][len] = '\0';
+			p += len;
+		}
+		if (!ok || n != DESK_CLOCK_TOWNS) {
+			wlr_log(WLR_ERROR, "%s: clock_world is three towns (new_york london tokyo, or zones such as "
+				"America/Halifax), not \"%s\"", path, val);
+		} else {
+			memcpy(c->clock_world, got, sizeof got);
 		}
 		return true;
 	}
@@ -12623,6 +16297,12 @@ static void shell_conf_load(struct shell_conf *c)
 		shell_conf_read_file(c, path);
 		c->reading_own = false;
 	}
+	/* where the ALL APPS plate lies along the back: where back says, among the three; or, put somewhere
+	 * along it by a desk of 12/19 to 12/22 (allapps_at), before the first of them standing to its right
+	 * as they were made to stand; or last, as made */
+	if (c->back_plate < 0) {
+		c->back_plate = isnan(c->allapps_at) ? 3 : desk_back_plate_for(c->back, c->allapps_at);
+	}
 	/* a stain not made for the wood (desk_stain_offered): natural, as the
 	 * desk is drawn, so that it is no change to trace the room again for */
 	if (!desk_stain_offered(c->desk_wood, c->desk_stain)) {
@@ -12637,8 +16317,11 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 	if (!f) {
 		return;
 	}
-	char line[512];
-	while (fgets(line, sizeof line, f)) {
+	/* (a line as long as it is: a command on one of the user's own on the Control Panel runs long, and
+	 * the rest of one cut short would have been read as a line of its own) */
+	char *line = NULL;
+	size_t line_cap = 0;
+	while (getline(&line, &line_cap, f) > 0) {
 		char *s = conf_trim(line);
 		if (!*s || *s == '#') {
 			continue;
@@ -12664,6 +16347,15 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			c->throw_closed = b;
 		} else if (!strcmp(key, "corner_on_hover")) {
 			c->corner_hover = b;
+		} else if (!strcmp(key, "corner_simple")) {
+			/* (what corner_style = simple was called for a night) */
+			c->corner_style = b ? CORNER_SIMPLE : CORNER_ROLLED;
+		} else if (!strcmp(key, "super_opens_bookcase")) {
+			c->super_bookcase = b;
+		} else if (!strcmp(key, "update_check")) {
+			c->update_check = b;
+		} else if (!strcmp(key, "desk_mat_out")) {
+			c->desk_mat_out = b;
 		} else if (!strcmp(key, "drawer_closes")) {
 			c->drawer_closes = b;
 		} else if (!strcmp(key, "take_sheet")) {
@@ -12680,6 +16372,18 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			c->termites_keep = b;
 		} else if (!strcmp(key, "letter_sound")) {
 			c->letter_sound = b;
+		} else if (!strcmp(key, "quiet_when_shared")) {
+			c->quiet_when_shared = b;
+		} else if (!strcmp(key, "remember_places")) {
+			c->remember_places = b;
+		} else if (!strcmp(key, "games_vrr")) {
+			c->games_vrr = b;
+		} else if (!strcmp(key, "games_tearing")) {
+			c->games_tearing = b;
+		} else if (!strcmp(key, "games_hold_pointer")) {
+			c->games_hold = b;
+		} else if (!strcmp(key, "games_pad_home")) {
+			c->games_pad_home = b;
 		} else if (!strcmp(key, "lights_at_login")) {
 			c->lights_at_login = b;
 		} else if (!strcmp(key, "auto_rotate")) {
@@ -12701,6 +16405,8 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			c->natural_scroll = b;
 		} else if (!strcmp(key, "natural_scrolling_mouse")) {
 			c->natural_wheel = b;
+		} else if (!strcmp(key, "touchpad_gestures")) {
+			c->pad_gestures = b;
 		} else if (!strcmp(key, "left_handed")) {
 			c->left_handed = b;
 		} else if (!strncmp(key, "paper.", 6) && key[6]
@@ -12712,6 +16418,7 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			wlr_log(WLR_ERROR, "%s: nothing is called \"%s\"", path, key);
 		}
 	}
+	free(line);
 	fclose(f);
 }
 
@@ -12839,6 +16546,9 @@ static void lang_switch(struct desk_server *server, enum desk_lang lang, const c
  * up stays up until the new one is there, as for a new screen. */
 static void relight_begin(struct desk_server *server);
 static void relight_end(struct desk_server *server);
+static void clock_face_apply(struct desk_server *server);
+static void overlay_update(struct desk_server *server, bool force);
+static void windows_keep_off_tray(struct desk_server *server);
 
 /* The desk made of the wood Shell Settings says, to be traced in. */
 static void wood_apply(struct desk_server *server)
@@ -12847,7 +16557,30 @@ static void wood_apply(struct desk_server *server)
 	desk_set_wood(c->desk_wood, c->desk_stain);
 	server->wood_now = c->desk_wood;
 	server->stain_now = c->desk_stain;
-	wlr_log(WLR_INFO, "the desk is of another wood now: the room is traced again");
+	desk_set_lamp(c->lamp);
+	server->lamp_now = c->lamp;
+	desk_set_back(c->back, c->back_plate);
+	memcpy(server->back_now, c->back, sizeof server->back_now);
+	server->back_plate_now = c->back_plate;
+	desk_set_books(c->books, c->covers);
+	memcpy(server->books_now, c->books, sizeof server->books_now);
+	memcpy(server->covers_now, c->covers, sizeof server->covers_now);
+	desk_set_book_ends(c->book_fav_at, c->book_book_at);
+	server->book_ends_now[0] = c->book_fav_at;
+	server->book_ends_now[1] = c->book_book_at;
+	desk_set_shelf_things(c->things);
+	memcpy(server->things_now, c->things, sizeof server->things_now);
+	desk_set_shelf_front(c->shelf_front);
+	server->shelf_front_now = c->shelf_front;
+	desk_set_drawer(13.2 * c->drawer_len, c->drawer_deep);
+	server->drawer_len_now = c->drawer_len;
+	server->drawer_deep_now = c->drawer_deep;
+	desk_set_console(&c->console);
+	server->console_now = c->console;
+	desk_set_clock_case(c->clock_case);
+	server->clock_case_now = c->clock_case;
+	wlr_log(WLR_INFO, "the desk is of another wood, what stands at its back has moved, or the binders "
+		"have: the room is traced again");
 }
 
 static void gfx_switch(struct desk_server *server)
@@ -12874,7 +16607,7 @@ static void gfx_switch(struct desk_server *server)
  * nowhere -- no installer's look (a live USB, a build of one's own) and no
  * Shell Settings -- by graphics built into the processor, or a virtual
  * machine's, Medium: what is smooth on a desktop's card is heavy on them
- * (2026-11-16, the owner on real machines; desk-index --suggest has the
+ * (2026-11-16, on real machines; desk-index --suggest has the
  * same). */
 static int gfx_unchosen(const struct desk_server *server)
 {
@@ -12914,6 +16647,12 @@ static void shell_conf_poll(struct desk_server *server)
 	if (!first && c->auto_rotate != rotate_was) {
 		orient_switched(server);
 	}
+	/* what is written on the user's own on the Control Panel: drawn over the set, nothing traced
+	 * again for it */
+	if (desk_console_set_words(&c->console_words) && !first) {
+		paint_console(server);
+		server_schedule_frames(server);
+	}
 	if (!first && c->night != night_was && server->cc_night) {
 		struct desk_output *no;
 		wl_list_for_each(no, &server->outputs, link) {
@@ -12926,6 +16665,20 @@ static void shell_conf_poll(struct desk_server *server)
 	desk_sound_set_level(c->sound);
 	enum desk_lang lang = desk_lang_parse(c->language);
 	g_bounce = c->bounce;
+	/* (where the plate to the shelf lies along the back is the room's since 2026-12-22: what
+	 * stands moves over for it -- back, wood_apply -- and it is traced again for it) */
+	if (server->gs_tv != c->games_tv || server->gs_sign != c->games_sign) {
+		server->gs_tv = c->games_tv;
+		server->gs_sign = c->games_sign;
+		/* (its board, and where everything on it is, with it; and where its board back hangs) */
+		desk_gs_set_look(server->gs_tv);
+		desk_gs_set_sign_place(server->gs_sign);
+		if (!first) {
+			/* (the first time, before there are screens to draw on) */
+			paint_games(server);
+			server_schedule_frames(server);
+		}
+	}
 	/* how much is drawn: before the first room is traced, at the level it
 	 * is to be traced at */
 	int want = gfx_wanted(server);
@@ -12939,6 +16692,28 @@ static void shell_conf_poll(struct desk_server *server)
 		desk_set_wood(c->desk_wood, c->desk_stain);
 		server->wood_now = c->desk_wood;
 		server->stain_now = c->desk_stain;
+		desk_set_lamp(c->lamp);
+		server->lamp_now = c->lamp;
+		desk_set_back(c->back, c->back_plate);
+		memcpy(server->back_now, c->back, sizeof server->back_now);
+		server->back_plate_now = c->back_plate;
+		desk_set_books(c->books, c->covers);
+		memcpy(server->books_now, c->books, sizeof server->books_now);
+		memcpy(server->covers_now, c->covers, sizeof server->covers_now);
+		desk_set_book_ends(c->book_fav_at, c->book_book_at);
+		server->book_ends_now[0] = c->book_fav_at;
+		server->book_ends_now[1] = c->book_book_at;
+		desk_set_shelf_things(c->things);
+		memcpy(server->things_now, c->things, sizeof server->things_now);
+		desk_set_shelf_front(c->shelf_front);
+		server->shelf_front_now = c->shelf_front;
+		desk_set_drawer(13.2 * c->drawer_len, c->drawer_deep);
+		server->drawer_len_now = c->drawer_len;
+		server->drawer_deep_now = c->drawer_deep;
+		desk_set_console(&c->console);
+		server->console_now = c->console;
+		desk_set_clock_case(c->clock_case);
+		server->clock_case_now = c->clock_case;
 		/* before the first look at what is installed */
 		desk_lang_set(lang);
 		desk_apps_set_language(strcmp(c->language, "auto") ? desk_lang_code(lang) : "");
@@ -12958,7 +16733,18 @@ static void shell_conf_poll(struct desk_server *server)
 	 * itself, the lamp brought down over the room first and the eyes opened
 	 * on the new one after (relight_begin) */
 	bool wood_changed = !first && (c->desk_wood != server->wood_now
-		|| c->desk_stain != server->stain_now);
+		|| c->desk_stain != server->stain_now
+		|| memcmp(c->back, server->back_now, sizeof server->back_now)
+		|| c->back_plate != server->back_plate_now
+		|| c->lamp != server->lamp_now
+		|| memcmp(c->books, server->books_now, sizeof server->books_now)
+		|| memcmp(c->covers, server->covers_now, sizeof server->covers_now)
+		|| c->book_fav_at != server->book_ends_now[0] || c->book_book_at != server->book_ends_now[1]
+		|| memcmp(c->things, server->things_now, sizeof server->things_now)
+		|| c->shelf_front != server->shelf_front_now
+		|| c->drawer_len != server->drawer_len_now || c->drawer_deep != server->drawer_deep_now
+		|| memcmp(&c->console, &server->console_now, sizeof c->console)
+		|| c->clock_case != server->clock_case_now);
 	if (gfx_changed) {
 		if (wood_changed) {
 			relight_end(server);
@@ -12968,8 +16754,12 @@ static void shell_conf_poll(struct desk_server *server)
 	} else if (wood_changed) {
 		relight_begin(server);
 	}
-	struct desk_occasion_conf oc = { c->bday_month, c->bday_day, c->celebrations, c->weather };
+	/* the clock put together as it says (its case is the room's: with the wood) */
+	clock_face_apply(server);
+	struct desk_occasion_conf oc = { c->bday_month, c->bday_day, c->celebrations, c->weather,
+		DESK_DOOR_LOOK(c->door[0], c->door[1], c->door[2]) };
 	desk_occasion_conf(&oc);
+	desk_update_set(c->update_check);
 	if (!first && locked(server)) {
 		paint_lock(server);
 		server_schedule_frames(server);
@@ -13155,6 +16945,7 @@ enum { MAT_ROLL_NONE, MAT_ROLL_UP, MAT_ROLL_OUT };
 
 static bool gfx_flat(void);
 static bool locked(const struct desk_server *server);
+static bool lock_hides(const struct desk_server *server);
 
 /* the same mat but for its size, or the same */
 static bool mat_same_look(const struct desk_mat *a, const struct desk_mat *b)
@@ -13252,8 +17043,26 @@ static void mat_roll_tick(struct desk_server *server)
 	server_schedule_frames(server);
 }
 
+extern const struct desk_thing desk_thing_matcase;
+
+/* The mat as its leather case in the drawer shows it (thing-matcase.c): out on the desk or
+ * rolled up in it, and the colour of its cloth. */
+static struct {
+	bool out;
+	float cloth[3];
+} g_mat_case = { false, { 0.22f, 0.36f, 0.27f } };
+
+bool desk_mat_case_state(float cloth[3])
+{
+	for (int i = 0; i < 3; i++) {
+		cloth[i] = g_mat_case.cloth[i];
+	}
+	return g_mat_case.out;
+}
+
 /* The mat shell.conf asks for, laid (rolled, if roll and it is a change):
- * true when that is not what lay on the desk. */
+ * true when that is not what lay on the desk. Rolled up in its case
+ * (desk_mat_out = no), it is kept as it is and none is laid. */
 static bool mat_apply(struct desk_server *server, const struct shell_conf *c, bool roll)
 {
 	struct desk_mat m = { .size = c->desk_mat_size };
@@ -13275,7 +17084,44 @@ static bool mat_apply(struct desk_server *server, const struct shell_conf *c, bo
 			wlr_log(WLR_ERROR, "desk_mat is photo, but desk_mat_photo names no picture");
 		}
 	}
+	/* the case's cloth: the mat's, a clear sheet's pale, none chosen yet a green one */
+	struct desk_mat shown = m;
+	if (shown.kind == DESK_MAT_NONE) {
+		desk_mat_preset("green", &shown);
+	}
+	bool was_out = g_mat_case.out;
+	float was_cloth[3] = { g_mat_case.cloth[0], g_mat_case.cloth[1], g_mat_case.cloth[2] };
+	for (int i = 0; i < 3; i++) {
+		g_mat_case.cloth[i] = shown.kind == DESK_MAT_CLEAR ? 0.86f : shown.rgb[i];
+	}
+	g_mat_case.out = c->desk_mat_out && m.kind != DESK_MAT_NONE;
+	if ((g_mat_case.out != was_out || memcmp(was_cloth, g_mat_case.cloth, sizeof was_cloth))
+		&& server->desk_w >= 8 && server->drw_n > 0) {
+		/* its picture again (not at the start, before there is a drawer to lay out) */
+		drawer_thing_present(server, &desk_thing_matcase, true);
+	}
+	if (!c->desk_mat_out) {
+		m.kind = DESK_MAT_NONE;   /* rolled up in its case */
+	}
 	return mat_lay(server, &m, roll);
+}
+
+/* The case in the drawer pressed: the mat out of it onto the desk, or rolled up into it,
+ * and kept so in shell.conf -- a green one the first time, when none has been chosen. */
+void desk_mat_case_press(struct desk_server *server)
+{
+	struct shell_conf *c = &server->conf;
+	if (!strcasecmp(c->desk_mat, "none") || !c->desk_mat[0]) {
+		snprintf(c->desk_mat, sizeof c->desk_mat, "green");
+		shell_conf_put("desk_mat", "green");
+		c->desk_mat_out = true;
+	} else {
+		c->desk_mat_out = !c->desk_mat_out;
+	}
+	shell_conf_put("desk_mat_out", c->desk_mat_out ? "yes" : "no");
+	wlr_log(WLR_INFO, "the mat's case: the mat %s", c->desk_mat_out ? "out onto the desk"
+		: "rolled up into it");
+	mat_apply(server, c, true);
 }
 
 /* How much of a print lying at (x, y) points from the middle of the mat r
@@ -13332,7 +17178,7 @@ static bool mat_papers_in_sight(struct desk_server *server, struct desk_mat_pape
 	struct desk_toplevel *view;
 	wl_list_for_each(view, &server->toplevels, link) {
 		int lx, ly;
-		if (nwin < 64 && view->scene_tree && !view->unmanaged
+		if (nwin < 64 && view->scene_tree && !view->unmanaged && view_here(server, view)
 			&& wlr_scene_node_coords(&view->scene_tree->node, &lx, &ly)) {
 			win[nwin++] = (struct wlr_box){ lx, ly, view->outer_w, view->outer_h };
 		}
@@ -13391,6 +17237,27 @@ static bool mat_papers_in_sight(struct desk_server *server, struct desk_mat_pape
  * their file: drawn again when they have changed. Those there when the desk
  * first reads it stay where they lie; one that comes after is laid in sight
  * (mat_papers_in_sight). */
+/* The photos in the frames on the bookcase's lower board, looked for (draw.c
+ * desk_frame_photos_look): one come, gone or changed, the board painted again
+ * if it is in view (its key has their count, desk_frame_photos_gen). */
+#define FRAME_ASKED_S 300.0   /* how long after asking a photo that comes is gone up to be seen */
+
+static void frame_photos_poll(struct desk_server *server)
+{
+	if (!desk_frame_photos_look()) {
+		return;
+	}
+	if (shelf_up(server)) {
+		paint_shelf(server);
+		server_schedule_frames(server);
+	} else if (server->frame_asked > 0 && real_sec() - server->frame_asked_at < FRAME_ASKED_S
+		&& !locked(server) && !server->shelf_moving) {
+		/* the photo asked for, in: up to the bookcase to see it in its frame */
+		shelf_toggle(server);
+	}
+	server->frame_asked = 0;
+}
+
 static void mat_papers_poll(struct desk_server *server)
 {
 	static char had[DESK_MAT_PAPERS_MAX][96];
@@ -13420,6 +17287,7 @@ static void shell_apply_all(struct desk_server *server)
 	motion_set(motion_of(&server->conf));
 	g_bounce = server->conf.bounce;
 	desk_set_clock_12h(server->conf.clock_12h);
+	desks_fit(server);
 	mat_apply(server, &server->conf, true);
 	if (desk_set_binder_ink(server->conf.binder_ink)) {
 		/* the labels typed again: the bookcase's pictures with them */
@@ -14423,8 +18291,8 @@ static struct desk_sheet *parked_sheet_at(struct desk_server *server, double px,
 	struct desk_toplevel *view;
 	wl_list_for_each(view, &server->toplevels, link) {
 		struct desk_sheet *s = &view->sheet;
-		if (!s->in_drawer && sheet_hit(s, x, y)
-			&& !(covered && s->tree && s->tree->node.parent == server->layer_folded)) {
+		if (!s->in_drawer && sheet_hit(s, x, y) && view_here(server, view)
+			&& !(covered && s->tree && in_folded_layer(server, &s->tree->node))) {
 			return s;
 		}
 	}
@@ -15398,7 +19266,7 @@ void views_above_raise(struct desk_server *server)
 {
 	struct desk_toplevel *v;
 	wl_list_for_each_reverse(v, &server->toplevels, link) {
-		if (v->above && v->scene_tree && v->scene_tree->node.parent == server->layer_win) {
+		if (v->above && v->scene_tree && in_win_layer(server, &v->scene_tree->node)) {
 			wlr_scene_node_raise_to_top(&v->scene_tree->node);
 		}
 	}
@@ -15408,7 +19276,7 @@ void views_above_raise(struct desk_server *server)
  * its title changes. */
 static void view_check_above(struct desk_toplevel *view)
 {
-	bool above = view_is_pip(view);
+	bool above = view_is_pip(view) || view->pinned;
 	const struct desk_thing *was = view->thing_want;
 	if (!was || was->by_title) {
 		const struct desk_thing *want = thing_claiming(view, true);
@@ -15432,6 +19300,59 @@ static void view_check_above(struct desk_toplevel *view)
 	}
 }
 
+/* A glass paperweight put on a sheet, or taken off (2026-12-16): weighted, it stays over the other sheets
+ * on its desk (above, as a picture-in-picture is), the paperweight lying over its top left corner and
+ * going where it goes. Not on a sheet on the whole screen. */
+#define WEIGHT_PT 56.0
+
+static void view_weight_show(struct desk_toplevel *view)
+{
+	if (!view->pinned || !view->scene_tree) {
+		if (view->weight) {
+			wlr_scene_node_set_enabled(&view->weight->node, false);
+		}
+		return;
+	}
+	double d = WEIGHT_PT * desk_ui_scale();
+	int side = (int)ceil(d * (1.0 + 2.0 * DESK_WEIGHT_MARGIN));
+	if (!view->weight) {
+		struct desk_buf *b = buf_create(side, side);
+		char key[96] = "";
+		place_key(view, key, sizeof key);
+		unsigned seed = 2166136261u;
+		for (const char *p = key; *p; p++) {
+			seed = (seed ^ (unsigned char)*p) * 16777619u;
+		}
+		desk_draw_paperweight(b->cr, d, seed);
+		scene_put(&view->weight, view->scene_tree, b, 0, 0, NULL);
+		view->weight->point_accepts_input = shadow_accepts;
+	}
+	/* on its top left corner, a little over the edge, as one is put down */
+	int over = (int)lround(d * (DESK_WEIGHT_MARGIN + 0.22));
+	wlr_scene_node_set_position(&view->weight->node, -over, -over + (int)lround(d * 0.06));
+	wlr_scene_node_raise_to_top(&view->weight->node);
+	wlr_scene_node_set_enabled(&view->weight->node, !view->fullscreen);
+}
+
+static void view_pin(struct desk_toplevel *view, bool on)
+{
+	if (!view || view->unmanaged || view->pinned == on) {
+		return;
+	}
+	view->pinned = on;
+	struct desk_server *server = view->server;
+	wlr_log(WLR_INFO, "paperweight %s \"%s\"", on ? "put on" : "taken off", view_title(view));
+	snd_at(server, on ? DESK_SND_FELT_DROP : DESK_SND_FELT_PICK,
+		view->scene_tree ? view->scene_tree->node.x : server->cursor->x, on ? 0.9 : 0.6);
+	view_weight_show(view);
+	view_check_above(view);
+	if (!on) {
+		/* lifted: it stays where it is in the pile, under whatever is kept in front */
+		views_above_raise(server);
+	}
+	server_schedule_frames(server);
+}
+
 void focus_toplevel(struct desk_toplevel *toplevel)
 {
 	if (toplevel == NULL) {
@@ -15440,6 +19361,10 @@ void focus_toplevel(struct desk_toplevel *toplevel)
 	struct desk_server *server = toplevel->server;
 	if (server->lock_phase != 0) {
 		return;   /* nothing gets the keys while the door is shut */
+	}
+	if (!view_here(server, toplevel) && toplevel->scene_tree) {
+		/* on another pad (a letter's button, a program asking for it): over to it */
+		desks_go(server, toplevel->desk, toplevel);
 	}
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *prev = seat->keyboard_state.focused_surface;
@@ -15488,7 +19413,8 @@ void focus_next(struct desk_server *server)
 {
 	struct desk_toplevel *view;
 	wl_list_for_each(view, &server->toplevels, link) {
-		if (view->sheet.phase == SHEET_IDLE && view->scene_tree && view_takes_keys(view)) {
+		if (view->sheet.phase == SHEET_IDLE && view->scene_tree && view_takes_keys(view)
+			&& view_here(server, view)) {
 			focus_toplevel(view);
 			return;
 		}
@@ -15581,10 +19507,12 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	/* gliding onto a half or off it: drawn smaller and stretched, as what
 	 * moves is, and whole again where it comes to rest */
 	double k = view->sz_glide ? motion_res() : 1.0;
+	/* corner_style simple: Fold, Unfold and Discard printed on its heading */
+	bool head = head_marks_wanted(view, inner_w + l + r);
 	uint64_t key = 14695981039346656037ull;
-	int what[11] = { inner_w, inner_h, focused, framed, l, geo.x, geo.y, view->own_shadow,
+	int what[13] = { inner_w, inner_h, focused, framed, l, geo.x, geo.y, view->own_shadow,
 		view->own_frame, view->thing && view->thing->look ? view->thing->look(view) : 0,
-		(int)(k * 1000.0) };
+		(int)(k * 1000.0), head ? head_title_clear(view) : -1, view->maximized };
 	key = key_add(key, what, sizeof what);
 	key = key_add(key, &view->thing, sizeof view->thing);
 	key = key_add(key, title, strlen(title));
@@ -15632,7 +19560,11 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 		desk_draw_window_mount(buffer->cr, pad, pad, view->outer_w, view->outer_h, title);
 	} else {
 		desk_draw_window_frame(buffer->cr, pad, pad,
-			view->outer_w, view->outer_h, title, focused, 0, false);
+			view->outer_w, view->outer_h, title, focused, head ? head_title_clear(view) : 0, false);
+		if (head) {
+			desk_draw_heading_marks(buffer->cr, pad, pad, view->outer_w, head_clear(view),
+				view->maximized != 0, focused);
+		}
 	}
 	desk_paper_age_hold(0, 0);
 	scene_put(&view->chrome, view->scene_tree, buffer, -pad, -pad, view);
@@ -16090,7 +20022,7 @@ static void view_middle(struct desk_toplevel *view, double *x, double *y)
 	}
 	*x = node->x + view->outer_w * 0.5;
 	*y = node->y + view->outer_h * 0.5;
-	if (node->parent == server->layer_win) {
+	if (in_win_layer(server, node)) {
 		*x += server->desk_dx;
 		*y += server->desk_dy + server->win_dy;
 	}
@@ -16144,16 +20076,16 @@ static void fullscreen_layer_order(struct desk_server *server)
 	bool any = false;
 	struct desk_toplevel *v;
 	wl_list_for_each(v, &server->toplevels, link) {
-		if (v->fullscreen && v->scene_tree) {
+		if (v->fullscreen && v->scene_tree && view_here(server, v)) {
 			any = true;
 			break;
 		}
 	}
 	bool drawer = server->drawer_moving || server->drawer_t > 0.004;
-	struct wlr_scene_tree *over = any && !drawer ? server->layer_parked : server->layer_win;
-	wlr_scene_node_place_above(&server->layer_full->node, &over->node);
+	struct wlr_scene_tree *over = any && !drawer ? server->layer_parked : server->layer_win_all;
+	wlr_scene_node_place_above(&server->layer_full_all->node, &over->node);
 	/* X11 menus over the game they belong to */
-	wlr_scene_node_place_above(&server->layer_xover->node, &server->layer_full->node);
+	wlr_scene_node_place_above(&server->layer_xover->node, &server->layer_full_all->node);
 }
 
 /* The whole screen: off the desk altogether, over everything on it, with
@@ -16181,14 +20113,14 @@ static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 		view->fs_inner_w = view->outer_w - l - r;
 		view->fs_inner_h = view->outer_h - t - b;
 		view->fullscreen = true;
-		wlr_scene_node_reparent(&view->scene_tree->node, server->layer_full);
+		wlr_scene_node_reparent(&view->scene_tree->node, server->full_desk[view->desk]);
 		wlr_scene_node_set_position(&view->scene_tree->node, box.x, box.y);
 		view_repaint_chrome(view);
 		view_sync_shadow(view);
 		view_set_size(view, box.width, box.height);
 	} else {
 		view->fullscreen = false;
-		wlr_scene_node_reparent(&view->scene_tree->node, server->layer_win);
+		wlr_scene_node_reparent(&view->scene_tree->node, server->win_desk[view->desk]);
 		int w = view->fs_inner_w, h = view->fs_inner_h;
 		if (view->maximized) {
 			/* opened out: to all of its screen's desk again, whatever size
@@ -16209,6 +20141,10 @@ static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 	}
 	wlr_scene_node_raise_to_top(&view->scene_tree->node);
 	fullscreen_layer_order(server);
+	/* (its paperweight, if one is on it, not on the whole screen) */
+	if (view->weight) {
+		wlr_scene_node_set_enabled(&view->weight->node, view->pinned && !view->fullscreen);
+	}
 tell:
 #ifdef DESK_HAVE_XWAYLAND
 	if (view->xsurface) {
@@ -16320,8 +20256,7 @@ static void windows_keep_off_tray(struct desk_server *server)
 			view_send_position(view);
 		} else if (!screen_is_side(server, out) || !out) {
 			/* all of it on the desk's screen as it is now -- turned the other way up, a window
-			 * that lay across the landscape one was half off the portrait one (2026-11-12, the
-			 * owner: UIも合わせて動くように…少しはみ出たりしている): put in from the edges, and
+			 * that lay across the landscape one was half off the portrait one (2026-11-12): put in from the edges, and
 			 * asked to be smaller if it is bigger than the screen */
 			int x0 = node->x, y0 = node->y;
 			if (node->y < wa.y) {
@@ -16341,8 +20276,311 @@ static void windows_keep_off_tray(struct desk_server *server)
 #ifdef DESK_HAVE_XWAYLAND
 	if (server->xwayland && server->xwayland->xwm) {
 		wlr_xwayland_set_workareas(server->xwayland, &wa, 1);
+		/* (and sent now: wlroots leaves it with the rest to go out with the next thing the window
+		 * manager says, which may be a long time coming on a quiet desk -- 2026-12-19, the plate put in
+		 * front of the clock, and X was still told the old line) */
+		xcb_connection_t *xc = wlr_xwayland_get_xwm_connection(server->xwayland);
+		if (xc) {
+			xcb_flush(xc);
+		}
 	}
 #endif
+}
+
+/* ---- tracing paper, the favourites' flag and a photocopy (2026-12-16) ----
+ *
+ * Three more things on the back of a sheet's corner, after the paperweight. Tracing paper: the sheet thinned to
+ * TRACE_ALPHA, so what is under it shows through, as you lay tracing paper over a picture to follow it
+ * -- the program goes on being worked on through it; its menus stay whole. Favorite: its program flagged
+ * in the favourites as the bookcase does it (a strip of mustard film on the program's sheet, binder_flag),
+ * the flag stuck on this sheet's edge for a moment to be seen; again, peeled off. Photocopy: what the program
+ * has on it -- all of it, whatever lies over it -- filed as Print files a picture (desk-screenshot:
+ * Pictures/Screenshots, the clipboard, a letter); and since 2026-12-22 (and in the evening, asked
+ * which way and; till then a copier's light ran down it) taken as a photograph with Print's camera: brought
+ * up by itself, its back to the eye, and held under the sheet, a flash on its shoe; the shutter pressed, the
+ * flash going off at the sheet -- the light it adds, rendered with it, added to what is there -- and the camera
+ * taken down again (view_copy, and the snip_* of Print's camera: snip_copy*, snip_copycam*). */
+
+#define TRACE_ALPHA 0.55
+#define TRACE_S 0.26       /* thinning, or coming back */
+#define FLAG_ON_S 0.16     /* stuck on, pressed down */
+#define FLAG_HOLD_S 0.95   /* left on to be seen */
+#define FLAG_GO_S 0.40     /* and gone: taken off into the favourites, or fallen away */
+
+static void snip_save(struct desk_server *server, cairo_surface_t *img);
+static void snip_copy_forget(struct desk_server *server);
+static bool corner_simple(const struct desk_toplevel *view);
+static void view_fav_look(struct desk_toplevel *view);
+
+/* How much of the sheet there is: all, or tracing paper (or on the way); all on the whole screen. */
+static double view_alpha(const struct desk_toplevel *view)
+{
+	if (view->fullscreen || view->trace_at <= 0.0) {
+		return 1.0;
+	}
+	return clampf_d(view->trace_a, TRACE_ALPHA, 1.0);
+}
+
+static void trace_buffer(struct wlr_scene_buffer *b, int sx, int sy, void *data)
+{
+	(void)sx;
+	(void)sy;
+	struct desk_toplevel *view = data;
+	if (b == view->weight || b == view->flag || b == view->shadow.node) {
+		return;   /* (the glass is glass; the flag is not the sheet; the shadow its own) */
+	}
+	struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(b);
+	if (ss && ss->surface) {
+		struct wlr_surface *root = wlr_surface_get_root_surface(ss->surface);
+		if (root && wlr_xdg_popup_try_from_wlr_surface(root)) {
+			return;   /* a menu off it: whole, to be read */
+		}
+	}
+	wlr_scene_buffer_set_opacity(b, (float)view->trace_apply);
+}
+
+/* The sheet as thin as it is now: its paper, what the program draws on it, its corner -- and its shadow
+ * as much fainter. (Whatever comes onto it later, a program's new part, is thinned the next frame.) */
+static void view_trace_apply(struct desk_toplevel *view)
+{
+	if (!view->scene_tree) {
+		return;
+	}
+	view->trace_apply = view_alpha(view);
+	wlr_scene_node_for_each_buffer(&view->scene_tree->node, trace_buffer, view);
+	double clear = 1.0 - view->trace_apply;
+	if (view->shadow.clear != clear) {
+		view->shadow.clear = clear;
+		if (view->shadow.node) {
+			wlr_scene_buffer_set_opacity(view->shadow.node,
+				(float)((1.0 - 0.22 * view->shadow.held) * (1.0 - clear)));
+		}
+	}
+}
+
+static void view_trace(struct desk_toplevel *view, bool on)
+{
+	if (!view || view->unmanaged || view->traced == on) {
+		return;
+	}
+	view->trace_was = view_alpha(view);
+	view->traced = on;
+	view->trace_at = monotonic_sec();
+	view->trace_a = view->trace_was;
+	wlr_log(WLR_INFO, "tracing paper: \"%s\" %s", view_title(view), on ? "made tracing paper" : "paper again");
+	if (view->scene_tree) {
+		snd_at(view->server, DESK_SND_PAPER_SWING, view->scene_tree->node.x + view->outer_w * 0.5,
+			on ? 0.55 : 0.45);
+	}
+	server_schedule_frames(view->server);
+}
+
+/* The flag for a moment on the sheet's edge, a little below its corner (as on a binder's sheet). */
+static void view_flag_place(struct desk_toplevel *view, double t, double *x, double *y, double *a)
+{
+	double k = desk_ui_scale();
+	double fw = DESK_FLAG_W * k, fh = DESK_FLAG_H * k;
+	double rest, open;
+	curl_sizes(view, &rest, &open);
+	double top = fmax(view->outer_h * 0.165, rest * (corner_simple(view) ? 1.9 : 2.6) + 10.0 * k);
+	top = fmin(top, view->outer_h - fh - 4.0);
+	double x0 = view->outer_w - fw * (1.0 - DESK_FLAG_OUT);
+	*x = x0;
+	*y = top;
+	*a = 1.0;
+	double on = FLAG_ON_S, hold = FLAG_ON_S + FLAG_HOLD_S;
+	if (view->flag_on) {
+		/* stuck on: brought in from past the edge and pressed down */
+		if (t < on) {
+			double u = t / on;
+			*x = x0 + (1.0 - u) * (1.0 - u) * 26.0 * k;
+			*a = fmin(1.0, u * 2.2);
+		} else if (t >= hold) {
+			/* into the favourites: up off the sheet and away */
+			double u = clampf_d((t - hold) / FLAG_GO_S, 0.0, 1.0);
+			*x = x0 + u * u * 40.0 * k;
+			*y = top - u * 34.0 * k;
+			*a = 1.0 - u;
+		}
+	} else {
+		/* peeled off: on it, then lifted at its free end and fallen away */
+		if (t >= on) {
+			double u = clampf_d((t - on) / (FLAG_GO_S + 0.15), 0.0, 1.0);
+			*x = x0 + u * 18.0 * k;
+			*y = top + u * u * 70.0 * k;
+			*a = 1.0 - u * u;
+		}
+	}
+}
+
+/* Favorite, pressed: its program flagged in the favourites, or the flag taken off it. */
+static void view_flag(struct desk_toplevel *view)
+{
+	struct desk_server *server = view->server;
+	view->fav_gen = 0;   /* (asked again: another program may have flagged it meanwhile) */
+	view_fav_look(view);
+	if (!view->fav_found || !view->scene_tree) {
+		return;
+	}
+	bool on = !view->fav_on;
+	wlr_log(WLR_INFO, "favourites: %s %s (its window's corner)", view->fav_id, on ? "flagged" : "unflagged");
+	if (!desk_apps_fav_set(view->fav_id, on, false)) {
+		wlr_log(WLR_ERROR, "favourites: the file could not be written");
+	}
+	view->fav_on = on;
+	desk_sound_play(on ? DESK_SND_PAPER_PRESS : DESK_SND_CORNER_LIFT,
+		snd_pan(server, view->scene_tree->node.x + view->outer_w), 1.0, 0.0);
+	double k = desk_ui_scale();
+	int fw = (int)ceil(DESK_FLAG_W * k), fh = (int)ceil(DESK_FLAG_H * k);
+	if (!view->flag) {
+		struct desk_buf *b = buf_create(fw + 6, fh + 6);
+		cairo_save(b->cr);
+		cairo_scale(b->cr, (double)fw / DESK_FLAG_W, (double)fh / DESK_FLAG_H);
+		desk_draw_sheet_flag(b->cr, DESK_FLAG_W, DESK_FLAG_H);
+		cairo_restore(b->cr);
+		scene_put(&view->flag, view->scene_tree, b, 0, 0, NULL);
+		view->flag->point_accepts_input = shadow_accepts;
+	}
+	view->flag_on = on;
+	view->flag_at = monotonic_sec();
+	wlr_scene_node_raise_to_top(&view->flag->node);
+	server_schedule_frames(server);
+}
+
+struct copy_paint {
+	cairo_t *cr;
+	int ox, oy;   /* where the picture's corner is, in the same coordinates */
+};
+
+static void copy_buffer(struct wlr_scene_buffer *b, int sx, int sy, void *data)
+{
+	struct copy_paint *cp = data;
+	struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(b);
+	if (!ss || !ss->surface || !ss->surface->buffer) {
+		return;
+	}
+	struct wlr_surface *root = wlr_surface_get_root_surface(ss->surface);
+	if (root && wlr_xdg_popup_try_from_wlr_surface(root)) {
+		return;   /* (a menu that happens to be open is not on the sheet) */
+	}
+	struct wlr_buffer *src = &ss->surface->buffer->base;
+	int bw = src->width, bh = src->height;
+	int lw = b->dst_width > 0 ? b->dst_width : ss->surface->current.width;
+	int lh = b->dst_height > 0 ? b->dst_height : ss->surface->current.height;
+	if (bw < 1 || bh < 1 || lw < 1 || lh < 1) {
+		return;
+	}
+	cairo_save(cp->cr);
+	cairo_translate(cp->cr, sx - cp->ox, sy - cp->oy);
+	cairo_scale(cp->cr, (double)lw / bw, (double)lh / bh);
+	paint_client(cp->cr, ss->surface, 0, 0);
+	cairo_restore(cp->cr);
+}
+
+/* What the program has on its sheet, all of it -- whatever is lying over it -- as big as the sheet
+ * shows it: its surface and every part of it, without the shadow a program may draw round itself. */
+static cairo_surface_t *view_copy_picture(struct desk_toplevel *view)
+{
+	if (!view->surface_tree || !view->surface_tree->node.enabled) {
+		return NULL;
+	}
+	struct wlr_box geo;
+	view_geometry(view, &geo);
+	if (geo.width < 1 || geo.height < 1) {
+		return NULL;
+	}
+	cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, geo.width, geo.height);
+	if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
+		cairo_surface_destroy(img);
+		return NULL;
+	}
+	cairo_t *cr = cairo_create(img);
+	/* a program that leaves its corners clear has paper under them, as on the desk */
+	cairo_set_source_rgb(cr, 0.96, 0.95, 0.92);
+	cairo_paint(cr);
+	/* (the buffers are found where they are under the sheet's own node: from the surface tree's place
+	 * on it, and the window's own edge in its surface) */
+	struct copy_paint cp = { cr, view->surface_tree->node.x + geo.x, view->surface_tree->node.y + geo.y };
+	wlr_scene_node_for_each_buffer(&view->surface_tree->node, copy_buffer, &cp);
+	cairo_destroy(cr);
+	cairo_surface_flush(img);
+	return img;
+}
+
+/* Photocopy, pressed (2026-12-22): Print's camera
+ * brought up by itself, its dial at a window, its back to the eye, and held under this sheet, a flash on its
+ * shoe; the shutter pressed, the flash going off at the sheet, and the camera taken down (snip_*, snip_copy,
+ * snip_copycam) -- what the sheet has on it filed, all of it, whatever lies over it (view_copy_picture), as
+ * Photocopy always did. Where the camera cannot be brought up for it (it is up already, the self-timer is
+ * counting, a film is being made), the copy is filed at once. */
+static void view_copy(struct desk_toplevel *view)
+{
+	struct desk_server *server = view->server;
+	if (!view->scene_tree) {
+		return;
+	}
+	if (server->snip_on || server->snip_counting || server->rec || locked(server)) {
+		cairo_surface_t *img = view_copy_picture(view);
+		if (!img) {
+			wlr_log(WLR_ERROR, "photocopy: \"%s\" has nothing on it to copy", view_title(view));
+			return;
+		}
+		wlr_log(WLR_INFO, "photocopy: \"%s\", %dx%d (filed at once: the camera is in use)", view_title(view),
+			cairo_image_surface_get_width(img), cairo_image_surface_get_height(img));
+		snip_save(server, img);
+		return;
+	}
+	/* (the camera as it is set kept, to be as it was after: the dial at a window, no self-timer and no tape
+	 * for this one) */
+	server->snip_copying = true;
+	server->snip_copy = view;
+	server->snip_copy_aim_at = 0.0;
+	server->snip_copy_mode = server->snip_mode;
+	server->snip_copy_timer = server->snip_timer_set;
+	server->snip_copy_tape = server->snip_tape;
+	server->snip_mode = 1;
+	server->snip_timer_set = 0;
+	server->snip_tape = false;
+	wlr_log(WLR_INFO, "photocopy: \"%s\": the camera up", view_title(view));
+	snip_begin(server, false);
+	if (!server->snip_on) {
+		snip_copy_forget(server);   /* (not put up after all) */
+	}
+}
+
+/* Once a frame, for every sheet: tracing paper thinning or coming back (and kept thin as the program
+ * adds to it), and the flag on its edge. */
+static void corner_things_tick(struct desk_toplevel *view, double now, bool *more)
+{
+	bool flat = gfx_flat();   /* (2D: nothing fading or moving -- there at once, or not at all) */
+	if (view->trace_at > 0.0) {
+		double t = flat ? 1.0 : clampf_d((now - view->trace_at) / TRACE_S, 0.0, 1.0);
+		double to = view->traced ? TRACE_ALPHA : 1.0;
+		view->trace_a = view->trace_was + (to - view->trace_was) * t * t * (3.0 - 2.0 * t);
+		view_trace_apply(view);
+		if (t < 1.0) {
+			*more = true;
+		} else if (!view->traced) {
+			view->trace_at = 0.0;
+			view_trace_apply(view);
+		}
+	}
+	if (view->flag && view->flag_at > 0.0) {
+		double t = now - view->flag_at;
+		double end = view->flag_on ? FLAG_ON_S + FLAG_HOLD_S + FLAG_GO_S : FLAG_ON_S + FLAG_GO_S + 0.15;
+		if (t >= end || !view->scene_tree || view->fullscreen) {
+			view->flag_at = 0.0;
+			wlr_scene_node_set_enabled(&view->flag->node, false);
+		} else {
+			double x, y, a;
+			/* (2D: on it, still, for as long as it would be seen) */
+			view_flag_place(view, flat ? FLAG_ON_S : t, &x, &y, &a);
+			wlr_scene_node_set_position(&view->flag->node, (int)lround(x), (int)lround(y));
+			wlr_scene_buffer_set_opacity(view->flag, (float)clampf_d(a, 0.0, 1.0));
+			wlr_scene_node_set_enabled(&view->flag->node, true);
+			*more = true;
+		}
+	}
 }
 
 /* ---- the corner of a sheet ------------------------------------------
@@ -16350,19 +20588,227 @@ static void windows_keep_off_tray(struct desk_server *server)
  * The only controls a sheet has: its top right corner, turned down a
  * little, with Fold, Unfold and Discard printed on the back. Near it, the
  * corner lifts; pressing one of them turns the corner the way that
- * instruction would, and then does it. */
+ * instruction would, and then does it. Since 2026-12-16 there are seven:
+ * Fold, Unfold, Paperweight, Tracing paper, Favorite, Photocopy, Discard --
+ * and turned up to be read, the corner is peeled back over a roll the way
+ * the page of a map is (2026-12-16). Or, corner_style (2026-12-16): simple -- Fold, Unfold and Discard printed on the sheet's heading
+ * where a window's buttons are, and the corner always a little curled up,
+ * turned up for everything else -- or classic, folded flat over Fold,
+ * Unfold and Discard as v0.1 had it. */
 
-static void curl_sizes(const struct desk_toplevel *view, double *rest, double *open)
+static bool corner_simple(const struct desk_toplevel *view)
 {
-	desk_curl_sizes(view->server->desk_w, view->server->desk_h, rest, open);
-	/* never more than a good part of a small sheet */
-	double most = 0.46 * fmin(view->outer_w, view->outer_h);
-	if (*open > most) {
-		*open = most;
+	return view->server->conf.corner_style == CORNER_SIMPLE;
+}
+
+static bool corner_classic(const struct desk_toplevel *view)
+{
+	return view->server->conf.corner_style == CORNER_CLASSIC;
+}
+
+/* A sheet too small for the seven lines to be read on its corner -- turned up no more than a good part
+ * of it, they would be squeezed past reading: its marks alone, which want far less (2026-12-16). As
+ * v0.1 had it, the three lines are squeezed instead. */
+static bool curl_too_small(const struct desk_toplevel *view)
+{
+	if (corner_classic(view)) {
+		return false;
+	}
+	double rest, open, roll;
+	desk_curl_sizes(view->server->desk_w, view->server->desk_h, DESK_CURL_WORDS, &rest, &open, &roll);
+	return 0.46 * fmin(view->outer_w, view->outer_h) < (open - M_SQRT2 * M_PI * roll) * 0.87;
+}
+
+/* How a sheet's corner goes: how far it is turned at rest and turned up, and the roll it goes over
+ * turned up (desk_curl_look). Peeled back as a map's page is, it may take a good deal of the sheet --
+ * but its tip, coming back over the sheet, no further from the corner than 0.62 of the sheet's
+ * shorter side: the roll gives way first, then the flap. */
+static void curl_shape(const struct desk_toplevel *view, double *rest, double *open, double *roll)
+{
+	struct desk_server *server = view->server;
+	if (corner_classic(view)) {
+		/* as v0.1 had it: never more than a good part of a small sheet */
+		desk_curl_sizes(server->desk_w, server->desk_h, DESK_CURL_CLASSIC, rest, open, roll);
+		*open = fmin(*open, 0.46 * fmin(view->outer_w, view->outer_h));
+		*rest = fmin(*rest, *open * 0.3);
+		return;
+	}
+	enum desk_curl_kind kind = curl_too_small(view) ? DESK_CURL_MARKS : DESK_CURL_WORDS;
+	desk_curl_sizes(server->desk_w, server->desk_h, kind, rest, open, roll);
+	if (corner_simple(view)) {
+		double r, o, rl;
+		desk_curl_sizes(server->desk_w, server->desk_h, DESK_CURL_CURLED, &r, &o, &rl);
+		*rest = r;
+	}
+	double most = 0.62 * fmin(view->outer_w, view->outer_h);
+	double flap = *open - M_SQRT2 * M_PI * *roll;
+	if (flap + M_PI * M_SQRT1_2 * *roll > most) {
+		if (flap < most) {
+			*roll = (most - flap) / (M_PI * M_SQRT1_2);
+			*open = flap + M_SQRT2 * M_PI * *roll;
+		} else {
+			*roll = 0.0;
+			*open = most;
+		}
 	}
 	if (*rest > *open * 0.3) {
 		*rest = *open * 0.3;
 	}
+}
+
+static void curl_sizes(const struct desk_toplevel *view, double *rest, double *open)
+{
+	double roll;
+	curl_shape(view, rest, open, &roll);
+}
+
+/* What a window calls itself, all of it, for knowing when to look again what program it is. */
+static uint32_t view_name_hash(const struct desk_toplevel *view)
+{
+	uint32_t h = 2166136261u;
+	const char *parts[3] = { view->xdg_toplevel ? view->xdg_toplevel->app_id : NULL, NULL, NULL };
+#ifdef DESK_HAVE_XWAYLAND
+	if (view->xsurface) {
+		parts[1] = view->xsurface->class;
+		parts[2] = view->xsurface->instance;
+	}
+#endif
+	for (int i = 0; i < 3; i++) {
+		for (const char *p = parts[i]; p && *p; p++) {
+			h = (h ^ (unsigned char)*p) * 16777619u;
+		}
+		h = (h ^ 0x1fu) * 16777619u;
+	}
+	return h;
+}
+
+/* Its program, and whether that is in the favourites: looked for again only when the programs have
+ * changed or the window calls itself something else (a corner is drawn far more often than that). */
+static void view_fav_look(struct desk_toplevel *view)
+{
+	const struct desk_app_list *l = desk_apps_acquire();
+	uint32_t name = view_name_hash(view);
+	if (view->fav_gen != l->generation + 1u || view->fav_name != name) {
+		const char *app_id = view->xdg_toplevel ? view->xdg_toplevel->app_id : NULL;
+		const char *cls = NULL, *inst = NULL;
+#ifdef DESK_HAVE_XWAYLAND
+		if (view->xsurface) {
+			cls = view->xsurface->class;
+			inst = view->xsurface->instance;
+		}
+#endif
+		const struct desk_app *app = view_app_entry(l, view, app_id, cls, inst);
+		view->fav_found = app != NULL;
+		view->fav_on = app && app->fav;
+		snprintf(view->fav_id, sizeof view->fav_id, "%s", app ? app->id : "");
+		view->fav_gen = l->generation + 1u;
+		view->fav_name = name;
+	}
+	desk_apps_release(l);
+}
+
+/* How its corner goes, and where on it what it says is: enough to say what is under a point. */
+static void curl_form(const struct desk_toplevel *view, struct desk_curl_look *look)
+{
+	memset(look, 0, sizeof *look);
+	double rest, open, roll;
+	curl_shape(view, &rest, &open, &roll);
+	look->maximized = view->maximized != 0;
+	look->marks = curl_too_small(view);
+	look->classic = corner_classic(view);
+	look->curled = corner_simple(view);
+	look->rest = rest;
+	look->roll = roll;
+}
+
+/* What the back of its corner says, for the sheet as it is now. */
+static void curl_look(struct desk_toplevel *view, struct desk_curl_look *look)
+{
+	curl_form(view, look);
+	view_fav_look(view);
+	look->weighted = view->pinned;
+	look->traced = view->traced;
+	look->flagged = view->fav_found && view->fav_on;
+	look->no_flag = !view->fav_found;
+}
+
+/* Which instruction on its back is at (lx, ly) in the corner's box, as it is turned now (Favorite with
+ * no program to flag being none). */
+static int curl_item_under(struct desk_toplevel *view, double open, double lx, double ly)
+{
+	struct desk_curl_look look;
+	curl_form(view, &look);
+	int item = desk_curl_hit(view->curl_box, view->curl_s, open, &look, lx, ly);
+	if (item == DESK_CURL_FLAG && !view->fav_found) {
+		item = -1;   /* (printed faint) */
+	}
+	return item;
+}
+
+/* How far off the sheet its corner is, for the shadow it throws and how its edges bow: turned up as
+ * far as it goes, 1. corner_style simple's, curled up always, has a lift of its own at rest, and a
+ * little more under the hand. */
+static double curl_lift(const struct desk_toplevel *view, double sz, double rest, double open)
+{
+	double u = clampf_d((sz - rest) / fmax(open - rest, 1.0), 0.0, 1.3);
+	if (!corner_simple(view)) {
+		return u;
+	}
+	double r0 = view->curl_on ? 0.42 : 0.30;
+	if (sz < rest) {
+		return r0 * sz / fmax(rest, 1.0);
+	}
+	return r0 + (1.0 - r0) * fmin(u, 1.0) + fmax(u - 1.0, 0.0);
+}
+
+/* corner_style simple's corner turned up past where it always is (or on its way there or back): what
+ * is under it is what any corner turned up has under it. */
+static bool curl_up(const struct desk_toplevel *view, double sz, double rest)
+{
+	return view->curl_near || view->curl_act >= 0 || sz > rest * 1.25 || view->curl_finger > 0.0;
+}
+
+/* corner_style simple: Fold, Unfold and Discard printed on the sheet's heading (desk_draw_heading_marks)
+ * -- ours, w across: not on a program with a heading of its own (it has its own buttons there), nor
+ * on a thing, nor on a sheet too narrow for its title beside them. */
+static bool head_marks_wanted(const struct desk_toplevel *view, int w)
+{
+	return corner_simple(view) && view_framed(view) && !view->own_frame && !view_thing(view)
+		&& w >= 240;
+}
+
+/* From the sheet's right edge to the last of them: clear of the corner even stirred under the hand. */
+static double head_clear(const struct desk_toplevel *view)
+{
+	double rest, open;
+	curl_sizes(view, &rest, &open);
+	return fmax(52.0, rest * 1.5 + 12.0);
+}
+
+/* So much more of the heading kept clear of the title for them (desk_draw_window_frame). */
+static int head_title_clear(const struct desk_toplevel *view)
+{
+	return (int)ceil(head_clear(view) + desk_heading_marks_width() + 14.0 - 60.0);
+}
+
+/* The pencil ring round the mark on the heading under the pointer, or none. */
+static void head_ring_paint(struct desk_toplevel *view)
+{
+	if (view->head_hot < 0 || !view->scene_tree || !head_marks_wanted(view, view->outer_w)) {
+		if (view->head_ring) {
+			wlr_scene_node_set_enabled(&view->head_ring->node, false);
+		}
+		return;
+	}
+	double x, y, z;
+	desk_heading_mark_box(view->outer_w, head_clear(view), view->head_hot, &x, &y, &z);
+	int n = (int)ceil(z * 2.1 + 6.0);
+	struct desk_buf *buf = buf_create(n, n);
+	desk_draw_heading_ring(buf->cr, n * 0.5, n * 0.5, z, (unsigned)view->head_hot * 977u + 13u);
+	scene_put(&view->head_ring, view->scene_tree, buf, (int)lround(x + z * 0.5 - n * 0.5),
+		(int)lround(y + z * 0.52 - n * 0.5), view);
+	wlr_scene_node_raise_to_top(&view->head_ring->node);
+	wlr_scene_node_set_enabled(&view->head_ring->node, true);
 }
 
 static bool curl_wanted(const struct desk_toplevel *view)
@@ -16390,11 +20836,14 @@ static void view_curl_reset(struct desk_toplevel *view)
 	view->curl_v = 0.0;
 	view->curl_at = 0.0;
 	view->curl_near = false;
+	view->curl_on = false;
 	view->curl_hover_at = 0.0;
 	view->curl_hot = -1;
 	view->curl_act = -1;
 	view->curl_done = false;
 	view->curl_key = 0;
+	view->head_hot = -1;
+	view->head_ring = NULL;   /* (a node of its tree, gone with it) */
 }
 
 /* The pixels of a scene buffer we drew ourselves, at its size on screen. */
@@ -16417,6 +20866,58 @@ static void paint_scene_buffer(cairo_t *cr, struct wlr_scene_buffer *sb, double 
 	cairo_restore(cr);
 }
 
+/* The sheet being carried or pulled bigger by the pointer or a finger, or NULL. */
+static struct desk_toplevel *server_carried(const struct desk_server *server)
+{
+	return server->cursor_mode == DESK_CUR_MOVE || server->cursor_mode == DESK_CUR_RESIZE
+		? server->grabbed : NULL;
+}
+
+/* The sheets lying under a sheet's corner -- which, where, how big, on show or not -- as a number that
+ * changes when any of that does: with the marks alone the corner is always up, and what shows under it
+ * is read back again only then (2026-12-16). carried: one of them is on the move (it is not read back on
+ * every step of that). */
+static unsigned curl_beneath(struct desk_toplevel *view, bool *carried)
+{
+	struct desk_toplevel *moving = server_carried(view->server);
+	*carried = false;
+	struct desk_server *server = view->server;
+	double rest, open;
+	curl_sizes(view, &rest, &open);
+	int c = (int)ceil(rest * 1.9 * 1.12 + 24.0);
+	int cx = view->scene_tree->node.x + view->outer_w, cy = view->scene_tree->node.y;
+	uint32_t h = 2166136261u;
+	bool past = false;
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v == view) {
+			past = true;
+			continue;
+		}
+		if (!past || !v->scene_tree) {
+			continue;
+		}
+		int vx = v->scene_tree->node.x, vy = v->scene_tree->node.y;
+		int pad = DESK_SHADOW + 40;
+		if (vx - pad > cx || vx + v->outer_w + pad < cx - c || vy - pad > cy + c
+			|| vy + v->outer_h + pad < cy) {
+			continue;
+		}
+		if (v == moving) {
+			*carried = true;
+		}
+		uintptr_t id = (uintptr_t)v;
+		int rec[6] = { (int)(id ^ (id >> 16 >> 16)), vx, vy, v->outer_w, v->outer_h,
+			v->scene_tree->node.enabled | v->fullscreen << 1
+				| (v->scene_tree->node.parent == view->scene_tree->node.parent) << 2 };
+		const unsigned char *b = (const unsigned char *)rec;
+		for (size_t i = 0; i < sizeof rec; i++) {
+			h = (h ^ b[i]) * 16777619u;
+		}
+	}
+	return h;
+}
+
 /* What is under a sheet's top right corner: the desk, and every sheet
  * lying beneath this one there -- its shadow, its paper, its own corner,
  * and, once the corner is lifted far enough to see it, what is written on
@@ -16429,6 +20930,13 @@ static cairo_surface_t *curl_underlay(struct desk_toplevel *view, bool full, dou
 	int cy = view->scene_tree->node.y;
 	int c = full ? (int)ceil(fmin(view->outer_w, view->outer_h) * 0.8 + 6.0)
 		: (int)ceil(sz * 1.3 + 6.0);
+	double rest, open;
+	curl_sizes(view, &rest, &open);
+	if (corner_simple(view) && !curl_up(view, sz, rest)) {
+		/* curled up at rest, and never further than a press of its marks takes it (Discard: peeled
+		 * back 1.9 times) */
+		c = (int)ceil(fmax(sz, rest * 1.9) * 1.12 + 24.0);
+	}
 	/* once more for each lift, so it shows what is there now; and back to
 	 * the cheap one -- no other program's pixels -- when the corner is down */
 	if (view->curl_under && view->curl_under_x == cx && view->curl_under_y == cy
@@ -16525,11 +21033,28 @@ static void view_curl_paint(struct desk_toplevel *view)
 	}
 	double sz = clampf_d(view->curl_s, 0.0, fmin(view->outer_w, view->outer_h) * 0.8);
 	double box = ceil(fmax(sz, 1.0) * 1.12 + 18.0);
-	double lift = clampf_d((sz - rest) / fmax(open - rest, 1.0), 0.0, 1.3);
+	struct desk_curl_look look;
+	curl_look(view, &look);
+	/* corner_style simple's, curled up at rest */
+	bool always = corner_simple(view) && !curl_up(view, sz, rest);
+	double lift = curl_lift(view, sz, rest, open);
 	int bx = view->scene_tree->node.x + view->outer_w - (int)box;
 	int by = view->scene_tree->node.y;
+	/* Where the paper was, what is under it: the other programs' pixels too once it is up to be
+	 * read. Always up at rest with corner_style simple, but not read back on every step of this sheet --
+	 * or one under its corner -- being carried or pulled about: the desk and the paper meanwhile, and
+	 * what is on them when it is let go of (and when the hand comes to the corner, curl_track). */
+	bool carried = false;
+	unsigned beneath = always ? curl_beneath(view, &carried) : 0;
+	bool full = always ? server_carried(view->server) != view && !carried && !view->sizing
+		: sz > rest * 1.6 || view->curl_near || view->curl_act >= 0;
 	uint64_t key = 14695981039346656037ull;
-	int what[6] = { (int)(sz * 4.0), view->curl_hot, view->maximized, bx, by, (int)box };
+	int what[8] = { (int)(sz * 4.0), view->curl_hot, view->maximized | (int)(look.roll * 8.0) << 1,
+		bx, by, (int)box,
+		look.weighted | look.traced << 1 | look.flagged << 2 | look.no_flag << 3 | look.marks << 4
+			| full << 5 | view->curl_near << 6 | always << 7 | view->curl_on << 8
+			| look.curled << 9 | look.classic << 10,
+		(int)beneath };
 	key = key_add(key, what, sizeof what);
 	if (view->curl && view->curl_key == key) {
 		wlr_scene_node_set_enabled(&view->curl->node, true);
@@ -16538,8 +21063,14 @@ static void view_curl_paint(struct desk_toplevel *view)
 	view->curl_key = key;
 	view->curl_box = box;
 	struct desk_buf *buf = buf_create((int)box, (int)box);
-	/* where the paper was, what is under it */
-	bool full = sz > rest * 1.6 || view->curl_near || view->curl_act >= 0;
+	if (always && (unsigned)what[7] != view->curl_under_sig) {
+		/* something under it has moved, come or gone */
+		view->curl_under_sig = (unsigned)what[7];
+		if (view->curl_under) {
+			cairo_surface_destroy(view->curl_under);
+			view->curl_under = NULL;
+		}
+	}
 	cairo_surface_t *under = curl_underlay(view, full, sz);
 	if (under && sz > 0.5) {
 		cairo_save(buf->cr);
@@ -16552,8 +21083,7 @@ static void view_curl_paint(struct desk_toplevel *view)
 		cairo_paint(buf->cr);
 		cairo_restore(buf->cr);
 	}
-	desk_draw_curl(buf->cr, box, sz, open, lift, view->curl_hot, view->maximized != 0,
-		view_title(view));
+	desk_draw_curl(buf->cr, box, sz, open, lift, view->curl_hot, &look, view_title(view));
 	scene_put(&view->curl, view->scene_tree, buf, view->outer_w - (int)box, 0, view);
 	scene_hold(view->curl);   /* read back under a corner (curl_underlay) */
 	view->curl->point_accepts_input = curl_accepts;
@@ -16577,31 +21107,53 @@ static void curl_track(struct desk_server *server, struct desk_toplevel *under,
 	struct desk_toplevel *view;
 	wl_list_for_each(view, &server->toplevels, link) {
 		bool near = view->curl_near;
+		bool on = false;
 		bool on_fold = false;
 		int hot = -1;
+		int head = -1;
 		if (view == under && curl_wanted(view) && view->curl_act < 0) {
 			double rest, open;
 			curl_sizes(view, &rest, &open);
 			double lx = px - view->scene_tree->node.x;
 			double ly = py - view->scene_tree->node.y;
 			double dx = view->outer_w - lx;
-			/* On the fold itself -- not merely near the corner, where the
-			 * pointer passes on its way to everything at the top right of
-			 * a program -- the corner stirs; held there it turns up
-			 * (curls_tick), and a click turns it up at once. Turned up,
-			 * it stays so while the pointer is anywhere on its back. */
-			double zone = rest * 2.6, past = curl_past(view);
-			on_fold = dx >= -past && dx <= zone && ly >= -past && ly <= zone
-				&& (!view->own_frame || mount_on_fold(view, dx, ly));
+			double bx = lx - (view->outer_w - view->curl_box);   /* in the corner's box */
 			if (near) {
 				near = dx >= -6.0 && dx <= open * 1.30 && ly >= -6.0 && ly <= open * 1.30;
 			}
 			if (near && view->curl) {
-				hot = desk_curl_hit(view->curl_box, view->curl_s, open,
-					lx - (view->outer_w - view->curl_box), ly);
+				hot = curl_item_under(view, open, bx, ly);
+			} else {
+				/* On the fold itself -- not merely near the corner, where the
+				 * pointer passes on its way to everything at the top right of
+				 * a program -- the corner stirs; held there it turns up
+				 * (curls_tick), and a click turns it up at once. Turned up,
+				 * it stays so while the pointer is anywhere on its back.
+				 * corner_style simple's is curled up already: the corner
+				 * itself, a little less round it. */
+				bool simple = corner_simple(view);
+				double zone = rest * (simple ? 1.9 : 2.6), past = curl_past(view);
+				on_fold = dx >= -past && dx <= zone && ly >= -past && ly <= zone
+					&& (!view->own_frame || mount_on_fold(view, dx, ly));
+				on = simple && on_fold;
+				if (on && !view->curl_on && view->curl_under) {
+					/* come to it: a fresh look at what is under it */
+					cairo_surface_destroy(view->curl_under);
+					view->curl_under = NULL;
+					view->curl_key = 0;
+				}
+				if (!on_fold && head_marks_wanted(view, view->outer_w)) {
+					/* and the marks printed on its heading (corner_style simple) */
+					head = desk_heading_marks_hit(view->outer_w, head_clear(view), lx, ly);
+				}
 			}
 		} else {
 			near = false;
+		}
+		if (head != view->head_hot) {
+			view->head_hot = head;
+			head_ring_paint(view);
+			server_schedule_frames(server);
 		}
 		if (!near && on_fold) {
 			if (view->curl_hover_at <= 0.0) {
@@ -16611,9 +21163,10 @@ static void curl_track(struct desk_server *server, struct desk_toplevel *under,
 		} else {
 			view->curl_hover_at = 0.0;
 		}
-		if (near != view->curl_near || hot != view->curl_hot) {
+		if (near != view->curl_near || hot != view->curl_hot || on != view->curl_on) {
 			view->curl_near = near;
 			view->curl_hot = hot;
+			view->curl_on = on;
 			view_curl_paint(view);
 			server_schedule_frames(server);
 		}
@@ -16642,6 +21195,7 @@ static void curl_press(struct desk_toplevel *view, int item)
 	}
 	view->curl_act = item;
 	view->curl_act_at = monotonic_sec();
+	view->curl_act_rest = !view->curl_near;   /* (from the heading's marks) */
 	view->curl_done = false;
 	view->curl_hot = item;
 	server_schedule_frames(view->server);
@@ -16659,6 +21213,7 @@ static void curls_tick(struct desk_server *server)
 			if (view->curl) {
 				wlr_scene_node_set_enabled(&view->curl->node, false);
 			}
+			corner_things_tick(view, now, &more);
 			continue;
 		}
 		double rest, open;
@@ -16675,8 +21230,12 @@ static void curls_tick(struct desk_server *server)
 			}
 		}
 		/* the pointer resting on the fold stirs it, so it can be seen to be
-		 * something that lifts */
-		double to = view->curl_near ? open : (view->curl_hover_at > 0.0 ? rest * 1.7 : rest);
+		 * something that lifts (corner_style simple's, curled up already, less) */
+		bool simple = corner_simple(view), classic = corner_classic(view);
+		double to = view->curl_near ? open
+			: (view->curl_hover_at > 0.0 ? rest * (simple ? 1.4 : 1.7) : rest);
+		/* what a press goes on from: turned up, or at rest (the marks on the heading) */
+		bool from_rest = view->curl_act_rest;
 		if (view->curl_finger > 0.0) {
 			/* (where the finger has the tip of it) */
 			to = view->curl_s = view->curl_finger;
@@ -16688,7 +21247,7 @@ static void curls_tick(struct desk_server *server)
 			switch (view->curl_act) {
 			case DESK_CURL_FOLD:
 				/* turned further, as if to fold the sheet in -- then it is */
-				to = open * 1.55;
+				to = from_rest ? rest * 1.55 : open * (classic ? 1.55 : 1.25);
 				if (e > 0.20) {
 					view->curl_act = -1;
 					view->curl_near = false;
@@ -16710,11 +21269,36 @@ static void curls_tick(struct desk_server *server)
 					to = rest;
 				}
 				break;
+			case DESK_CURL_WEIGHT:
+			case DESK_CURL_TRACE:
+			case DESK_CURL_FLAG:
+			case DESK_CURL_COPY:
+				/* laid down, and then it is done (2026-12-16): the paperweight put on it or taken
+				 * off, the sheet made tracing paper or paper again, its program flagged in the
+				 * favourites or not, a copy of it taken */
+				to = rest * 0.5;
+				if (e > 0.14) {
+					int act = view->curl_act;
+					view->curl_act = -1;
+					view->curl_near = false;
+					view->curl_hot = -1;
+					if (act == DESK_CURL_WEIGHT) {
+						view_pin(view, !view->pinned);
+					} else if (act == DESK_CURL_TRACE) {
+						view_trace(view, !view->traced);
+					} else if (act == DESK_CURL_FLAG) {
+						view_flag(view);
+					} else {
+						view_copy(view);
+					}
+					to = rest;
+				}
+				break;
 			default:
 				/* peeled right back, the way a sheet is torn off a pad --
 				 * and if the program keeps it (it asks about unsaved work)
 				 * the corner goes back down */
-				to = open * 1.9;
+				to = from_rest ? rest * 1.9 : open * (classic ? 1.9 : 1.45);
 				if (e > 0.22 && !view->curl_done) {
 					view->curl_done = true;
 					view_close(view);
@@ -16745,17 +21329,22 @@ static void curls_tick(struct desk_server *server)
 		if (fabs(to - view->curl_s) < 0.15 && fabs(view->curl_v) < 2.0) {
 			view->curl_s = to;
 			view->curl_v = 0.0;
+			/* at rest: no frames come until something moves it, and the first step it then takes
+			 * is from now, not a long step from when it stopped (which, a long way to go, was most
+			 * of the way in one frame -- 2026-12-16) */
+			view->curl_at = 0.0;
 		} else {
 			more = true;
 		}
 		/* the words move with the flap, under a pointer that may not */
 		if (view->curl_near && view->curl_act < 0 && view->curl_box > 0.0) {
-			view->curl_hot = desk_curl_hit(view->curl_box, view->curl_s, open,
+			view->curl_hot = curl_item_under(view, open,
 				server->cursor->x - view->scene_tree->node.x
 					- (view->outer_w - view->curl_box),
 				server->cursor->y - view->scene_tree->node.y);
 		}
 		view_curl_paint(view);
+		corner_things_tick(view, now, &more);
 	}
 	if (more) {
 		server_schedule_frames(server);
@@ -17960,6 +22549,22 @@ static void move_release(struct desk_server *server)
 	if (fabs(x - server->move_from_x) < 8.0 && fabs(y - server->move_from_y) < 8.0) {
 		return;
 	}
+	/* let go over another pad's tab: it goes onto that pad, where it lay before it was taken
+	 * up, and you stay on this one (thing-desks.c) */
+	int tab = server->conf.desks > 1 ? desk_tab_at(x, y) : -1;
+	if (tab >= 0 && tab != server->desk_now && !view_sticky(view) && !view->unmanaged
+		&& !view->fullscreen) {
+		struct wlr_scene_node *node = &view->scene_tree->node;
+		wlr_scene_node_set_position(node, node->x - (int)lround(x - server->move_from_x),
+			node->y - (int)lround(y - server->move_from_y));
+		view_sync_shadow(view);
+		view_to_desk(view, tab);
+		view_send_position(view);
+		snd_at(server, DESK_SND_PAPER_SETTLE, x, 0.7);
+		wlr_log(WLR_INFO, "desks: a window taken to desk %d", tab + 1);
+		focus_next(server);
+		return;
+	}
 	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout, x, y);
 	if (!out) {
 		return;
@@ -18140,6 +22745,9 @@ static void overlay_place(struct desk_server *server)
 		wlr_scene_node_set_position(&sp->node->node,
 			sp->x + (moves ? dx : 0), sp->y + (moves ? dy : 0));
 	}
+	if (server->rail_tree) {
+		wlr_scene_node_set_position(&server->rail_tree->node, dx, dy);
+	}
 	float rgb[3];
 	double a = desk_desk_shade(server->drawer_t, rgb);
 	/* A rectangle ends on a whole pixel and the line it stands for does
@@ -18200,6 +22808,7 @@ static void overlay_update(struct desk_server *server, bool force)
 	}
 	if (!server->ovl_under) {
 		server->ovl_under = wlr_scene_tree_create(server->layer_desk);
+		server->rail_tree = wlr_scene_tree_create(server->layer_desk);
 		server->layer_mat = wlr_scene_tree_create(server->layer_desk);
 		const float none[4] = { 0, 0, 0, 0 };
 		server->shade = wlr_scene_rect_create(server->layer_desk, 0, 0, none);
@@ -18253,6 +22862,8 @@ static void overlay_update(struct desk_server *server, bool force)
 			wlr_scene_node_lower_to_bottom(&server->ovl[UNDER[i]].node->node);
 		}
 	}
+	/* and the slide the desks run on, under them, for where they are now */
+	rail_update(server);
 	overlay_place(server);
 }
 
@@ -18355,6 +22966,135 @@ static void desktop_tick(struct desk_server *server)
 	prof_end();
 }
 
+/* ---- do not disturb (2026-12-16) ----
+ *
+ * Letters coming in quietly: no sound as one comes through the slot, and over a game no slip with what it
+ * says -- they wait in the box, the envelope's corner still standing out of the slot. So while the card
+ * hangs on the box (hung by hand at the open box, or the quiet key), and of itself while the screen is
+ * shared or recorded (quiet_when_shared): a program copying the screen (a share through the portal, OBS)
+ * or Print's camera's tape running -- what is on the screen then is for others to see. A letter its
+ * program says is critical comes as it always did. A moon on the post box's plate says so. */
+#define QUIET_SHARED_S 3.0
+
+static bool quiet_path(char *out, size_t n, bool make)
+{
+	char dir[512];
+	const char *st = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+	if (st && *st == '/') {
+		snprintf(dir, sizeof dir, "%s/desk", st);
+	} else if (home && *home == '/') {
+		snprintf(dir, sizeof dir, "%s/.local/state/desk", home);
+	} else {
+		return false;
+	}
+	if (make) {
+		mkdir(dir, 0700);
+	}
+	return (size_t)snprintf(out, n, "%s/quiet", dir) < n;
+}
+
+static bool quiet_shared(struct desk_server *server)
+{
+	return server->conf.quiet_when_shared
+		&& (server->rec || (server->shared_at > 0.0 && monotonic_sec() - server->shared_at < QUIET_SHARED_S));
+}
+
+static bool quiet_now(struct desk_server *server)
+{
+	return server->quiet_hung || quiet_shared(server);
+}
+
+static void paint_post(struct desk_server *server);
+static void desktop_tick(struct desk_server *server);
+
+/* what the painter has, brought up to now: the plate and the open box drawn again when it changes */
+static void quiet_publish(struct desk_server *server)
+{
+	/* a program copying the screen now: a frame of it waiting */
+	if (server->screencopy && !wl_list_empty(&server->screencopy->frames)) {
+		server->shared_at = monotonic_sec();
+	}
+	bool shared = quiet_shared(server);
+	int shown = (int)quiet_now(server) | (int)server->quiet_hung << 1 | (int)shared << 2;
+	if (shown == server->quiet_shown) {
+		return;
+	}
+	if ((shown & 4) != (server->quiet_shown & 4) && server->quiet_shown >= 0) {
+		wlr_log(WLR_INFO, "post: %s", shared ? "the screen is shared or recorded: letters come quietly"
+			: "the screen is no longer shared or recorded");
+	}
+	server->quiet_shown = shown;
+	desk_post_set_quiet(shown & 1, server->quiet_hung, shared);
+	if (!server->play_rest) {
+		desktop_tick(server);
+	}
+	if (post_up(server)) {
+		paint_post(server);
+	}
+	server_schedule_frames(server);
+}
+
+/* Once a frame while do not disturb's card is on its way: where it has got to, its picture drawn again,
+ * heard as its string goes over the tack and as it is laid down. Out of sight -- the box shut, the
+ * camera gone from it -- it is there at once. */
+static void pb_tag_tick(struct desk_server *server)
+{
+	if (!desk_post_tag_moving()) {
+		return;
+	}
+	bool more = post_up(server) && server->pb_t > 0.70
+		&& desk_post_tag_go(monotonic_sec() - server->pb_tag_at);
+	if (!post_up(server) || server->pb_t <= 0.70) {
+		while (desk_post_tag_go(1e3)) {
+		}
+		more = false;
+	}
+	switch (desk_post_tag_heard()) {
+	case 1:
+		/* the string over the tack, the card's weight on it */
+		desk_sound_play(DESK_SND_CORNER_TAP, snd_pan(server, server->desk_w * 0.72), 0.55, 0.85);
+		break;
+	case 2:
+		desk_sound_play(DESK_SND_SHEET_DOWN, snd_pan(server, server->desk_w * 0.74), 0.50, 1.0);
+		break;
+	default:
+		break;
+	}
+	server->pb_tag_step++;
+	if (!more) {
+		wlr_log(WLR_INFO, "post: do not disturb's card %s", server->quiet_hung ? "hangs still" : "lies still");
+	}
+	paint_post(server);
+	server_schedule_frames(server);
+}
+
+static void quiet_set(struct desk_server *server, bool on)
+{
+	server->quiet_hung = on;
+	char path[600];
+	if (quiet_path(path, sizeof path, on)) {
+		if (on) {
+			FILE *f = fopen(path, "we");
+			if (f) {
+				fputs("on\n", f);
+				fclose(f);
+			}
+		} else {
+			unlink(path);
+		}
+	}
+	wlr_log(WLR_INFO, "post: do not disturb %s", on ? "hung on the box: letters come quietly"
+		: "taken down");
+	snd_at(server, DESK_SND_SHEET_TAKE, server->cursor->x, 0.45);
+	if (post_up(server) && server->pb_t > 0.70 && !gfx_flat()) {
+		/* in sight: taken in the hand and hung there, or taken down, as it goes (pb_tag_tick) */
+		desk_post_tag_begin(on);
+		server->pb_tag_at = monotonic_sec();
+		server->pb_tag_step = 0;
+	}
+	quiet_publish(server);
+}
+
 #ifdef DESK_HAVE_POST
 /* Something arrived, or something was taken out. Redraw whatever of the
  * post box is showing. */
@@ -18370,7 +23110,29 @@ static void post_changed(void *data)
 	for (int i = 0; i < n; i++) {
 		newest = notes[i].id > newest ? notes[i].id : newest;
 	}
-	if (server->post_seen_set && newest > server->post_seen && server->conf.letter_sound) {
+	/* quiet (do not disturb, the screen shared): only a critical one is heard, or slipped over a game */
+	bool quiet = quiet_now(server), loud = !quiet;
+	for (int i = 0; i < n && quiet && server->post_seen_set; i++) {
+		if (notes[i].id > server->post_seen && notes[i].urgency == DESK_URGENCY_CRITICAL && !notes[i].own) {
+			loud = true;
+		}
+	}
+	if (quiet && server->post_seen_set && newest > server->post_seen) {
+		wlr_log(WLR_INFO, "post: a letter come in quietly%s", loud ? " (but one is critical)" : "");
+	}
+	if (server->post_seen_set && newest > server->post_seen && server->playing) {
+		/* a game has the screen: a slip over it for each new one from a
+		 * program (oldest first, so the newest is at the top), not a sound;
+		 * the desk's own wait in the box till the game is done with */
+		for (int i = n - 1; i >= 0; i--) {
+			if (notes[i].id <= server->post_seen || notes[i].own
+				|| (quiet && notes[i].urgency != DESK_URGENCY_CRITICAL)) {
+				continue;
+			}
+			play_slip_add(server, notes[i].app[0] ? notes[i].app : notes[i].desktop, notes[i].summary,
+				notes[i].body);
+		}
+	} else if (server->post_seen_set && newest > server->post_seen && server->conf.letter_sound && loud) {
 		desk_sound_play(DESK_SND_LETTER_ARRIVE, 0.55, 1.0, 0.0);
 	}
 	if (!server->post_seen_set || newest > server->post_seen) {
@@ -18397,7 +23159,10 @@ static void post_changed(void *data)
 			: -1;
 		paint_post(server);
 	}
-	desktop_tick(server);
+	/* (the post box's face under a game: when it is over, play_end) */
+	if (!server->play_rest) {
+		desktop_tick(server);
+	}
 	server_schedule_frames(server);
 }
 #endif
@@ -18504,11 +23269,12 @@ static void views_prewarm(struct desk_server *server)
 		server->warm_w = w;
 		server->warm_h = h;
 		server->warm_step = 0;
+		server->warm_sub = 0;
 	}
 	if (!server->icons_shown || shelf_up(server) || console_up(server) || post_up(server)) {
 		return;
 	}
-	if (server->warm_step > 7) {
+	if (server->warm_step > 8) {
 		/* The films are traced after the views (draw.c), and may come long
 		 * after the steps below went past them: each is taken up on the
 		 * tick after it comes, not on the first move to its view. */
@@ -18530,8 +23296,8 @@ static void views_prewarm(struct desk_server *server)
 	/* a view at a time, the bookcase first, each waiting for its view to
 	 * be there; and each view's film before its sheet, the order a first
 	 * look makes them in, which is the order they stack in */
-	static const signed char NEEDS[8] = { DESK_VIEW_SHELF, DESK_VIEW_SHELF, DESK_VIEW_SHELF,
-		DESK_VIEW_CONSOLE, DESK_VIEW_CONSOLE, DESK_VIEW_POST, DESK_VIEW_POST, -1 };
+	static const signed char NEEDS[9] = { DESK_VIEW_SHELF, DESK_VIEW_SHELF, DESK_VIEW_SHELF,
+		DESK_VIEW_CONSOLE, DESK_VIEW_CONSOLE, DESK_VIEW_POST, DESK_VIEW_POST, DESK_VIEW_SHELF, -1 };
 	int need = NEEDS[server->warm_step < 0 ? 0 : server->warm_step];
 	if (need >= 0 && !desk_scene_view_ready(w, h, need)) {
 		return;
@@ -18583,6 +23349,7 @@ static void views_prewarm(struct desk_server *server)
 			|| server->cc_base_room != room) {
 			struct desk_buf *bb = buf_create(w, h);
 			desk_draw_console_base(bb->cr, w, h);
+			cc_wall_make(server, bb, w, h);
 			scene_put(&server->cc_base, server->layer_console, bb, 0, 0, NULL);
 			wlr_scene_node_set_enabled(&server->cc_base->node, false);
 			server->cc_base_w = w;
@@ -18609,6 +23376,37 @@ static void views_prewarm(struct desk_server *server)
 			view_bases_under(server);
 		}
 		break;
+	case 7: {
+		/* What the bookcase shows the first time it comes up, which it keeps from then: the
+		 * game space's boards with their words, one a tick; then the ornaments and the faces of
+		 * the things on its shelf drawn once out of sight, so that their pictures, the fonts and
+		 * the paper are there (2026-12-19: the first look at the bookcase stopped some
+		 * 70 ms on them). Not the GAMES plate itself: drawing it reads the room ahead. */
+		if (desk_gs_warm()) {
+			return;
+		}
+		if (server->warm_sub == 0) {
+			int ow, oh;
+			desk_overlay_size(w, h, &ow, &oh);
+			cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ow, oh);
+			cairo_t *cr = cairo_create(s);
+			cairo_scale(cr, (double)ow / w, (double)oh / h);
+			shelf_dress_today();
+			desk_draw_shelf_ornaments(cr, w, h);
+			desk_draw_shelf_gadgets(cr, w, h, time(NULL));
+			cairo_destroy(cr);
+			cairo_surface_destroy(s);
+			server->warm_sub = 1;
+			return;
+		}
+		/* and what the book of every program lies on when it is open (its boards and its
+		 * shadow, book_base): drawn in the frame it came to rest open in otherwise, unless
+		 * the hand was on it on the shelf long enough for desk_book_warm to get to it */
+		if (desk_book_base_warm(w, h, 1.0) || desk_book_base_warm(w, h, motion_res())) {
+			return;
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -18619,7 +23417,7 @@ static void views_prewarm(struct desk_server *server)
  *
  * Four keys beside its display, CLOCK and DAY over MEDIA and PC. A
  * key shows its page, and it stays up until a key is pressed: its own
- * again, or CLOCK, goes back to the time (owner 11/10: not of itself). The
+ * again, or CLOCK, goes back to the time (11/10: not of itself). The
  * keys light as a hand comes near, and the one under it more. */
 
 static void clock_repaint(struct desk_server *server)
@@ -18640,6 +23438,483 @@ static void clock_repaint(struct desk_server *server)
 
 /* Everything the face shows, handed to the painter, and painted if it
  * comes out different. */
+/* ---- the clock's kitchen timer (2026-12-16, the TIMER key) ----
+ *
+ * Set a minute at a time with the wheel over its page, from one minute to 99; GO starts it, holds it
+ * and starts it again, and the square puts it back to what it was set for. Done, it rings -- the clock's
+ * own buzzer, four beeps a second -- and its page comes up, for a minute or until it is pressed; then it
+ * reads 00:00, and GO starts it again from what it was set for. It keeps its own time (clk.tmr), so it
+ * is done and rings whatever else the desk is doing, a game too. */
+#define KITCHEN_RING_S 60.0
+#define KITCHEN_MAX (99 * 60)
+
+static void clock_publish(struct desk_server *server);
+static void clock_set_mode(struct desk_server *server, int mode);
+
+static double kitchen_left(const struct desk_server *server)
+{
+	switch (server->clk.timer_state) {
+	case DESK_TIMER_RUNNING:
+		return fmax(server->clk.timer_end - monotonic_sec(), 0.0);
+	case DESK_TIMER_RINGING:
+		return 0.0;
+	default:
+		return server->clk.timer_left;
+	}
+}
+
+/* its clock, set for when it next has something to do: be done, or ask for its next beeps */
+static void kitchen_arm(struct desk_server *server)
+{
+	if (!server->clk.tmr) {
+		return;
+	}
+	int ms = 0;
+	if (server->clk.timer_state == DESK_TIMER_RUNNING) {
+		ms = (int)ceil(fmax(server->clk.timer_end - monotonic_sec(), 0.0) * 1000.0) + 1;
+	} else if (server->clk.timer_state == DESK_TIMER_RINGING) {
+		ms = 400;
+	}
+	wl_event_source_timer_update(server->clk.tmr, ms);
+}
+
+static void kitchen_hush(struct desk_server *server)
+{
+	for (size_t i = 0; i < sizeof server->clk.beep / sizeof server->clk.beep[0]; i++) {
+		if (server->clk.beep[i]) {
+			desk_sound_stop(server->clk.beep[i], 0.02);
+			server->clk.beep[i] = 0;
+		}
+	}
+	server->clk.beeps_to = 0.0;
+}
+
+/* its beeps asked for a second's worth ahead: four quick ones and a rest */
+static void kitchen_beeps(struct desk_server *server, double now)
+{
+	const int n = (int)(sizeof server->clk.beep / sizeof server->clk.beep[0]);
+	if (server->clk.beeps_to < now) {
+		server->clk.beeps_to = now + 0.05;
+	}
+	while (server->clk.beeps_to < now + 1.2) {
+		for (int k = 0; k < 4; k++) {
+			int i = server->clk.beep_n++ % n;
+			server->clk.beep[i] = desk_sound_play_exact(DESK_SND_BEEP, 0.0, 0.42, 1.0,
+				server->clk.beeps_to + k * 0.13 - now);
+		}
+		server->clk.beeps_to += 1.0;
+	}
+}
+
+static void kitchen_ring(struct desk_server *server)
+{
+	double now = monotonic_sec();
+	server->clk.timer_state = DESK_TIMER_RINGING;
+	server->clk.ring_at = now;
+	server->clk.timer_left = 0.0;
+	server->clk.beeps_to = 0.0;
+	kitchen_beeps(server, now);
+	/* its page up, to say what it is */
+	if (desk_clock_mode_key(DESK_CLOCK_TIMER) >= 0) {
+		clock_set_mode(server, DESK_CLOCK_TIMER);
+	}
+	wlr_log(WLR_INFO, "clock: the timer is done (%d:%02d)", server->clk.timer_set / 60,
+		server->clk.timer_set % 60);
+}
+
+static int kitchen_timer_cb(void *data)
+{
+	struct desk_server *server = data;
+	double now = monotonic_sec();
+	if (server->clk.timer_state == DESK_TIMER_RUNNING && now >= server->clk.timer_end - 0.002) {
+		kitchen_ring(server);
+	} else if (server->clk.timer_state == DESK_TIMER_RINGING) {
+		if (now - server->clk.ring_at >= KITCHEN_RING_S) {
+			/* rung for a minute: quiet, and reading 00:00 */
+			kitchen_hush(server);
+			server->clk.timer_state = DESK_TIMER_STOPPED;
+			server->clk.timer_left = 0.0;
+		} else {
+			kitchen_beeps(server, now);
+		}
+	}
+	kitchen_arm(server);
+	/* (under a game: put up again when it is over, play_end) */
+	if (!server->play_rest) {
+		clock_publish(server);
+	}
+	return 0;
+}
+
+/* GO: start it, hold it, start it again; ringing, quiet it -- it reads what it was set for */
+static void kitchen_go(struct desk_server *server)
+{
+	double now = monotonic_sec();
+	switch (server->clk.timer_state) {
+	case DESK_TIMER_RUNNING:
+		server->clk.timer_left = fmax(server->clk.timer_end - now, 0.0);
+		server->clk.timer_state = DESK_TIMER_HELD;
+		break;
+	case DESK_TIMER_RINGING:
+		kitchen_hush(server);
+		server->clk.timer_state = DESK_TIMER_STOPPED;
+		server->clk.timer_left = server->clk.timer_set;
+		break;
+	default:
+		if (server->clk.timer_left <= 0.0) {
+			server->clk.timer_left = server->clk.timer_set;
+		}
+		if (server->clk.timer_left <= 0.0) {
+			break;
+		}
+		server->clk.timer_end = now + server->clk.timer_left;
+		server->clk.timer_state = DESK_TIMER_RUNNING;
+		break;
+	}
+	kitchen_arm(server);
+	clock_publish(server);
+}
+
+static void kitchen_reset(struct desk_server *server)
+{
+	kitchen_hush(server);
+	server->clk.timer_state = DESK_TIMER_STOPPED;
+	server->clk.timer_left = server->clk.timer_set;
+	kitchen_arm(server);
+	clock_publish(server);
+}
+
+/* the wheel: a minute more or fewer -- of what it is set for, stopped; of what is left, held or running
+ * (and what it was set for, if that is more) */
+static void kitchen_turn(struct desk_server *server, int minutes)
+{
+	int st = server->clk.timer_state;
+	if (st == DESK_TIMER_RINGING || !minutes) {
+		return;
+	}
+	if (st == DESK_TIMER_STOPPED) {
+		int set = server->clk.timer_set + minutes * 60;
+		set = set < 60 ? 60 : set > KITCHEN_MAX ? KITCHEN_MAX : set;
+		server->clk.timer_set = set / 60 * 60;
+		server->clk.timer_left = server->clk.timer_set;
+	} else {
+		double now = monotonic_sec();
+		double left = st == DESK_TIMER_RUNNING ? server->clk.timer_end - now : server->clk.timer_left;
+		left = fmin(fmax(left + minutes * 60.0, 1.0), (double)KITCHEN_MAX);
+		if (st == DESK_TIMER_RUNNING) {
+			server->clk.timer_end = now + left;
+		} else {
+			server->clk.timer_left = left;
+		}
+		if (left > server->clk.timer_set) {
+			int set = (int)ceil(left / 60.0 - 1e-9) * 60;
+			server->clk.timer_set = set > KITCHEN_MAX ? KITCHEN_MAX : set;
+		}
+	}
+	kitchen_arm(server);
+	clock_publish(server);
+}
+
+/* ---- the clock's alarm (2026-12-16, the ALARM key) ----
+ *
+ * Set by the wheel over its page -- the hours over its hours, the minutes over its minutes -- and on or
+ * off by its bell (turning it sets it on, as an alarm clock's knob does not but a telephone's does). Set,
+ * it rings every day at that time: the clock's own buzzer, two pairs of beeps a second growing louder
+ * over the first half minute, and its page up. Any press on the clock quiets it for the day; the snooze
+ * quiets it for nine minutes. Left alone it rings for two minutes. It keeps its own time (clk.alm) and is
+ * looked for once a second (clock_tick), a game or the door in front or not; asleep, the machine does
+ * not wake for it. What it is set for is kept in $XDG_STATE_HOME/desk/alarm ("07:30 on") for the next
+ * login. With no ALARM key on the clock it does not ring. */
+#define ALARM_RING_S 120.0
+#define ALARM_SNOOZE_S (9.0 * 60.0)
+#define ALARM_SWELL_S 30.0
+
+static bool alarm_path(char *out, size_t n, bool make)
+{
+	char dir[512];
+	const char *st = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+	if (st && *st == '/') {
+		snprintf(dir, sizeof dir, "%s/desk", st);
+	} else if (home && *home == '/') {
+		snprintf(dir, sizeof dir, "%s/.local/state/desk", home);
+	} else {
+		return false;
+	}
+	if (make) {
+		mkdir(dir, 0700);
+	}
+	return (size_t)snprintf(out, n, "%s/alarm", dir) < n;
+}
+
+static void alarm_load(struct desk_server *server)
+{
+	server->clk.alarm_minute = 7 * 60;
+	server->clk.alarm_state = DESK_ALARM_OFF;
+	char path[600];
+	if (!alarm_path(path, sizeof path, false)) {
+		return;
+	}
+	FILE *f = fopen(path, "re");
+	if (!f) {
+		return;
+	}
+	int h, m;
+	char word[8] = "";
+	if (fscanf(f, "%d:%d %7s", &h, &m, word) >= 2 && h >= 0 && h < 24 && m >= 0 && m < 60) {
+		server->clk.alarm_minute = h * 60 + m;
+		server->clk.alarm_state = !strcmp(word, "on") ? DESK_ALARM_ON : DESK_ALARM_OFF;
+	}
+	fclose(f);
+}
+
+static void alarm_save(struct desk_server *server)
+{
+	char path[600], tmp[640];
+	if (!alarm_path(path, sizeof path, true)) {
+		return;
+	}
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	FILE *f = fopen(tmp, "we");
+	if (!f) {
+		return;
+	}
+	fprintf(f, "%02d:%02d %s\n", server->clk.alarm_minute / 60, server->clk.alarm_minute % 60,
+		server->clk.alarm_state == DESK_ALARM_OFF ? "off" : "on");
+	if (fclose(f) == 0) {
+		rename(tmp, path);
+	} else {
+		unlink(tmp);
+	}
+}
+
+static double alarm_snooze_left(const struct desk_server *server)
+{
+	return server->clk.alarm_state == DESK_ALARM_SNOOZED
+		? fmax(server->clk.alarm_wake_at - monotonic_sec(), 0.0) : 0.0;
+}
+
+static void alarm_arm(struct desk_server *server)
+{
+	if (!server->clk.alm) {
+		return;
+	}
+	int ms = 0;
+	if (server->clk.alarm_state == DESK_ALARM_RINGING) {
+		ms = 400;
+	} else if (server->clk.alarm_state == DESK_ALARM_SNOOZED) {
+		ms = (int)ceil(alarm_snooze_left(server) * 1000.0) + 1;
+	}
+	wl_event_source_timer_update(server->clk.alm, ms);
+}
+
+static void alarm_hush(struct desk_server *server)
+{
+	for (size_t i = 0; i < sizeof server->clk.alarm_beep / sizeof server->clk.alarm_beep[0]; i++) {
+		if (server->clk.alarm_beep[i]) {
+			desk_sound_stop(server->clk.alarm_beep[i], 0.02);
+			server->clk.alarm_beep[i] = 0;
+		}
+	}
+	server->clk.alarm_beeps_to = 0.0;
+}
+
+/* a second's worth of beeps asked for ahead: two pairs, a little louder each second for the first half
+ * minute, as an alarm clock's swell */
+static void alarm_beeps(struct desk_server *server, double now)
+{
+	const int n = (int)(sizeof server->clk.alarm_beep / sizeof server->clk.alarm_beep[0]);
+	if (server->clk.alarm_beeps_to < now) {
+		server->clk.alarm_beeps_to = now + 0.05;
+	}
+	while (server->clk.alarm_beeps_to < now + 1.2) {
+		double into = server->clk.alarm_beeps_to - server->clk.alarm_ring_at;
+		double vol = 0.16 + 0.28 * fmin(fmax(into / ALARM_SWELL_S, 0.0), 1.0);
+		static const double AT[4] = { 0.0, 0.12, 0.50, 0.62 };
+		for (int k = 0; k < 4; k++) {
+			int i = server->clk.alarm_beep_n++ % n;
+			server->clk.alarm_beep[i] = desk_sound_play_exact(DESK_SND_BEEP, 0.0, vol, 0.94,
+				server->clk.alarm_beeps_to + AT[k] - now);
+		}
+		server->clk.alarm_beeps_to += 1.0;
+	}
+}
+
+static void alarm_ring(struct desk_server *server)
+{
+	double now = monotonic_sec();
+	server->clk.alarm_state = DESK_ALARM_RINGING;
+	server->clk.alarm_ring_at = now;
+	server->clk.alarm_beeps_to = 0.0;
+	alarm_beeps(server, now);
+	if (desk_clock_mode_key(DESK_CLOCK_ALARM) >= 0) {
+		clock_set_mode(server, DESK_CLOCK_ALARM);
+	}
+	wlr_log(WLR_INFO, "clock: the alarm rings (%02d:%02d)", server->clk.alarm_minute / 60,
+		server->clk.alarm_minute % 60);
+	alarm_arm(server);
+}
+
+/* quiet: for the day (it is set still, for tomorrow) */
+static void alarm_stop(struct desk_server *server)
+{
+	alarm_hush(server);
+	if (server->clk.alarm_state == DESK_ALARM_RINGING || server->clk.alarm_state == DESK_ALARM_SNOOZED) {
+		wlr_log(WLR_INFO, "clock: the alarm is quiet till tomorrow");
+	}
+	server->clk.alarm_state = DESK_ALARM_ON;
+	alarm_arm(server);
+	clock_publish(server);
+}
+
+static void alarm_snooze(struct desk_server *server)
+{
+	alarm_hush(server);
+	server->clk.alarm_state = DESK_ALARM_SNOOZED;
+	server->clk.alarm_wake_at = monotonic_sec() + ALARM_SNOOZE_S;
+	wlr_log(WLR_INFO, "clock: the alarm snoozes for %.0f minutes", ALARM_SNOOZE_S / 60.0);
+	alarm_arm(server);
+	clock_publish(server);
+}
+
+static int alarm_timer_cb(void *data)
+{
+	struct desk_server *server = data;
+	double now = monotonic_sec();
+	if (server->clk.alarm_state == DESK_ALARM_SNOOZED && now >= server->clk.alarm_wake_at - 0.002) {
+		alarm_ring(server);
+	} else if (server->clk.alarm_state == DESK_ALARM_RINGING) {
+		if (now - server->clk.alarm_ring_at >= ALARM_RING_S) {
+			/* rung for two minutes with nobody there: quiet, and set for tomorrow */
+			alarm_hush(server);
+			server->clk.alarm_state = DESK_ALARM_ON;
+			wlr_log(WLR_INFO, "clock: the alarm rang for %.0f minutes and stopped", ALARM_RING_S / 60.0);
+		} else {
+			alarm_beeps(server, now);
+		}
+	}
+	alarm_arm(server);
+	if (!server->play_rest) {
+		clock_publish(server);
+	}
+	return 0;
+}
+
+/* the minute it is now, as alarm_rang counts them */
+static long alarm_minute_now(int *hm)
+{
+	time_t now = time(NULL);
+	struct tm tm;
+	localtime_r(&now, &tm);
+	if (hm) {
+		*hm = tm.tm_hour * 60 + tm.tm_min;
+	}
+	return (long)(tm.tm_year * 400 + tm.tm_yday) * 1440 + tm.tm_hour * 60 + tm.tm_min;
+}
+
+/* set on, or to a time: a time that is now -- this minute begun -- is tomorrow's, as an alarm clock's is */
+static void alarm_from_now(struct desk_server *server)
+{
+	int hm;
+	long minute = alarm_minute_now(&hm);
+	server->clk.alarm_rang = hm == server->clk.alarm_minute ? minute : 0;
+}
+
+/* the bell pressed: ringing or asleep, quiet for the day; otherwise on, or off */
+static void alarm_bell(struct desk_server *server)
+{
+	switch (server->clk.alarm_state) {
+	case DESK_ALARM_RINGING:
+	case DESK_ALARM_SNOOZED:
+		alarm_stop(server);
+		return;
+	case DESK_ALARM_ON:
+		server->clk.alarm_state = DESK_ALARM_OFF;
+		break;
+	default:
+		server->clk.alarm_state = DESK_ALARM_ON;
+		alarm_from_now(server);
+		break;
+	}
+	alarm_save(server);
+	alarm_arm(server);
+	clock_publish(server);
+}
+
+/* the wheel over its hours or its minutes: turned, and set on (asleep, the snooze forgotten) */
+static void alarm_turn(struct desk_server *server, int field, int notches)
+{
+	if (!notches || server->clk.alarm_state == DESK_ALARM_RINGING) {
+		return;
+	}
+	int at = server->clk.alarm_minute;
+	if (field == DESK_ALARM_FIELD_HOURS) {
+		at = ((at / 60 + notches) % 24 + 24) % 24 * 60 + at % 60;
+	} else {
+		at = ((at % 60 + notches) % 60 + 60) % 60 + at / 60 * 60;
+	}
+	server->clk.alarm_minute = at;
+	alarm_hush(server);
+	server->clk.alarm_state = DESK_ALARM_ON;
+	/* (a minute set to now does not ring until tomorrow's) */
+	alarm_from_now(server);
+	alarm_save(server);
+	alarm_arm(server);
+	clock_publish(server);
+}
+
+/* once a second: its minute come, set, and its key on the clock -- it rings, once in that minute */
+static void alarm_check(struct desk_server *server)
+{
+	if (server->clk.alarm_state != DESK_ALARM_ON || desk_clock_mode_key(DESK_CLOCK_ALARM) < 0) {
+		return;
+	}
+	int hm;
+	long minute = alarm_minute_now(&hm);
+	if (hm != server->clk.alarm_minute || server->clk.alarm_rang == minute) {
+		return;
+	}
+	server->clk.alarm_rang = minute;
+	alarm_ring(server);
+	clock_publish(server);
+}
+
+/* The clock put together as shell.conf has it (2026-12-16, clock-parts.h): its display's light, its
+ * keys, the seconds and the colon, and the WORLD page's towns. A page no key turns up any more goes
+ * back to the time; a timer no key is left for stops. (What its case is made of is the room's:
+ * wood_apply.) */
+static void clock_face_apply(struct desk_server *server)
+{
+	const struct shell_conf *c = &server->conf;
+	desk_clock_set_face(c->clock_display, c->clock_keys, c->clock_seconds, c->clock_colon);
+	for (int i = 0; i < DESK_CLOCK_TOWNS; i++) {
+		char name[16], zone[96];
+		const char *w = c->clock_world[i];
+		if (!desk_ck_town(w, strlen(w), name, sizeof name, zone, sizeof zone)) {
+			const char *m = DESK_CK_TOWN_MADE[i];
+			desk_ck_town(m, strlen(m), name, sizeof name, zone, sizeof zone);
+		}
+		snprintf(server->clk.town_name[i], sizeof server->clk.town_name[i], "%s", name);
+		snprintf(server->clk.town_zone[i], sizeof server->clk.town_zone[i], "%s", zone);
+	}
+	if (server->clk.mode != DESK_CLOCK_TIME && desk_clock_mode_key(server->clk.mode) < 0) {
+		server->clk.mode = DESK_CLOCK_TIME;
+	}
+	if (desk_clock_mode_key(DESK_CLOCK_TIMER) < 0 && server->clk.timer_state != DESK_TIMER_STOPPED) {
+		kitchen_hush(server);
+		server->clk.timer_state = DESK_TIMER_STOPPED;
+		server->clk.timer_left = server->clk.timer_set;
+		kitchen_arm(server);
+	}
+	/* an alarm no key is left for: quiet (and set still, should the key come back) */
+	if (desk_clock_mode_key(DESK_CLOCK_ALARM) < 0 && (server->clk.alarm_state == DESK_ALARM_RINGING
+			|| server->clk.alarm_state == DESK_ALARM_SNOOZED)) {
+		alarm_hush(server);
+		server->clk.alarm_state = DESK_ALARM_ON;
+		alarm_arm(server);
+	}
+	clock_publish(server);
+}
+
 static void clock_publish(struct desk_server *server)
 {
 	struct desk_clock_state st;
@@ -18691,6 +23966,30 @@ static void clock_publish(struct desk_server *server)
 	st.ime[0] = '\0';
 	desk_media_read(&st.media, st.now);
 #endif
+	/* the WORLD page's towns (their zones read as they are first wanted, zones.c) */
+	if (st.mode == DESK_CLOCK_WORLD) {
+		time_t wall = time(NULL);
+		st.world_here = desk_zone_here(wall);
+		for (int i = 0; i < DESK_CLOCK_TOWNS; i++) {
+			bool dst;
+			snprintf(st.world_name[i], sizeof st.world_name[i], "%s", server->clk.town_name[i]);
+			st.world_ok[i] = server->clk.town_zone[i][0]
+				&& desk_zone_offset(server->clk.town_zone[i], wall, &st.world_off[i], &dst);
+		}
+	}
+	/* and the kitchen timer */
+	st.timer_set = server->clk.timer_set;
+	st.timer_state = server->clk.timer_state;
+	st.timer_left = kitchen_left(server);
+	/* and the alarm */
+	st.alarm_minute = server->clk.alarm_minute;
+	st.alarm_state = server->clk.alarm_state;
+	st.alarm_snooze = alarm_snooze_left(server);
+	/* and a level a key gave it a moment ago */
+	st.level_until = server->clk.level_until;
+	st.level_what = server->clk.level_what;
+	st.level = server->clk.level;
+	st.level_muted = server->clk.level_muted;
 	desk_clock_set(&st);
 	clock_repaint(server);
 	/* and back when it will next come out different by itself */
@@ -18702,13 +24001,20 @@ static void clock_publish(struct desk_server *server)
 
 static int clock_timer_cb(void *data)
 {
-	clock_publish(data);
+	struct desk_server *server = data;
+	/* (under a game: put up again when it is over, play_end) */
+	if (!server->play_rest) {
+		clock_publish(server);
+	}
 	return 0;
 }
 
 static void clock_changed_cb(void *data)
 {
-	clock_publish(data);
+	struct desk_server *server = data;
+	if (!server->play_rest) {
+		clock_publish(server);
+	}
 }
 
 /* the weather has come in: the door out in it */
@@ -18837,6 +24143,31 @@ static void clock_press(struct desk_server *server, uint32_t button, bool *taken
 		rec_end(server);
 		return;
 	}
+	/* the alarm ringing: any press on the clock quiets it for the day -- but the snooze, which is the
+	 * snooze */
+	if (server->clk.alarm_state == DESK_ALARM_RINGING && button == BTN_LEFT) {
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 1.0);
+		if (server->clk.mode == DESK_CLOCK_ALARM && pk.button == DESK_ALARM_SNOOZE) {
+			alarm_snooze(server);
+		} else {
+			alarm_stop(server);
+		}
+		return;
+	}
+	/* the timer ringing: any press on the clock quiets it first, as a kitchen timer's does */
+	if (server->clk.timer_state == DESK_TIMER_RINGING && button == BTN_LEFT) {
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 1.0);
+		kitchen_go(server);
+		return;
+	}
+	/* the right button: the clock's page of the blueprint, to put it together otherwise (2026-12-16) */
+	if (button == BTN_RIGHT) {
+		const char *words[] = { "--page", "clock", NULL };
+		wlr_log(WLR_INFO, "clock: its page of the blueprint");
+		desk_run_with("desk-blueprint", words);
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.6);
+		return;
+	}
 	if (pk.key >= 0) {
 		if (button == BTN_LEFT) {
 			server->clk.pressed = pk.key;
@@ -18860,6 +24191,14 @@ static void clock_press(struct desk_server *server, uint32_t button, bool *taken
 			clock_set_volume(server, pk.bar_value);
 		}
 	}
+	/* the timer's marks (and its time, which is GO's too), and the alarm's (its time the bell's): they
+	 * act when let go over themselves */
+	if ((server->clk.mode == DESK_CLOCK_TIMER || server->clk.mode == DESK_CLOCK_ALARM) && button == BTN_LEFT
+		&& pk.button >= 0) {
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.8);
+		server->clk.media_down = pk.button;
+		clock_publish(server);
+	}
 }
 
 /* A button let go: a key held and let go over itself turns its page up,
@@ -18877,9 +24216,24 @@ static bool clock_release(struct desk_server *server)
 		struct desk_clock_pick pk;
 		if (desk_clock_pick(server->desk_w, server->desk_h, server->cursor->x,
 				server->cursor->y, server->drawer_t, &pk) && pk.button == which) {
+			if (server->clk.mode == DESK_CLOCK_TIMER) {
+				if (which == DESK_TIMER_GO) {
+					kitchen_go(server);
+				} else {
+					kitchen_reset(server);
+				}
+			} else if (server->clk.mode == DESK_CLOCK_ALARM) {
+				if (which == DESK_ALARM_BELL) {
+					alarm_bell(server);
+				} else if (server->clk.alarm_state == DESK_ALARM_SNOOZED) {
+					/* asleep, the snooze again: quiet for the day */
+					alarm_stop(server);
+				}
+			} else {
 #ifdef DESK_HAVE_POST
-			desk_media_command(which);
+				desk_media_command(which);
 #endif
+			}
 		}
 		clock_publish(server);
 		return true;
@@ -18926,7 +24280,45 @@ static bool clock_axis(struct desk_server *server, const struct wlr_pointer_axis
 		d = (double)event->delta_discrete / 120.0 * 15.0;
 	}
 	if (event->orientation != WL_POINTER_AXIS_VERTICAL_SCROLL
-		|| (server->clk.mode != DESK_CLOCK_TIME && server->clk.mode != DESK_CLOCK_MEDIA)) {
+		|| (server->clk.mode != DESK_CLOCK_TIME && server->clk.mode != DESK_CLOCK_MEDIA
+			&& server->clk.mode != DESK_CLOCK_TIMER && server->clk.mode != DESK_CLOCK_ALARM)) {
+		return true;
+	}
+	if (server->clk.mode == DESK_CLOCK_ALARM) {
+		/* an hour or a minute a notch, up for later */
+		server->clk.vol_scroll += d;
+		int notches = 0;
+		while (server->clk.vol_scroll >= 15.0) {
+			notches--;
+			server->clk.vol_scroll -= 15.0;
+		}
+		while (server->clk.vol_scroll <= -15.0) {
+			notches++;
+			server->clk.vol_scroll += 15.0;
+		}
+		if (notches && server->clk.alarm_state != DESK_ALARM_RINGING) {
+			snd_at(server, DESK_SND_KNOB_TICK, server->cursor->x, 0.7);
+			alarm_turn(server, pk.field == DESK_ALARM_FIELD_HOURS ? DESK_ALARM_FIELD_HOURS
+				: DESK_ALARM_FIELD_MINUTES, notches);
+		}
+		return true;
+	}
+	if (server->clk.mode == DESK_CLOCK_TIMER) {
+		/* a minute a notch, up for more */
+		server->clk.vol_scroll += d;
+		int notches = 0;
+		while (server->clk.vol_scroll >= 15.0) {
+			notches--;
+			server->clk.vol_scroll -= 15.0;
+		}
+		while (server->clk.vol_scroll <= -15.0) {
+			notches++;
+			server->clk.vol_scroll += 15.0;
+		}
+		if (notches && server->clk.timer_state != DESK_TIMER_RINGING) {
+			snd_at(server, DESK_SND_KNOB_TICK, server->cursor->x, 0.7);
+			kitchen_turn(server, notches);
+		}
 		return true;
 	}
 	server->clk.vol_scroll += d;
@@ -18970,7 +24362,7 @@ static void clock_tick(struct desk_server *server)
 			server->clk.sum_all += s->draw_w;
 			server->clk.n_all++;
 		}
-		if (server->clk.mode == DESK_CLOCK_PC) {
+		if (server->clk.mode == DESK_CLOCK_PC && !server->play_rest) {
 			desk_meters_read(&server->clk.pc);
 			server->clk.pc_reads++;
 		}
@@ -18981,7 +24373,20 @@ static void clock_tick(struct desk_server *server)
 	desk_media_tick();
 #endif
 	things_say(server);
+	/* while a game has the screen the rest waits: the occasions, a look for
+	 * a new version, the programs read again, the clock's face (the day is
+	 * kept count of, but no show is put on) */
+	alarm_check(server);
+	quiet_publish(server);
+	if (server->playing) {
+		show_midnight_check(server);
+		if (!server->play_rest) {
+			clock_publish(server);   /* (the desk's screen is still to be seen) */
+		}
+		return;
+	}
 	desk_occasion_tick();
+	desk_update_tick();
 	/* programs installed or taken away while the desk is up: read in
 	 * again, but not under the hand of somebody at the bookcase */
 	char why[600];
@@ -19001,6 +24406,22 @@ static void clock_tick(struct desk_server *server)
  * pulls the slip out, and the card it is stuck on comes out with it, with
  * the program's menu on it. A program that is nothing but a menu has its
  * card come out whichever button it is. */
+
+/* The networks to choose from where no network applet's slip has them (network_list_open):
+ * the switchboard's card if the set has one, else the program that edits the connections. */
+static void network_list_else(struct desk_server *server)
+{
+	if (desk_console_piece_here(DESK_CC_BOARD)) {
+		wlr_log(WLR_INFO, "network: no network applet in the tray; the switchboard's card");
+		if (!console_up(server) || server->cc_to < 0.5) {
+			console_toggle(server);
+		}
+		ccd_open(server, DESK_CC_WIFI);
+		return;
+	}
+	wlr_log(WLR_INFO, "network: no network applet in the tray and no switchboard: the connections");
+	console_open_settings(server, DESK_CC_NET);
+}
 
 #ifdef DESK_HAVE_POST
 
@@ -19298,6 +24719,50 @@ static bool card_out(const struct desk_server *server)
 	return server->slp.card && server->slp.pull_to > 0.5;
 }
 
+/* ---- the networks to choose from ----
+ *
+ * (2026-12-20)
+ * Every way in to "the network" -- the Control Panel's meter, Shell Settings' first network row,
+ * a program's button by desk-ctl network, or the meter -- comes to the same thing, as on Xfce's
+ * panel: the list of networks to join, which is the network applet's own slip's card, out on the
+ * desk; a network in it is joined by the applet, which asks for its password itself. Where no such
+ * applet is in the tray, the switchboard's card if the set has one; with neither, the program that
+ * edits the connections, as the meter opened before. */
+static const struct desk_tray_item *network_slip(void)
+{
+	/* the applets' own Ids: NetworkManager's GTK applet (as Xfce and MATE have it) and LXQt's */
+	static const char *const IDS[] = { "nm-applet", "nm-tray", NULL };
+	const struct desk_tray_item *items = NULL;
+	int n = desk_tray_items(&items);
+	for (int i = 0; i < n; i++) {
+		for (int k = 0; IDS[k]; k++) {
+			if (!strcmp(items[i].name_id, IDS[k])) {
+				return &items[i];
+			}
+		}
+	}
+	return NULL;
+}
+
+static void network_list_open(struct desk_server *server)
+{
+	const struct desk_tray_item *it = network_slip();
+	if (it) {
+		unsigned id = it->id;
+		/* the slips are at the back of the desk: back to it from the set or the bookcase */
+		if (console_up(server) && server->cc_to > 0.5) {
+			console_toggle(server);
+		}
+		if (shelf_up(server) && server->shelf_to > 0.5) {
+			shelf_toggle(server);
+		}
+		wlr_log(WLR_INFO, "network: the networks to choose from, on the %s slip's card", it->name_id);
+		card_open(server, id);
+		return;
+	}
+	network_list_else(server);
+}
+
 /* Where the card is under the pointer: an entry, -2 its head, -1 the card
  * but nothing on it, -3 not the card. */
 static int card_under(struct desk_server *server, struct desk_card *c)
@@ -19415,8 +24880,7 @@ static void slips_tick_frame(struct desk_server *server)
 	}
 }
 
-/* A slip pulled down by a finger (2026-11-12, the owner: 右上の紙の部分（システムトレイ）も引っ張って
- * 出てくるように): its card comes out under the finger, as far as the finger goes, and let go it
+/* A slip pulled down by a finger (2026-11-12): its card comes out under the finger, as far as the finger goes, and let go it
  * goes the rest of the way out, or back in, as the finger was going. */
 static bool hand_card_begin(struct desk_server *server, double x, double y, double fy)
 {
@@ -19757,6 +25221,12 @@ static bool card_out(const struct desk_server *server)
 	return false;
 }
 
+/* no tray without the post: what there is instead */
+static void network_list_open(struct desk_server *server)
+{
+	network_list_else(server);
+}
+
 static bool card_press(struct desk_server *server, uint32_t button)
 {
 	(void)server;
@@ -19969,17 +25439,149 @@ static void cpu_letter(struct desk_server *server)
 	}
 }
 
+/* A newer DEsk is out (update.c): a letter of the desk's own -- when it is
+ * found, and again in each login while it is newer than this DEsk -- with
+ * Update (desk-update putting it in, in a terminal) when the release has its
+ * archive and the archive's SHA-256, and its page either way. */
+#ifdef DESK_HAVE_POST
+static unsigned g_update_letter;   /* the one in the post, so that a second does not pile on it */
+static unsigned g_update_answer;   /* and Look now's answer */
+#endif
+
+static void update_found_cb(const struct desk_update_news *news, void *data)
+{
+	(void)data;
+#ifdef DESK_HAVE_POST
+	struct desk_note note = { 0 };
+	snprintf(note.summary, sizeof note.summary, TR("%s is out"),
+		news->name[0] ? news->name : news->tag);
+	const char *how = news->can_install
+		? TR("Update fetches it from DEsk's releases on GitHub, checks that it came whole (its "
+			"SHA-256) and runs its installer in a terminal, as when DEsk was put in; the password "
+			"is asked for there. It is used from the next login.")
+		: TR("It has no archive to put in from here: its page has it.");
+	/* the start of the release's notes, as much as there is room for, and then how */
+	size_t room = sizeof note.body - strlen(how) - 3;
+	char notes[sizeof note.body];
+	snprintf(notes, sizeof notes, "%s", news->notes);
+	if (strlen(notes) > room) {
+		size_t cut = room > 4 ? room - 4 : 0;
+		while (cut > 0 && ((unsigned char)notes[cut] & 0xc0) == 0x80) {
+			cut--;   /* not in the middle of a letter */
+		}
+		memcpy(notes + cut, "\xe2\x80\xa6", 4);   /* ... */
+	}
+	snprintf(note.body, sizeof note.body, "%s%s%s", notes, notes[0] ? "\n\n" : "", how);
+	snprintf(note.desktop, sizeof note.desktop, "desk-settings");
+	note.n_actions = 0;
+	if (news->can_install) {
+		snprintf(note.action_key[note.n_actions], sizeof note.action_key[0], "desk-update");
+		snprintf(note.action_label[note.n_actions], sizeof note.action_label[0], "%s",
+			TR("Update"));
+		note.n_actions++;
+	}
+	if (news->page[0]) {
+		snprintf(note.action_key[note.n_actions], sizeof note.action_key[0], "desk-update-page");
+		snprintf(note.action_label[note.n_actions], sizeof note.action_label[0], "%s",
+			TR("Release page"));
+		note.n_actions++;
+	}
+	if (g_update_letter) {
+		desk_post_dismiss(g_update_letter);
+	}
+	if (g_update_answer) {
+		desk_post_dismiss(g_update_answer);   /* Look now's "the newest", no longer so */
+		g_update_answer = 0;
+	}
+	g_update_letter = desk_post_own(&note);
+	wlr_log(WLR_INFO, "a letter: %s is out", news->tag);
+#else
+	(void)news;
+#endif
+}
+
+/* What Shell Settings' Look now found, when it is not a newer DEsk: a letter too */
+static void update_answer_cb(int result, void *data)
+{
+	(void)data;
+#ifdef DESK_HAVE_POST
+	struct desk_note note = { 0 };
+	if (result == DESK_UPDATE_NONE) {
+		snprintf(note.summary, sizeof note.summary, "%s", TR("This is the newest DEsk"));
+		snprintf(note.body, sizeof note.body, TR("DEsk %s is the newest there is on github.com."),
+			DESK_VERSION);
+	} else if (result == DESK_UPDATE_NOT_INSTALLER) {
+		snprintf(note.summary, sizeof note.summary, "%s", TR("Not updated from here"));
+		snprintf(note.body, sizeof note.body, "%s", TR("This DEsk was not put in by its installer, "
+			"so it is not updated from here: it is updated the way it was put in."));
+	} else {
+		snprintf(note.summary, sizeof note.summary, "%s", TR("No answer from github.com"));
+		snprintf(note.body, sizeof note.body, "%s", TR("Whether there is a newer DEsk could not be "
+			"found out: github.com could not be reached, or did not answer. Look again later."));
+	}
+	snprintf(note.desktop, sizeof note.desktop, "desk-settings");
+	note.n_actions = 0;
+	if (g_update_answer) {
+		desk_post_dismiss(g_update_answer);
+	}
+	if (result != DESK_UPDATE_FAILED && g_update_letter) {
+		/* the newer one it told of is not there now (a release taken down): its letter goes */
+		desk_post_dismiss(g_update_letter);
+		g_update_letter = 0;
+	}
+	g_update_answer = desk_post_own(&note);
+	wlr_log(WLR_INFO, "a letter: Look now found %s", result == DESK_UPDATE_NONE ? "none newer"
+		: result == DESK_UPDATE_NOT_INSTALLER ? "a DEsk not put in by its installer" : "no answer");
+#else
+	(void)result;
+#endif
+}
+
+/* desk-update putting the newer DEsk in, in a terminal, where the password is
+ * asked for -- from the letter's Update and from Shell Settings'; its page,
+ * when the release has no archive to put in */
+static void update_install(void)
+{
+	struct desk_update_news news;
+	if (!desk_update_last(&news)) {
+		wlr_log(WLR_INFO, "Update: nothing newer is known");
+		return;
+	}
+	if (news.can_install) {
+		char *argv[] = { (char *)desk_update_helper(), "install", news.tag, NULL };
+		wlr_log(WLR_INFO, "Update: %s install %s, in a terminal", argv[0], news.tag);
+		desk_terminal_launch(argv);
+	} else if (news.page[0]) {
+		char *const argv[] = { "xdg-open", news.page, NULL };
+		spawn_argv(argv);
+	}
+}
+
 /* What a letter of the desk's own offers to do (desk_post_own), done here;
- * and you turn back to the desk, where what it opened comes. */
+ * and you turn back to the desk, where what it opened comes. The letter of a
+ * newer DEsk stays in the post when its page is opened, for its Update after
+ * (2026-12-23). */
 static void own_letter_action(struct desk_server *server, unsigned id, const char *key)
 {
 	if (!strcmp(key, "desk-settings")) {
 		settings_open();
 	}
+	struct desk_update_news news;
+	bool keep = false;
+	if (!strcmp(key, "desk-update")) {
+		update_install();
+	} else if (!strcmp(key, "desk-update-page") && desk_update_last(&news) && news.page[0]) {
+		char *const argv[] = { "xdg-open", news.page, NULL };
+		spawn_argv(argv);
+		keep = true;
+	}
 #ifdef DESK_HAVE_POST
-	desk_post_dismiss(id);
+	if (!keep) {
+		desk_post_dismiss(id);
+	}
 #else
 	(void)id;
+	(void)keep;
 #endif
 	if (post_up(server)) {
 		post_toggle(server);
@@ -20028,6 +25630,13 @@ static void room_landed(struct desk_server *server)
 	server->icons_shown = true;
 	desktop_paint(server);
 	windows_keep_off_tray(server);
+	/* (where the ALL APPS plate lies along the back of this room, and clear of what stands there --
+	 * 2026-12-22: it is the fourth along it, and what stands moves over for it) */
+	{
+		char say[320];
+		bool clear = desk_allapps_clear(server->desk_w, server->desk_h, say, sizeof say);
+		wlr_log(clear ? WLR_INFO : WLR_ERROR, "along the back: %s%s", say, clear ? "" : " -- on something");
+	}
 	server_schedule_frames(server);
 }
 
@@ -20259,7 +25868,7 @@ static void relight_end(struct desk_server *server)
 		return;
 	}
 	if (server->relight == RELIGHT_OPEN) {
-		wlr_log(WLR_INFO, "the eyes are open on the desk's new wood (%.1f s since it was chosen)",
+		wlr_log(WLR_INFO, "the eyes are open on the desk made anew (%.1f s since it was chosen)",
 			real_sec() - server->relight_chosen);
 	}
 	server->relight = RELIGHT_NONE;
@@ -20307,7 +25916,8 @@ static void relight_begin(struct desk_server *server)
 	server->relight_chosen = real_sec();
 	/* somebody is waiting in the dark for it: all the machine has (desk_bake_calm) */
 	desk_bake_calm(false);
-	wlr_log(WLR_INFO, "another wood chosen: the lamp goes down, and the room is traced in the dark");
+	wlr_log(WLR_INFO, "another wood chosen, or another place for what stands at the back: the lamp goes "
+		"down, and the room is traced in the dark");
 	server_schedule_frames(server);
 }
 
@@ -20359,7 +25969,7 @@ static void relight_tick(struct desk_server *server)
 			server->relight_ready_at = now;
 		}
 		if (ready && t >= RELIGHT_HOLD_S && now - server->relight_ready_at >= RELIGHT_HOLD_S) {
-			wlr_log(WLR_INFO, "the room is traced in the new wood (%.1f s in the dark): the eyes open",
+			wlr_log(WLR_INFO, "the room is traced as the desk is made now (%.1f s in the dark): the eyes open",
 				t);
 			desk_bake_calm(true);
 			server->relight = RELIGHT_OPEN;
@@ -20759,7 +26369,7 @@ static int termite_snacks(struct desk_server *server, struct tm_snack *out, int 
 	int n = 0;
 	struct desk_toplevel *v;
 	wl_list_for_each(v, &server->toplevels, link) {
-		if (n >= cap || v->nibbles >= NIBBLES_PER_SHEET || v->unmanaged) {
+		if (n >= cap || v->nibbles >= NIBBLES_PER_SHEET || v->unmanaged || !view_here(server, v)) {
 			continue;
 		}
 		const struct desk_sheet *s = &v->sheet;
@@ -21048,10 +26658,13 @@ static void termites_restore(struct desk_server *server)
  * the way of them. */
 static bool termites_wanted(struct desk_server *server, double now)
 {
+	/* (a desk of metal, plastic or stone is nothing for them to eat) */
 	if ((!server->conf.termites && !server->tm_preview) || !server->layer_bugs || server->dark
+		|| server->conf.desk_wood >= DESK_WOOD_TIMBERS
 		|| locked(server) || server->idle_held || shelf_up(server) || console_up(server)
 		|| post_up(server) || paper_moved(server) || server->desk_w < 100
-		|| server->desk_h < 100 || server->sw_on || server->sw_shown || server->snip_on) {
+		|| server->desk_h < 100 || server->sw_on || server->sw_shown || server->snip_on
+		|| server->desk_slide_t0 > 0.0) {
 		return false;
 	}
 	struct desk_toplevel *v;
@@ -21216,6 +26829,15 @@ static void termites_requests(struct desk_server *server)
 		server->tm_preview_at = real_sec();
 		server->tm_preview = true;
 		termites_tick(server);
+	} else if (!strncmp(word, "update-look", 11)) {
+		/* Shell Settings' Look now: what is found comes as a letter (update_answer_cb) */
+		desk_update_look_now();
+	} else if (!strncmp(word, "update-install", 14)) {
+		/* Shell Settings' Update */
+		update_install();
+	} else if (!strncmp(word, "blueprint", 9)) {
+		/* Shell Settings' LAYOUT: the room's layout, unrolled over the desk */
+		desk_run("desk-blueprint");
 	} else if (!strncmp(word, "mat-pick", 8) || !strncmp(word, "mat-whole", 9)) {
 		/* desk-mat chooses them, makes prints of them and lays them under the
 		 * mat; the desk sees them come in its file (mat_papers_poll) */
@@ -21242,10 +26864,21 @@ static void tick_chore(struct desk_server *server, const char *what,
 	}
 }
 
+static void play_round(struct desk_server *server);
+
 static int tick_cb(void *data)
 {
 	struct desk_server *server = data;
 	prof_report(real_sec());
+	/* a game has the screen: only what must go on, every two seconds
+	 * (play_round) -- nothing traced, filmed or made ahead under it */
+	if (server->play_rest) {
+		play_round(server);
+		if (server->tick) {
+			wl_event_source_timer_update(server->tick, 2000);
+		}
+		return 0;
+	}
 	/* the lamp's count, while nothing else is moving (boot_tick, relight_tick) */
 	if (server->boot_on || server->relight) {
 		server_schedule_frames(server);
@@ -21271,12 +26904,16 @@ static int tick_cb(void *data)
 	server->tick_worst = NULL;
 	server->tick_worst_ms = 0.0;
 	tick_chore(server, "the gadgets' faces", desktop_tick);
-	tick_chore(server, "the views made ahead", views_prewarm);
-	tick_chore(server, "the door's films", lock_films);
+	/* (a game on another screen: nothing made ahead meanwhile) */
+	if (!server->playing) {
+		tick_chore(server, "the views made ahead", views_prewarm);
+		tick_chore(server, "the door's films", lock_films);
+	}
 	tick_chore(server, "the clock", clock_tick);
 	tick_chore(server, "the blank sheets", base_timeouts);
 	tick_chore(server, "the settings", shell_conf_poll);
 	tick_chore(server, "the mat's pictures", mat_papers_poll);
+	tick_chore(server, "the frames' photos", frame_photos_poll);
 	tick_chore(server, "the termites", termites_requests);
 	tick_chore(server, "the termites", termites_tick);
 	/* The clock and the calendar live on the bookcase shelf now, and the
@@ -21285,7 +26922,10 @@ static int tick_cb(void *data)
 	 * thrown at each mark and rings about it before it settles, and at one
 	 * frame a second there is no throw and no ring, only a picture of a
 	 * clock that differs from the last picture of a clock. */
-	bool shelf = shelf_up(server);
+	/* (not behind the door, down over it: locked from the bookcase, it was
+	 * painted and its frames asked for ten times a second where nobody could
+	 * see it -- 2026-12-17) */
+	bool shelf = shelf_up(server) && !lock_hides(server);
 	if (shelf) {
 		double t0 = real_sec();
 		paint_shelf(server);
@@ -21408,7 +27048,7 @@ static bool pointer_over(struct desk_server *server, struct wlr_scene_tree *tree
 
 static bool window_under(struct desk_server *server)
 {
-	return pointer_over(server, server->layer_win) || pointer_over(server, server->layer_full)
+	return pointer_over(server, server->layer_win_all) || pointer_over(server, server->layer_full_all)
 		|| pointer_over(server, server->layer_xover);
 }
 
@@ -21452,7 +27092,7 @@ static void desk_switch_application(struct desk_server *server)
 		/* nobody has the keys: the one in front is where it starts --
 		 * the open one in front, a folded one being one to go to */
 		wl_list_for_each(next, &server->toplevels, link) {
-			if (next->sheet.phase == SHEET_IDLE && next->scene_tree) {
+			if (next->sheet.phase == SHEET_IDLE && next->scene_tree && view_here(server, next)) {
 				current = next;
 				break;
 			}
@@ -21460,7 +27100,7 @@ static void desk_switch_application(struct desk_server *server)
 	}
 	wl_list_for_each_reverse(next, &server->toplevels, link) {
 		if (next != current && next->scene_tree && !next->unmanaged
-			&& view_takes_keys(next)) {
+			&& view_takes_keys(next) && view_here(server, next)) {
 			switch_to(server, current, next);
 			return;
 		}
@@ -21519,7 +27159,7 @@ static void sw_paper_free(struct sw_paper *p)
 static void spread_hide_windows(struct desk_server *server, bool hide)
 {
 	struct wlr_scene_tree *l[] = {
-		server->layer_folded, server->layer_win, server->layer_full, server->layer_xover,
+		server->layer_folded_all, server->layer_win_all, server->layer_full_all, server->layer_xover,
 	};
 	for (size_t i = 0; i < sizeof l / sizeof l[0]; i++) {
 		wlr_scene_node_set_enabled(&l[i]->node, !hide);
@@ -22007,7 +27647,7 @@ static void switcher_step(struct desk_server *server, int dir)
 		struct desk_toplevel *v;
 		wl_list_for_each(v, &server->toplevels, link) {
 			if (n < SWITCHER_MAX && v != current && v->scene_tree && !v->unmanaged
-				&& view_takes_keys(v)) {
+				&& view_takes_keys(v) && view_here(server, v)) {
 				server->sw_view[n++] = v;
 			}
 		}
@@ -22196,6 +27836,1237 @@ static void switcher_forget(struct desk_server *server, struct desk_toplevel *vi
 	}
 }
 
+/* ---- more than one desk ----------------------------------------------------------------
+ *
+ * The paper can lie on more than one desk (shell.conf desks, Shell Settings' Desks). The desks
+ * stand side by side in a row, the first on the left, each with its windows, its folded sheets
+ * and a window of its with the whole screen; the tabs on the screen's left edge (thing-desks.c)
+ * say how many there are and which is in front of you. Going to another -- its tab, Super+1 to
+ * 4, Super+Ctrl+Left and Right, three fingers across the bare desk -- slides the row along, each
+ * desk with its paper on it, past any between, until that one is in front of you; what stands
+ * along the back -- the Control Panel, the clock, the post box, the ALL APPS plate -- stays where
+ * it is, a shelf the desks go by under (2026-12-10). At once in 2D, with the drawer out or the
+ * camera away from the desk. A window can be taken to the next desk with Super+Shift+Ctrl+Left
+ * and Right (and goes with you), or let go of on its tab. The drawer, the bookcase, the Control
+ * Panel, the post box, the clock and the mat are the same at every desk; a film's little window
+ * lies on whichever is in front of you (win_sticky). Which window was on which desk is not kept
+ * from one login to the next. */
+
+#define DESK_ROW_GAP 0.045     /* the floor between one desk and the next, to the screen's width */
+#define DESK_ROW_SPRING 10.0   /* how quickly the row gets there, a desk away: a spring that does
+                                * not go past (rad/s: 95 % of the way at 0.47 s, the last pixel
+                                * at 0.9 s) -- and a little slower the further it goes */
+#define DESK_ROW_START 0.04    /* the hand taking a moment to get it going (s) */
+#define DESK_END_SEEN 0.035    /* a desk's end, seen from over the middle of the screen: how wide,
+                                * to how far it is off the middle */
+#define DESK_END_DROP 0.022    /* the dark on the floor beside a desk's end, to the screen's width */
+/* The slide the desks run on, along the foot of the back (2026-12-11), in points: */
+#define DESK_RAIL_EDGE 1.0     /* the back's front edge, catching the lamp */
+#define DESK_RAIL_SLIT 2.0     /* the gap between the back and the desks */
+#define DESK_RAIL_PLATE 8.0    /* each desk's steel, screwed along its back edge */
+#define DESK_RAIL_ROD 0.5      /* the rail under it, seen between two desks: to the steel */
+#define DESK_RAIL_FALL 3.0     /* the steel's shadow on the desk */
+#define DESK_RAIL_EVERY 120.0  /* along it: a screw, a slot, a screw ... */
+
+static void view_to_desk(struct desk_toplevel *view, int k)
+{
+	struct desk_server *server = view->server;
+	int was = view->desk;
+	view->desk = k;
+	if (!view->scene_tree) {
+		return;
+	}
+	struct wlr_scene_node *n = &view->scene_tree->node;
+	if (view_sticky(view)) {
+		if (n->parent != server->win_sticky && !view->fullscreen) {
+			wlr_scene_node_reparent(n, server->win_sticky);
+		}
+		return;
+	}
+	if (was == k) {
+		return;
+	}
+	if (n->parent == server->full_desk[was]) {
+		wlr_scene_node_reparent(n, server->full_desk[k]);
+	} else if (n->parent == server->win_desk[was] || n->parent == server->win_sticky) {
+		wlr_scene_node_reparent(n, server->win_desk[k]);
+	}
+	struct desk_sheet *sh = &view->sheet;
+	if (sh->tree && sh->tree->node.parent == server->folded_desk[was]) {
+		wlr_scene_node_reparent(&sh->tree->node, server->folded_desk[k]);
+	}
+}
+
+/* Each desk's paper where it is: where the drawer and the camera have moved the desk to, and
+ * as far aside as the row has slid it. The tabs go with the desk (up, with the drawer out), but
+ * not along the row. */
+static void desks_place(struct desk_server *server)
+{
+	int y = server->desk_dy + server->win_dy;
+	for (int k = 0; k < DESKS_MAX; k++) {
+		if (!server->win_desk[k]) {
+			continue;
+		}
+		int sx = (int)lround(server->desk_slide_x[k]);
+		wlr_scene_node_set_position(&server->win_desk[k]->node, server->desk_dx + sx, y);
+		wlr_scene_node_set_position(&server->folded_desk[k]->node, server->desk_dx + sx, y);
+		wlr_scene_node_set_position(&server->full_desk[k]->node, sx, 0);
+	}
+	if (server->win_sticky) {
+		wlr_scene_node_set_position(&server->win_sticky->node, server->desk_dx, y);
+	}
+	if (server->layer_tabs) {
+		wlr_scene_node_set_position(&server->layer_tabs->node, server->desk_dx, y);
+	}
+}
+
+/* May the row slide, rather than the next desk be there at once: not in 2D, nor with the drawer
+ * out or the camera away from the desk, nor with nothing to slide. */
+static bool desks_may_slide(struct desk_server *server)
+{
+	return !gfx_flat() && server->desk_w >= 64 && server->desk_h >= 64 && !locked(server)
+		&& !paper_moved(server) && !shelf_up(server) && !console_up(server) && !post_up(server)
+		&& server->drawer_t <= 0.004 && !server->drawer_moving;
+}
+
+/* A picture for a piece of the row: a gradient across, w x 4, from (r, g, b, a) at its left
+ * edge to (r1, g1, b1, a1) at its right; lit, its first `lit` pixels lighter, as a desk's top
+ * edge catches the lamp. */
+static struct desk_buf *slide_ramp(const double c0[4], const double c1[4], int lit)
+{
+	struct desk_buf *b = buf_create(32, 4);
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 32, 0);
+	cairo_pattern_add_color_stop_rgba(p, 0.0, c0[0], c0[1], c0[2], c0[3]);
+	cairo_pattern_add_color_stop_rgba(p, 1.0, c1[0], c1[1], c1[2], c1[3]);
+	cairo_set_operator(b->cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source(b->cr, p);
+	cairo_paint(b->cr);
+	cairo_pattern_destroy(p);
+	if (lit != 0) {
+		cairo_set_operator(b->cr, CAIRO_OPERATOR_OVER);
+		cairo_rectangle(b->cr, lit > 0 ? 0 : 32 + lit, 0, abs(lit), 4);
+		cairo_set_source_rgba(b->cr, 0.78, 0.60, 0.42, 0.55);
+		cairo_fill(b->cr);
+	}
+	return b;
+}
+
+/* A node of the row's for a picture of ours, which the hand goes through. */
+static struct wlr_scene_buffer *slide_node(struct desk_server *server, struct desk_buf *b)
+{
+	struct wlr_scene_buffer *n = scene_new(server->layer_slide, &b->base);
+	if (n) {
+		n->point_accepts_input = shadow_accepts;
+	}
+	return n;
+}
+
+/* The mat as the desk shows it (overlay_update), while the row slides: only what of it is on
+ * the back, which does not move -- what is on the desk below is drawn on the desks going by --
+ * or, put back (cut false), all of it again. */
+static void slide_mats_cut(struct desk_server *server, bool cut)
+{
+	static const int MATS[] = { DESK_OVL_MAT, DESK_OVL_MAT_SHEET };
+	for (size_t i = 0; i < sizeof MATS / sizeof MATS[0]; i++) {
+		struct desk_sprite *sp = &server->ovl[MATS[i]];
+		if (!sp->node) {
+			continue;
+		}
+		if (!cut) {
+			scene_source(sp->node, NULL);
+			wlr_scene_buffer_set_dest_size(sp->node, sp->dw, sp->dh);
+			wlr_scene_node_set_enabled(&sp->node->node, sp->drawn);
+			continue;
+		}
+		int rows = server->slide_top - sp->node->node.y;
+		if (!sp->drawn || rows <= 0 || sp->dh <= 0 || sp->bh <= 0) {
+			wlr_scene_node_set_enabled(&sp->node->node, false);
+			continue;
+		}
+		if (rows >= sp->dh) {
+			continue;
+		}
+		struct wlr_fbox src = { 0.0, 0.0, (double)sp->bw, sp->bh * (double)rows / sp->dh };
+		scene_source(sp->node, &src);
+		wlr_scene_buffer_set_dest_size(sp->node, sp->dw, rows);
+	}
+}
+
+/* The row as it was before it slid: its pieces gone, and the mat, the termites' marks and the
+ * clear mat's corner as they were. */
+static void slide_unlay(struct desk_server *server)
+{
+	if (!server->slide_floor) {
+		return;
+	}
+	wlr_scene_node_destroy(&server->slide_floor->node);
+	server->slide_floor = NULL;
+	for (int s = 0; s < 2; s++) {
+		struct wlr_scene_buffer **b[] = { &server->slide_wood[s], &server->slide_end[s][0],
+			&server->slide_end[s][1], &server->slide_drop[s][0], &server->slide_drop[s][1] };
+		for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) {
+			if (*b[i]) {
+				wlr_scene_node_destroy(&(*b[i])->node);
+				*b[i] = NULL;
+			}
+		}
+		for (int e = 0; e < 2; e++) {
+			if (server->slide_lit[s][e]) {
+				wlr_scene_node_destroy(&server->slide_lit[s][e]->node);
+				server->slide_lit[s][e] = NULL;
+			}
+		}
+	}
+	slide_mats_cut(server, false);
+	if (server->layer_scars) {
+		wlr_scene_node_set_enabled(&server->layer_scars->node, true);
+	}
+	if (server->layer_mat) {
+		wlr_scene_node_set_enabled(&server->layer_mat->node, true);
+	}
+}
+
+/* Where the back ends and the desks begin: under everything that stands along it and the line
+ * of shadow at its foot (desk_tray_bottom), and under every picture of theirs over the room. */
+static int desks_back_bottom(struct desk_server *server)
+{
+	int top = desk_tray_bottom(server->desk_w, server->desk_h);
+	for (int i = 0; i < DESK_OVL_COUNT; i++) {
+		const struct desk_sprite *sp = &server->ovl[i];
+		if (i != DESK_OVL_MAT && i != DESK_OVL_MAT_SHEET && sp->node && sp->drawn
+			&& sp->y + sp->dh > top) {
+			top = sp->y + sp->dh;
+		}
+	}
+	return top;
+}
+
+/* ---- the slide the desks run on ----------------------------------------------------------
+ *
+ * With more than one desk, the back -- the Control Panel, the clock, the post box, the ALL APPS
+ * plate -- is a board of its own, and the desks run along its foot on a slide: a slit, a
+ * little one, between the back and the desk in front of you, the rail down in it, and screwed
+ * along the desk's back edge its own steel, which goes with it, screws, slots and all; between
+ * two desks going by, the bare rail. There whether or not they are moving, as a thing is. Drawn
+ * once for the screen, the room and where the back ends, at the screen's pixels, lit as the
+ * lamp falls along the desk there; two pictures as long as the screen is wide and a few pixels
+ * high. */
+
+static void desks_row_place(struct desk_server *server);
+
+struct rail_dims {
+	int edge, slit, plate, rod, fall;
+	double ppt;
+};
+
+static void rail_dims_for(int w, struct rail_dims *d)
+{
+	double ppt = desk_px_per_pt(w);
+	d->ppt = ppt;
+	d->edge = (int)fmax(1.0, lround(DESK_RAIL_EDGE * ppt));
+	d->slit = (int)fmax(2.0, lround(DESK_RAIL_SLIT * ppt));
+	d->plate = (int)fmax(5.0, lround(DESK_RAIL_PLATE * ppt));
+	d->rod = (int)fmax(3.0, lround(d->plate * DESK_RAIL_ROD));
+	d->fall = (int)fmax(2.0, lround(DESK_RAIL_FALL * ppt));
+}
+
+/* How bright a piece of metal is t of the way down it: from (t, v) stops. */
+struct rail_stop {
+	double t, v;
+};
+
+static double rail_stop_at(const struct rail_stop *st, size_t n, double t)
+{
+	if (t <= st[0].t) {
+		return st[0].v;
+	}
+	for (size_t i = 1; i < n; i++) {
+		if (t <= st[i].t) {
+			double f = (t - st[i - 1].t) / fmax(st[i].t - st[i - 1].t, 1e-9);
+			return st[i - 1].v + (st[i].v - st[i - 1].v) * f;
+		}
+	}
+	return st[n - 1].v;
+}
+
+/* How the lamp falls along the desk just under the back, rows y0 .. y1 of the screen, as the
+ * room is laid there with the drawer shut (room_layout): each pixel across to the mean of them
+ * all, smoothed over a hand's breadth, into lit[0 .. w). Returns that mean, 0 to 1 -- or, with
+ * every lit 1, a middling one if the room's picture cannot be read. */
+static double rail_light(const struct desk_room_sheets *sh, int w, int h, int y0, int y1,
+	double ppt, double *lit)
+{
+	const double MIDDLING = 0.16;
+	for (int x = 0; x < w; x++) {
+		lit[x] = 1.0;
+	}
+	cairo_surface_t *s = sh->background;
+	if (!s || cairo_surface_get_type(s) != CAIRO_SURFACE_TYPE_IMAGE) {
+		return MIDDLING;
+	}
+	cairo_format_t f = cairo_image_surface_get_format(s);
+	if (f != CAIRO_FORMAT_ARGB32 && f != CAIRO_FORMAT_RGB24) {
+		return MIDDLING;
+	}
+	cairo_surface_flush(s);
+	const unsigned char *px = cairo_image_surface_get_data(s);
+	int stride = cairo_image_surface_get_stride(s);
+	int sw = cairo_image_surface_get_width(s), shh = cairo_image_surface_get_height(s);
+	double zoom, pan, e;
+	desk_room_view(0.0, sh, &zoom, &pan, &e);
+	int dw = (int)(w * zoom + 0.5), dh = (int)(h * zoom + 0.5);
+	int ox = (w - dw) / 2, oy = (int)((h - dh) / 2 + pan * h);
+	double *col = calloc((size_t)w + 1, sizeof *col);
+	if (!px || sw < 1 || shh < 1 || dw < 1 || dh < 1 || !col) {
+		free(col);
+		return MIDDLING;
+	}
+	/* col: the light down each pixel's column there, and then summed along for the smoothing */
+	double sum = 0.0;
+	for (int x = 0; x < w; x++) {
+		int sx = (int)clampf_d((x + 0.5 - ox) * sh->w / dw, 0.0, sw - 1);
+		double acc = 0.0;
+		int n = 0;
+		for (int y = y0; y < y1; y += 2) {
+			int sy = (int)floor((y + 0.5 - oy) * sh->h / dh);
+			if (sy < 0 || sy >= shh) {
+				continue;
+			}
+			uint32_t p = ((const uint32_t *)(const void *)(px + (size_t)sy * stride))[sx];
+			acc += 0.30 * ((p >> 16) & 0xff) + 0.59 * ((p >> 8) & 0xff) + 0.11 * (p & 0xff);
+			n++;
+		}
+		double v = n ? acc / (n * 255.0) : MIDDLING;
+		sum += v;
+		col[x + 1] = col[x] + v;
+	}
+	double mean = sum / w;
+	int r = (int)fmax(4.0, 60.0 * ppt);
+	for (int x = 0; x < w; x++) {
+		int a = x - r < 0 ? 0 : x - r, b = x + r + 1 > w ? w : x + r + 1;
+		double v = (col[b] - col[a]) / (b - a);
+		lit[x] = mean > 1e-4 ? clampf_d(v / mean, 0.45, 1.6) : 1.0;
+	}
+	free(col);
+	return mean;
+}
+
+/* Steel brushed along its length: a row's long faint streaks, the same every time it is drawn
+ * -- noise of where it is, two lengths of it, smoothed -- to multiply it by, about 1. */
+static double rail_hash(uint32_t a)
+{
+	a ^= a >> 16;
+	a *= 0x7feb352du;
+	a ^= a >> 15;
+	a *= 0x846ca68bu;
+	a ^= a >> 16;
+	return (a & 0xffffu) / 65535.0;
+}
+
+static double rail_grain(int x, int row, double ppt)
+{
+	double v = 1.0;
+	static const double LEN[2] = { 31.0, 9.0 }, AMP[2] = { 0.07, 0.035 };
+	for (int o = 0; o < 2; o++) {
+		double u = x / (LEN[o] * fmax(ppt, 0.5));
+		int i = (int)floor(u);
+		double f = u - i;
+		f = f * f * (3.0 - 2.0 * f);
+		uint32_t seed = (uint32_t)row * 0x9e3779b9u + (uint32_t)o * 0x85ebca6bu;
+		double a = rail_hash(seed ^ (uint32_t)i), b = rail_hash(seed ^ (uint32_t)(i + 1));
+		v += AMP[o] * ((a + (b - a) * f) * 2.0 - 1.0);
+	}
+	return v;
+}
+
+/* Rows y0 .. y0 + rows of b, all of its width, opaque: metal tinted tint, as bright down it as
+ * st says, times gain, and along it as the lamp falls (lit, one to a pixel); brushed, if ppt
+ * is more than 0 (rail_grain). */
+static void rail_band(struct desk_buf *b, int y0, int rows, const struct rail_stop *st,
+	size_t n, double gain, const double tint[3], const double *lit, double ppt)
+{
+	int bw = b->base.width, bh = b->base.height;
+	cairo_surface_flush(b->surface);
+	unsigned char *px = cairo_image_surface_get_data(b->surface);
+	int stride = cairo_image_surface_get_stride(b->surface);
+	for (int r = 0; r < rows; r++) {
+		int y = y0 + r;
+		if (y < 0 || y >= bh) {
+			continue;
+		}
+		double t = (r + 0.5) / rows;
+		double v = rail_stop_at(st, n, t) * gain;
+		/* metal's top catches the lamp itself, not just its light: the more so near it */
+		double gloss = ppt > 0.0 ? 1.0 + 1.2 * fmax(0.0, 1.0 - t / 0.25) : 1.0;
+		uint32_t *row = (uint32_t *)(void *)(px + (size_t)y * stride);
+		for (int x = 0; x < bw; x++) {
+			double l = lit ? lit[x] : 1.0;
+			double k = v * (gloss > 1.0 ? pow(l, gloss) : l)
+				* (ppt > 0.0 ? rail_grain(x, y, ppt) : 1.0);
+			uint32_t c[3];
+			for (int i = 0; i < 3; i++) {
+				c[i] = (uint32_t)lround(clampf_d(k * tint[i], 0.0, 1.0) * 255.0);
+			}
+			row[x] = 0xff000000u | c[0] << 16 | c[1] << 8 | c[2];
+		}
+	}
+	cairo_surface_mark_dirty(b->surface);
+}
+
+/* A screw (slot false) or a slot through the steel at x, the steel's rows y .. y + hgt; k, how
+ * the lamp falls there and how bright the steel is. */
+static void rail_hole(cairo_t *cr, double x, double y, double hgt, double k, bool slot)
+{
+	static const double STEEL[3] = { 0.95, 0.93, 0.90 };
+	double yc = y + hgt * 0.5;
+	if (!slot) {
+		/* countersunk, its head catching the lamp up and to the left, cut across */
+		double r = hgt * 0.30;
+		cairo_pattern_t *g = cairo_pattern_create_radial(x - r * 0.3, yc - hgt * 0.05 - r * 0.3,
+			0.0, x, yc, r);
+		cairo_pattern_add_color_stop_rgb(g, 0.0, fmin(1.0, 0.85 * k) * STEEL[0],
+			fmin(1.0, 0.85 * k) * STEEL[1], fmin(1.0, 0.85 * k) * STEEL[2]);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, 0.22 * k * STEEL[0], 0.22 * k * STEEL[1],
+			0.22 * k * STEEL[2]);
+		cairo_set_source(cr, g);
+		cairo_arc(cr, x, yc, r, 0.0, 2.0 * TM_PI);
+		cairo_fill(cr);
+		cairo_pattern_destroy(g);
+		cairo_set_source_rgba(cr, 0.05, 0.04, 0.03, 0.8);
+		cairo_set_line_width(cr, fmax(0.7, r * 0.35));
+		cairo_move_to(cr, x - r * 0.65, yc + r * 0.2);
+		cairo_line_to(cr, x + r * 0.65, yc - r * 0.2);
+		cairo_stroke(cr);
+		return;
+	}
+	/* through to the dark under it, its lower lip lit */
+	double sw = hgt * 1.6, sh = hgt * 0.34, rr = sh * 0.5;
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, x - sw * 0.5 + rr, yc, rr, TM_PI * 0.5, TM_PI * 1.5);
+	cairo_arc(cr, x + sw * 0.5 - rr, yc, rr, -TM_PI * 0.5, TM_PI * 0.5);
+	cairo_close_path(cr);
+	cairo_set_source_rgba(cr, 0.02, 0.015, 0.01, 0.92);
+	cairo_fill(cr);
+	cairo_rectangle(cr, x - sw * 0.5 + rr, yc + rr - 0.6, sw - 2.0 * rr, 0.6);
+	cairo_set_source_rgba(cr, 1.0, 0.9, 0.75, clampf_d(0.18 * k, 0.0, 1.0));
+	cairo_fill(cr);
+}
+
+/* The slide's pictures gone (fewer than two desks, no room, nowhere for it). */
+static void rail_free(struct desk_server *server)
+{
+	struct wlr_scene_buffer **b[] = { &server->rail_back, &server->rail_run[0],
+		&server->rail_run[1] };
+	for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) {
+		if (*b[i]) {
+			wlr_scene_node_destroy(&(*b[i])->node);
+			*b[i] = NULL;
+		}
+	}
+	server->rail_room = NULL;
+	server->rail_top = server->rail_w = server->rail_h = server->rail_run_y = 0;
+}
+
+/* The slide as it is with the row still: the desk in front of you's steel the screen's width. */
+static void rail_rest_place(struct desk_server *server)
+{
+	if (!server->rail_back) {
+		return;
+	}
+	wlr_scene_node_set_position(&server->rail_back->node, 0, server->rail_top);
+	wlr_scene_node_set_enabled(&server->rail_back->node, true);
+	int pw = 0, ph = 0;
+	if (server->rail_run[0] && scene_pic_size(server->rail_run[0], &pw, &ph)) {
+		scene_source(server->rail_run[0], NULL);
+		wlr_scene_buffer_set_dest_size(server->rail_run[0], pw, ph);
+		wlr_scene_node_set_position(&server->rail_run[0]->node, 0, server->rail_run_y);
+		wlr_scene_node_set_enabled(&server->rail_run[0]->node, true);
+	}
+	if (server->rail_run[1]) {
+		wlr_scene_node_set_enabled(&server->rail_run[1]->node, false);
+	}
+}
+
+/* The slide drawn again if what it is drawn for has changed -- the screen, the room, where the
+ * back ends, how many desks -- and laid where the row is. */
+static void rail_update(struct desk_server *server)
+{
+	int w = server->desk_w, h = server->desk_h;
+	struct desk_room_sheets sh;
+	bool want = server->rail_tree && server->conf.desks >= 2 && w >= 64 && h >= 64
+		&& desk_room_sheets(w, h, &sh) && sh.w >= 8 && sh.h >= 8;
+	int top = want ? desks_back_bottom(server) : 0;
+	if (!want || top < 1 || top > h / 3) {
+		rail_free(server);
+		return;
+	}
+	if (server->rail_back && server->rail_room == (const void *)sh.background
+		&& server->rail_w == w && server->rail_h == h && server->rail_top == top) {
+		return;
+	}
+	double t0 = monotonic_sec();
+	struct rail_dims d;
+	rail_dims_for(w, &d);
+	double *lit = calloc((size_t)w, sizeof *lit);
+	if (!lit) {
+		rail_free(server);
+		return;
+	}
+	int y_run = top + d.edge + d.slit;
+	double mean = rail_light(&sh, w, h, y_run + d.plate + (int)lround(4.0 * d.ppt),
+		y_run + d.plate + (int)lround(24.0 * d.ppt), d.ppt, lit);
+	/* the steel and the rail as bright as the lamp makes them, a little less in a dark room */
+	double k = 0.62 * clampf_d(pow(fmax(mean, 1e-3) / 0.16, 0.35), 0.75, 1.15);
+	static const double STEEL[3] = { 0.95, 0.93, 0.90 };
+	static const double EDGE_TINT[3] = { 0.80, 0.62, 0.44 };
+	static const double SLIT[3] = { 0.030, 0.022, 0.016 };
+	static const struct rail_stop EDGE[] = { { 0.0, 0.52 }, { 1.0, 0.52 } };
+	static const struct rail_stop FLAT[] = { { 0.0, 1.0 }, { 1.0, 1.0 } };
+	static const struct rail_stop ROD[] = {
+		{ 0.0, 0.10 }, { 0.25, 0.42 }, { 0.45, 0.80 }, { 0.62, 0.40 }, { 1.0, 0.08 },
+	};
+	static const struct rail_stop PLATE[] = {
+		{ 0.0, 1.30 }, { 0.14, 0.95 }, { 0.50, 0.58 }, { 0.86, 0.42 }, { 1.0, 0.16 },
+	};
+
+	/* what does not move: the back's front edge, the slit, the rail in it */
+	struct desk_buf *back = buf_create(w, d.edge + d.slit + d.plate);
+	rail_band(back, 0, d.edge, EDGE, 2, 1.0, EDGE_TINT, lit, 0.0);
+	rail_band(back, d.edge, d.slit + d.plate, FLAT, 2, 1.0, SLIT, NULL, 0.0);
+	rail_band(back, d.edge + d.slit + (d.plate - d.rod) / 2, d.rod, ROD, 5, k, STEEL, lit,
+		d.ppt);
+
+	/* a desk's steel, its ends, and its shadow on the desk */
+	struct desk_buf *run = buf_create(w, d.plate + d.fall);
+	rail_band(run, 0, d.plate, PLATE, 5, k, STEEL, lit, d.ppt);
+	cairo_t *cr = run->cr;
+	int cap = (int)fmax(1.0, lround(d.ppt));
+	cairo_set_source_rgba(cr, 0.03, 0.025, 0.02, 0.85);
+	cairo_rectangle(cr, 0, 0, cap, d.plate);
+	cairo_rectangle(cr, w - cap, 0, cap, d.plate);
+	cairo_fill(cr);
+	double every = DESK_RAIL_EVERY * d.ppt;
+	int holes = (int)floor(w / every);
+	double x = (w - (holes - 1) * every) * 0.5;
+	for (int i = 0; i < holes; i++, x += every) {
+		rail_hole(cr, x, 0.0, d.plate, k * lit[(int)clampf_d(x, 0.0, w - 1)], i % 2 == 1);
+	}
+	cairo_pattern_t *fall = cairo_pattern_create_linear(0, d.plate, 0, d.plate + d.fall);
+	cairo_pattern_add_color_stop_rgba(fall, 0.0, 0.0, 0.0, 0.0, 0.60);
+	cairo_pattern_add_color_stop_rgba(fall, 0.45, 0.0, 0.0, 0.0, 0.22);
+	cairo_pattern_add_color_stop_rgba(fall, 1.0, 0.0, 0.0, 0.0, 0.0);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_rectangle(cr, 0, d.plate, w, d.fall);
+	cairo_set_source(cr, fall);
+	cairo_fill(cr);
+	cairo_pattern_destroy(fall);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	free(lit);
+
+	rail_free(server);
+	cairo_surface_flush(back->surface);
+	cairo_surface_flush(run->surface);
+	server->rail_back = scene_new(server->rail_tree, &back->base);
+	for (int s = 0; s < 2; s++) {
+		server->rail_run[s] = scene_new(server->rail_tree, &run->base);
+	}
+	struct wlr_scene_buffer *made[] = { server->rail_back, server->rail_run[0],
+		server->rail_run[1] };
+	for (size_t i = 0; i < sizeof made / sizeof made[0]; i++) {
+		if (made[i]) {
+			made[i]->point_accepts_input = shadow_accepts;
+		}
+	}
+	prof_upload(back->base.width, back->base.height);
+	prof_upload(run->base.width, run->base.height);
+	wlr_buffer_drop(&back->base);
+	wlr_buffer_drop(&run->base);
+	server->rail_room = sh.background;
+	server->rail_w = w;
+	server->rail_h = h;
+	server->rail_top = top;
+	server->rail_run_y = y_run;
+	if (server->slide_floor) {
+		desks_row_place(server);
+	} else {
+		rail_rest_place(server);
+	}
+	wlr_log(WLR_INFO, "desks: the slide drawn under the back at %d (the tray's foot %d), "
+		"%d+%d+%d px, the lamp %.2f, %.1f ms", top, desk_tray_bottom(w, h), d.edge, d.slit,
+		d.plate, mean, (monotonic_sec() - t0) * 1000.0);
+}
+
+/* The row of desks, made as it sets off to slide (desks_go). Where the back ends and the desks
+ * begin: where the slide is, if there is one (desks_back_bottom). The desk below that is one
+ * picture -- cut from the room as it is drawn for this screen, as finely as the things over
+ * the desk are drawn at the level, with the mat on it -- shown for each of the two desks the
+ * eye can be over at once; between them the floor, a colour; a desk's ends and the dark beside
+ * them on the floor are gradients drawn small and stretched. False, and nothing made, if there
+ * is no room yet to cut it from. */
+static bool slide_lay(struct desk_server *server)
+{
+	int w = server->desk_w, h = server->desk_h;
+	struct desk_room_sheets sh;
+	if (!server->layer_slide || w < 64 || h < 64 || !desk_room_sheets(w, h, &sh)
+		|| sh.w < 8 || sh.h < 8) {
+		return false;
+	}
+	double t0 = monotonic_sec();
+	int top = server->rail_back ? server->rail_top : desks_back_bottom(server);
+	if (top < 1 || top > h / 3) {
+		return false;
+	}
+	slide_unlay(server);
+	server->slide_top = top;
+	server->slide_w = w;
+	server->slide_h = h;
+	server->slide_pitch = w * (1.0 + DESK_ROW_GAP);
+
+	/* the desk below the back, as room_layout lays the room with the drawer shut, and the mat */
+	double zoom, pan, e;
+	desk_room_view(0.0, &sh, &zoom, &pan, &e);
+	int dw = (int)(w * zoom + 0.5), dh = (int)(h * zoom + 0.5);
+	int ox = (w - dw) / 2, oy = (int)((h - dh) / 2 + pan * h);
+	int ow, oh;
+	desk_overlay_size(w, h, &ow, &oh);
+	double fx = (double)ow / w, fy = (double)oh / h;
+	int pw = ow, ph = (int)ceil((h - top) * fy);
+	struct desk_buf *wood = buf_create(pw, ph);
+	cairo_t *cr = wood->cr;
+	cairo_save(cr);
+	cairo_scale(cr, fx, fy);
+	cairo_translate(cr, 0.0, -top);
+	cairo_save(cr);
+	cairo_translate(cr, ox, oy);
+	cairo_scale(cr, (double)dw / sh.w, (double)dh / sh.h);
+	cairo_set_source_surface(cr, sh.background, 0, 0);
+	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_paint(cr);
+	cairo_restore(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	time_t now = time(NULL);
+	int unread = post_unread();
+	desk_draw_overlay(cr, DESK_OVL_MAT, w, h, now, unread);
+	desk_draw_overlay(cr, DESK_OVL_MAT_SHEET, w, h, now, unread);
+	cairo_restore(cr);
+	cairo_surface_flush(wood->surface);
+
+	/* a desk's end -- walnut across the grain, lit along its top edge and darker down to the
+	 * floor -- and the dark it leaves on the floor beside it: for the right end, and the left */
+	static const double END_TOP[4] = { 0.30, 0.18, 0.105, 1.0 };
+	static const double END_FOOT[4] = { 0.085, 0.052, 0.032, 1.0 };
+	static const double DROP_IN[4] = { 0.0, 0.0, 0.0, 0.48 };
+	static const double DROP_OUT[4] = { 0.0, 0.0, 0.0, 0.0 };
+	struct desk_buf *end_r = slide_ramp(END_TOP, END_FOOT, 2);
+	struct desk_buf *end_l = slide_ramp(END_FOOT, END_TOP, -2);
+	struct desk_buf *drop_r = slide_ramp(DROP_IN, DROP_OUT, 0);
+	struct desk_buf *drop_l = slide_ramp(DROP_OUT, DROP_IN, 0);
+
+	/* laid from the floor up: the dark on it, the ends standing on it, the desks' tops and
+	 * their top edges lit (and over them, the slide: rail_update) */
+	const float floor_c[4] = { 0.058f, 0.044f, 0.034f, 1.0f };
+	server->slide_floor = wlr_scene_rect_create(server->layer_slide, w, h - top, floor_c);
+	wlr_scene_node_set_position(&server->slide_floor->node, 0, top);
+	for (int s = 0; s < 2; s++) {
+		server->slide_drop[s][0] = slide_node(server, drop_l);
+		server->slide_drop[s][1] = slide_node(server, drop_r);
+	}
+	for (int s = 0; s < 2; s++) {
+		server->slide_end[s][0] = slide_node(server, end_l);
+		server->slide_end[s][1] = slide_node(server, end_r);
+	}
+	for (int s = 0; s < 2; s++) {
+		server->slide_wood[s] = slide_node(server, wood);
+	}
+	const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	for (int s = 0; s < 2; s++) {
+		for (int e = 0; e < 2; e++) {
+			server->slide_lit[s][e] = wlr_scene_rect_create(server->layer_slide, 1, 1, none);
+		}
+	}
+	struct desk_buf *made[] = { wood, end_r, end_l, drop_r, drop_l };
+	for (size_t i = 0; i < sizeof made / sizeof made[0]; i++) {
+		cairo_surface_flush(made[i]->surface);
+		wlr_buffer_drop(&made[i]->base);
+	}
+	if (server->layer_scars) {
+		wlr_scene_node_set_enabled(&server->layer_scars->node, false);
+	}
+	if (server->layer_mat) {
+		wlr_scene_node_set_enabled(&server->layer_mat->node, false);
+	}
+	wlr_log(WLR_INFO, "desks: the row laid, the back down to %d of %d (%dx%d, %.1f ms)", top, h,
+		pw, ph, (monotonic_sec() - t0) * 1000.0);
+	return true;
+}
+
+/* b, a picture pw x ph of ours, stretched over x .. x + dw, y .. y + dh of the screen: as much
+ * of it as is on the desk's screen (0 .. w), so that a screen beside it is not drawn over. */
+static void slide_put(struct wlr_scene_buffer *b, int pw, int ph, double x, double y, double dw,
+	double dh, int w)
+{
+	if (!b) {
+		return;
+	}
+	double x0 = fmax(x, 0.0), x1 = fmin(x + dw, (double)w);
+	int X0 = (int)lround(x0), X1 = (int)lround(x1), H = (int)lround(dh);
+	if (X1 - X0 < 1 || H < 1 || dw < 0.5) {
+		wlr_scene_node_set_enabled(&b->node, false);
+		return;
+	}
+	double k = pw / dw;
+	struct wlr_fbox src = { (x0 - x) * k, 0.0, (x1 - x0) * k, (double)ph };
+	scene_source(b, &src);
+	wlr_scene_buffer_set_dest_size(b, X1 - X0, H);
+	wlr_scene_node_set_position(&b->node, X0, (int)lround(y));
+	wlr_scene_node_set_enabled(&b->node, true);
+}
+
+/* A thin rect of the row's over x .. x + dw of the screen, cut there, in c at alpha a. */
+static void slide_rect(struct wlr_scene_rect *r, double x, double dw, int y, int h, int w,
+	const float c[3], double a)
+{
+	if (!r) {
+		return;
+	}
+	int X0 = (int)lround(fmax(x, 0.0)), X1 = (int)lround(fmin(x + dw, (double)w));
+	if (X1 - X0 < 1 || a < 0.004) {
+		wlr_scene_node_set_enabled(&r->node, false);
+		return;
+	}
+	const float col[4] = { c[0] * (float)a, c[1] * (float)a, c[2] * (float)a, (float)a };
+	wlr_scene_rect_set_color(r, col);
+	wlr_scene_rect_set_size(r, X1 - X0, h);
+	wlr_scene_node_set_position(&r->node, X0, y);
+	wlr_scene_node_set_enabled(&r->node, true);
+}
+
+/* The row where it has got to (desk_pos): each desk's paper slid aside with it and shown if any
+ * of it can be seen, and the two desks the eye can be over at once -- their tops, their ends
+ * as seen from over the middle of the screen, the dark beside them -- laid where they are. How
+ * much the back's edge and the desks' top edges show goes in as the row sets off and out as
+ * it settles, so that it starts and ends as the desk lies still. */
+static void desks_row_place(struct desk_server *server)
+{
+	int n = server->conf.desks, w = server->desk_w, h = server->desk_h;
+	int top = server->slide_top;
+	double pitch = server->slide_pitch, pos = server->desk_pos, cx = w * 0.5;
+	for (int k = 0; k < DESKS_MAX; k++) {
+		double x = (k - pos) * pitch;
+		server->desk_slide_x[k] = x;
+		bool seen = k < n && x > -w && x < w;
+		if (server->win_desk[k]) {
+			wlr_scene_node_set_enabled(&server->win_desk[k]->node, seen || k == server->desk_now);
+			wlr_scene_node_set_enabled(&server->folded_desk[k]->node,
+				seen || k == server->desk_now);
+			wlr_scene_node_set_enabled(&server->full_desk[k]->node, seen || k == server->desk_now);
+		}
+	}
+	desks_place(server);
+	if (!server->slide_floor) {
+		return;
+	}
+	double since = monotonic_sec() - server->desk_slide_t0;
+	double in = clampf_d(since / 0.10, 0.0, 1.0);
+	double out = clampf_d(fabs(pos - server->desk_now) * pitch / (0.12 * w), 0.0, 1.0);
+	double m = fmin(in * in * (3.0 - 2.0 * in), out * out * (3.0 - 2.0 * out));
+	static const float LIT[3] = { 0.86f, 0.68f, 0.48f };
+	int k0 = (int)floor(pos);
+	double x0 = (k0 - pos) * pitch, endw = w * DESK_END_DROP;
+	for (int s = 0; s < 2; s++) {
+		int k = k0 + s;
+		double L = x0 + s * pitch, R = L + w;
+		bool on = k >= 0 && k < n && R > 0.0 && L < w;
+		if (!on) {
+			struct wlr_scene_node *nodes[] = {
+				server->slide_wood[s] ? &server->slide_wood[s]->node : NULL,
+				server->slide_end[s][0] ? &server->slide_end[s][0]->node : NULL,
+				server->slide_end[s][1] ? &server->slide_end[s][1]->node : NULL,
+				server->slide_drop[s][0] ? &server->slide_drop[s][0]->node : NULL,
+				server->slide_drop[s][1] ? &server->slide_drop[s][1]->node : NULL,
+				server->slide_lit[s][0] ? &server->slide_lit[s][0]->node : NULL,
+				server->slide_lit[s][1] ? &server->slide_lit[s][1]->node : NULL,
+				server->rail_run[s] ? &server->rail_run[s]->node : NULL,
+			};
+			for (size_t i = 0; i < sizeof nodes / sizeof nodes[0]; i++) {
+				if (nodes[i]) {
+					wlr_scene_node_set_enabled(nodes[i], false);
+				}
+			}
+			continue;
+		}
+		int pw = 0, ph = 0;
+		if (server->slide_wood[s] && scene_pic_size(server->slide_wood[s], &pw, &ph)) {
+			slide_put(server->slide_wood[s], pw, ph, L, top, w, h - top, w);
+		}
+		/* the end toward the middle shows, the more the further it is off it */
+		double fl = L > cx ? (L - cx) * DESK_END_SEEN : 0.0;
+		double fr = R < cx ? (cx - R) * DESK_END_SEEN : 0.0;
+		slide_put(server->slide_end[s][0], 32, 4, L - fl, top, fl, h - top, w);
+		slide_put(server->slide_end[s][1], 32, 4, R, top, fr, h - top, w);
+		slide_put(server->slide_drop[s][0], 32, 4, L - fl - endw, top, endw, h - top, w);
+		slide_put(server->slide_drop[s][1], 32, 4, R + fr, top, endw, h - top, w);
+		slide_rect(server->slide_lit[s][0], L, 2.0, top, h - top, w, LIT, 0.26 * m);
+		slide_rect(server->slide_lit[s][1], R - 2.0, 2.0, top, h - top, w, LIT, 0.26 * m);
+		/* and its steel along the foot of the back, going with it */
+		int rw = 0, rh = 0;
+		if (server->rail_run[s] && scene_pic_size(server->rail_run[s], &rw, &rh)) {
+			slide_put(server->rail_run[s], rw, rh, L, server->rail_run_y, w, rh, w);
+		}
+	}
+	/* (the mat over the back may have been drawn again meanwhile, all of it) */
+	slide_mats_cut(server, true);
+}
+
+/* The window carried along to another desk (desks_take), which stayed where it was in front of
+ * you as the desks went by under it: on its desk again, where it is. */
+static void desks_carry_put(struct desk_server *server)
+{
+	struct desk_toplevel *c = server->desk_carry;
+	server->desk_carry = NULL;
+	if (c && c->scene_tree && c->scene_tree->node.parent == server->win_sticky && !view_sticky(c)
+		&& c->desk >= 0 && c->desk < DESKS_MAX) {
+		struct wlr_scene_node *node = &c->scene_tree->node;
+		int x = node->x - (int)lround(server->desk_slide_x[c->desk]);
+		wlr_scene_node_reparent(node, server->win_desk[c->desk]);
+		wlr_scene_node_set_position(node, x, node->y);
+	}
+}
+
+/* The row still, the desk gone to in front of you: the others put away, the row's pieces gone. */
+static void desks_slide_end(struct desk_server *server)
+{
+	desks_carry_put(server);
+	for (int k = 0; k < DESKS_MAX; k++) {
+		server->desk_slide_x[k] = 0.0;
+		if (server->win_desk[k]) {
+			bool here = k == server->desk_now;
+			wlr_scene_node_set_enabled(&server->win_desk[k]->node, here);
+			wlr_scene_node_set_enabled(&server->folded_desk[k]->node, here);
+			wlr_scene_node_set_enabled(&server->full_desk[k]->node, here);
+		}
+	}
+	server->desk_pos = server->desk_now;
+	server->desk_vel = 0.0;
+	server->desk_slide_t0 = 0.0;
+	server->desk_from = server->desk_now;
+	if (server->snd_row) {
+		desk_sound_stop(server->snd_row, 0.12);
+		server->snd_row = 0;
+	}
+	slide_unlay(server);
+	rail_rest_place(server);
+	desks_place(server);
+}
+
+/* Desk k in front of you. bring: a window that comes along, to be given the keys by whoever
+ * asked (NULL: the keys go to the window in front on k, or to nobody). Asked again while the
+ * row is still sliding, it goes on from where it has got to, as fast as it was going. */
+static void desks_go(struct desk_server *server, int k, struct desk_toplevel *bring)
+{
+	int n = server->conf.desks;
+	if (k < 0 || k >= n || k == server->desk_now || locked(server)
+		|| server->cursor_mode != DESK_CUR_PASSTHROUGH) {
+		return;   /* (not with a window in the hand: taken to another desk by its keys) */
+	}
+	int from = server->desk_now;
+	server->desk_from = from;
+	server->desk_now = k;
+	server->layer_win = server->win_desk[k];
+	server->layer_folded = server->folded_desk[k];
+	server->layer_full = server->full_desk[k];
+	wlr_scene_node_set_enabled(&server->win_desk[k]->node, true);
+	wlr_scene_node_set_enabled(&server->folded_desk[k]->node, true);
+	wlr_scene_node_set_enabled(&server->full_desk[k]->node, true);
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (view_sticky(v) || v == bring) {
+			view_to_desk(v, k);
+		}
+	}
+	/* what typed into a thing on the desk stops: the keys go with the desk */
+	for (const struct desk_thing *const *t = desk_things; *t; t++) {
+		if ((*t)->keys_gone) {
+			(*t)->keys_gone(server);
+		}
+	}
+	bool sliding = server->desk_slide_t0 > 0.0;
+	if (!desks_may_slide(server)) {
+		desks_slide_end(server);
+	} else if (sliding || slide_lay(server)) {
+		double now = monotonic_sec();
+		if (!sliding) {
+			server->desk_pos = from;
+			server->desk_vel = 0.0;
+			server->desk_slide_t0 = now;
+			server->desk_slide_at = now;
+			/* heard as it goes: the row on its runners, lower than the drawer's, a desk being
+			 * heavier; and fading out as it settles (desks_tick) */
+			server->snd_row = desk_sound_play(DESK_SND_DRAWER_OUT,
+				snd_pan(server, server->desk_w * (k > from ? 0.65 : 0.35)), 0.42, 0.78);
+		}
+		double far = fabs(k - server->desk_pos);
+		server->desk_spring = DESK_ROW_SPRING / (1.0 + 0.3 * fmax(far - 1.0, 0.0));
+		server->desk_snd_end = false;
+		desks_row_place(server);
+		if (bring && bring->scene_tree && !bring->fullscreen && server->win_sticky
+			&& bring->scene_tree->node.parent == server->win_desk[k]) {
+			/* carried: it stays where it was in front of you, as the desks go by under it */
+			desks_carry_put(server);
+			struct wlr_scene_node *node = &bring->scene_tree->node;
+			int x = node->x + (int)lround(server->desk_slide_x[from]);
+			wlr_scene_node_reparent(node, server->win_sticky);
+			wlr_scene_node_set_position(node, x, node->y);
+			server->desk_carry = bring;
+		}
+	} else {
+		desks_slide_end(server);
+	}
+	if (!bring) {
+		focus_next(server);
+	}
+	wlr_log(WLR_INFO, "desks: desk %d of %d", k + 1, n);
+	server_schedule_frames(server);
+}
+
+/* Fewer desks than there were (Shell Settings' Desks): what lay on the ones gone comes onto the
+ * last one left, and that one is in front of you if one of them was -- at once. */
+static void desks_fit(struct desk_server *server)
+{
+	int n = server->conf.desks < 1 ? 1 : server->conf.desks;
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->desk >= n) {
+			view_to_desk(v, n - 1);
+		}
+	}
+	if (server->desk_now < n) {
+		if (server->desk_slide_t0 > 0.0) {
+			desks_slide_end(server);
+		}
+		return;
+	}
+	int k = n - 1;
+	server->desk_from = server->desk_now;
+	server->desk_now = k;
+	server->layer_win = server->win_desk[k];
+	server->layer_folded = server->folded_desk[k];
+	server->layer_full = server->full_desk[k];
+	desks_slide_end(server);
+	focus_next(server);
+	wlr_log(WLR_INFO, "desks: %d now; desk %d in front of you", n, k + 1);
+	server_schedule_frames(server);
+}
+
+/* Once a frame while the row slides: a spring that does not go past, from where it is and as
+ * fast as it is going to the desk asked for, the hand taking a moment to get it going -- worked
+ * out for the time since the last frame, however long that was. Heard on its runners, fading
+ * as it slows, and settling. A hand that takes hold of something meanwhile, the drawer or the
+ * camera moving, or the screen changing, and it is there at once. */
+static void desks_tick(struct desk_server *server)
+{
+	if (server->desk_slide_t0 <= 0.0) {
+		return;
+	}
+	if (!desks_may_slide(server) || server->cursor_mode != DESK_CUR_PASSTHROUGH
+		|| server->desk_w != server->slide_w || server->desk_h != server->slide_h) {
+		desks_slide_end(server);
+		server_schedule_frames(server);
+		return;
+	}
+	double now = monotonic_sec();
+	double dt = clampf_d(now - server->desk_slide_at, 0.0, 0.05);
+	server->desk_slide_at = now;
+	dt *= 1.0 - exp(-(now - server->desk_slide_t0) / DESK_ROW_START);
+	double wk = server->desk_spring, target = server->desk_now;
+	double d = server->desk_pos - target, v = server->desk_vel;
+	double b = v + wk * d, e = exp(-wk * dt);
+	d = (d + b * dt) * e;
+	v = (v - wk * b * dt) * e;
+	server->desk_pos = target + d;
+	server->desk_vel = v;
+	double pitch = server->slide_pitch;
+	if (fabs(d) * pitch < 0.4 && fabs(v) * pitch < 30.0) {
+		desks_slide_end(server);
+		server_schedule_frames(server);
+		return;
+	}
+	double speed = fabs(v) * pitch / fmax(server->desk_w, 1.0);   /* screens a second */
+	if (server->snd_row) {
+		desk_sound_set(server->snd_row, 0.0, 0.42 * clampf_d(speed / 1.2, 0.0, 1.0));
+	}
+	if (!server->desk_snd_end && fabs(d) * pitch < 0.10 * server->desk_w) {
+		server->desk_snd_end = true;
+		if (server->snd_row) {
+			desk_sound_stop(server->snd_row, 0.25);
+			server->snd_row = 0;
+		}
+		desk_sound_play(DESK_SND_DRAWER_STOP_IN, 0.0, 0.20, 0.80);
+	}
+	desks_row_place(server);
+	server_schedule_frames(server);
+}
+
+/* The window in front taken to the next desk that way, and you with it. */
+static void desks_take(struct desk_server *server, int dir)
+{
+	struct desk_toplevel *v = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	if (!v || !view_here(server, v)) {
+		v = front_view(server);
+	}
+	if (v && v == server->desk_carry) {
+		desks_carry_put(server);   /* (taken on again before it has got there) */
+	}
+	int k = server->desk_now + dir;
+	if (!v || view_sticky(v) || v->unmanaged || k < 0 || k >= server->conf.desks) {
+		return;
+	}
+	view_to_desk(v, k);
+	desks_go(server, k, v);
+	focus_toplevel(v);
+}
+
+int desk_pads(const struct desk_server *server)
+{
+	return server->conf.desks;
+}
+
+int desk_pad_now(const struct desk_server *server)
+{
+	return server->desk_now;
+}
+
+void desk_pad_go(struct desk_server *server, int k)
+{
+	desks_go(server, k, NULL);
+}
+
+/* Which of the desk's shortcuts sym is with mods held, as shell.conf may
+ * have moved them (shortcuts.h): -1 for none. Every modifier counts --
+ * Super+Q is not Super+Shift+Q -- but Caps Lock and Num Lock do not. */
+static int shortcut_of(const struct desk_server *server, xkb_keysym_t sym, uint32_t mods)
+{
+	uint32_t m = (mods & WLR_MODIFIER_LOGO ? DESK_SC_SUPER : 0)
+		| (mods & WLR_MODIFIER_ALT ? DESK_SC_ALT : 0)
+		| (mods & WLR_MODIFIER_CTRL ? DESK_SC_CTRL : 0)
+		| (mods & WLR_MODIFIER_SHIFT ? DESK_SC_SHIFT : 0);
+	return desk_shortcut_match(&server->conf.keys,
+		xkb_keysym_to_lower(sym == XKB_KEY_ISO_Left_Tab ? XKB_KEY_Tab : sym), m);
+}
+
+/* and which of your own launch lines (launch.<keys>, 2026-12-16), -1 for none */
+static int launch_of(const struct desk_server *server, xkb_keysym_t sym, uint32_t mods)
+{
+	uint32_t m = (mods & WLR_MODIFIER_LOGO ? DESK_SC_SUPER : 0)
+		| (mods & WLR_MODIFIER_ALT ? DESK_SC_ALT : 0)
+		| (mods & WLR_MODIFIER_CTRL ? DESK_SC_CTRL : 0)
+		| (mods & WLR_MODIFIER_SHIFT ? DESK_SC_SHIFT : 0);
+	return desk_launch_match(&server->conf.keys,
+		xkb_keysym_to_lower(sym == XKB_KEY_ISO_Left_Tab ? XKB_KEY_Tab : sym), m);
+}
+
+/* A program started by keys of your own (launch.<keys> = <what>, 2026-12-16): a program's desktop file
+ * id -- among the programs, as the bookcase has them, its own thing out of the drawer if the desk has one
+ * for it (the calculator) -- or else a command line, run by the shell as an own button's is. */
+static void launch_run(struct desk_server *server, int i)
+{
+	const struct desk_launch *l = &server->conf.keys.launch[i];
+	size_t n = strlen(l->what);
+	if (n > 8 && !strcmp(l->what + n - 8, ".desktop") && !strpbrk(l->what, " /")) {
+		const struct desk_app_list *list = desk_apps_acquire();
+		const struct desk_app *app = desk_apps_find(list, l->what);
+		if (app) {
+			const struct desk_thing *own = app_own_thing(app);
+			wlr_log(WLR_INFO, "launch: %s, by its keys", app->id);
+			if (!own || !thing_out(server, own)) {
+				desk_app_launch(app);
+			}
+		} else {
+			wlr_log(WLR_ERROR, "launch: no program %s here (launch.* in shell.conf)", l->what);
+		}
+		desk_apps_release(list);
+		return;
+	}
+	wlr_log(WLR_INFO, "launch: running %s, by its keys", l->what);
+	spawn(l->what);
+}
+
+/* Super+V: the clipboard out of the drawer onto the desk, or back in */
+static void clipboard_super_v(struct desk_server *server)
+{
+	if (!locked(server) && !desk_covered(server)) {
+		for (const struct desk_thing *const *t = desk_things; *t; t++) {
+			if (strcmp((*t)->name, "clipboard") || !(*t)->in_drawer
+				|| ((*t)->offered && !(*t)->offered(server))) {
+				continue;
+			}
+			if ((*t)->in_drawer(server)) {
+				wlr_log(WLR_INFO, "Super+V: taking the clipboard out of the drawer");
+				(*t)->take_out(server);
+				server->hand_last = *t;
+			} else if ((*t)->put_away) {
+				(*t)->put_away(server);
+			}
+			server_schedule_frames(server);
+		}
+	}
+}
+
+/* The desk's own keys that do one thing whatever is in the hand (shortcuts.h): true for one that
+ * did. Pressed by their keys (handle_keybinding), and by the user's own buttons on the Control
+ * Panel once it has gone back down (console_custom_do). */
+static bool shortcut_switch(struct desk_server *server, int sc)
+{
+	switch (sc) {
+	case DESK_SC_DESK_PREVIOUS:
+	case DESK_SC_DESK_NEXT:
+		if (server->conf.desks > 1) {
+			desk_pad_go(server, server->desk_now + (sc == DESK_SC_DESK_NEXT ? 1 : -1));
+			return true;
+		}
+		break;
+	case DESK_SC_DESK_1:
+	case DESK_SC_DESK_2:
+	case DESK_SC_DESK_3:
+	case DESK_SC_DESK_4:
+		if (server->conf.desks > 1) {
+			desk_pad_go(server, sc - DESK_SC_DESK_1);
+			return true;
+		}
+		break;
+	case DESK_SC_MOVE_PREVIOUS:
+	case DESK_SC_MOVE_NEXT:
+		if (server->conf.desks > 1) {
+			desks_take(server, sc == DESK_SC_MOVE_NEXT ? 1 : -1);
+			return true;
+		}
+		break;
+	case DESK_SC_TERMINAL:
+		terminal_open();
+		return true;
+	case DESK_SC_QUIET:
+		/* do not disturb, hung on the post box or taken down (2026-12-16) */
+		quiet_set(server, !server->quiet_hung);
+		return true;
+	case DESK_SC_CAMERA:
+		/* Super+Shift+S, as other desks have it: Print's camera */
+		snip_begin(server, false);
+		return true;
+	case DESK_SC_LOCK:
+		lock_request(server);
+		return true;
+	case DESK_SC_CLOSE:
+		for (const struct desk_thing *const *t = desk_things; *t; t++) {
+			if ((*t)->has_keys && (*t)->has_keys(server)) {
+				(*t)->put_away(server);
+				return true;
+			}
+		}
+		{
+			/* or the one last touched, that never takes the keys (the clipboard) */
+			const struct desk_thing *t = server->hand_last;
+			if (t && t->q_when_last && t->put_away && t->in_drawer
+					&& !t->in_drawer(server) && !desk_covered(server)) {
+				/* (still the last touched: pressed again on its way, it goes
+				 * on its way, not a window) */
+				wlr_log(WLR_INFO, "Super+Q: the %s, last touched", t->name);
+				t->put_away(server);
+				return true;
+			}
+		}
+		if (front_view(server)) {
+			view_close(front_view(server));
+		}
+		return true;
+	case DESK_SC_NEXT_PROGRAM:
+		desk_switch_application(server);
+		return true;
+	case DESK_SC_FULLSCREEN:
+		/* Super+F gives games without a fullscreen setting one anyway. */
+		if (!shelf_up(server) && !console_up(server) && !post_up(server)) {
+			struct desk_toplevel *v = view_of_surface(server,
+				server->seat->keyboard_state.focused_surface);
+			if (!v) {
+				v = front_view(server);
+			}
+			if (v && v->scene_tree && v->sheet.phase == SHEET_IDLE && !v->unmanaged) {
+				view_set_fullscreen(v, !v->fullscreen);
+			}
+		}
+		return true;
+	case DESK_SC_LEFT_HALF:
+	case DESK_SC_RIGHT_HALF:
+		/* the sheet in front on the left or right half of its screen */
+		if (!shelf_up(server) && !console_up(server) && !post_up(server)) {
+			struct desk_toplevel *v = view_of_surface(server,
+				server->seat->keyboard_state.focused_surface);
+			if (!v) {
+				v = front_view(server);
+			}
+			if (v && v->scene_tree) {
+				view_lay_half(v, sc == DESK_SC_LEFT_HALF ? -1 : 1, view_screen(v));
+			}
+		}
+		return true;
+	case DESK_SC_KEEP_ON_TOP:
+		/* a paperweight on the window in front, or taken off it (2026-12-16) */
+		if (!wl_list_empty(&server->toplevels)) {
+			struct desk_toplevel *view = view_of_surface(server,
+				server->seat->keyboard_state.focused_surface);
+			if (!view) {
+				view = front_view(server);
+			}
+			if (view && !view->unmanaged && !view->fullscreen) {
+				view_pin(view, !view->pinned);
+			}
+		}
+		return true;
+	case DESK_SC_FOLD:
+		if (!wl_list_empty(&server->toplevels)) {
+			struct desk_toplevel *view = view_of_surface(server,
+				server->seat->keyboard_state.focused_surface);
+			if (!view) {
+				view = front_view(server);
+			}
+			if (!view) {
+				return true;
+			}
+			if (view->fullscreen) {
+				view_set_fullscreen(view, false);
+			}
+			view_fold_toggle(view);
+		}
+		return true;
+	case DESK_SC_DRAWER:
+		if (!shelf_up(server)) {
+			drawer_toggle(server);
+		}
+		return true;
+	case DESK_SC_BOOKCASE:
+		if (!console_up(server) && !post_up(server)) {
+			shelf_toggle(server);
+		}
+		return true;
+	case DESK_SC_CONTROL_PANEL:
+		if (!shelf_up(server) && !post_up(server)) {
+			console_toggle(server);
+		}
+		return true;
+	case DESK_SC_POST_BOX:
+		if (!shelf_up(server) && !console_up(server)) {
+			post_toggle(server);
+		}
+		return true;
+	case DESK_SC_SETTINGS:
+		settings_open();
+		return true;
+	default:
+		break;
+	}
+	return false;
+}
+
 static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint32_t mods)
 {
 	/* Once the lamp starts going out there is nothing to press, nothing to
@@ -22208,12 +29079,21 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 		end_begin(server, END_LOG_OUT);
 		return true;
 	}
+	int sc = shortcut_of(server, sym, mods);
+	/* your own keys for a program (2026-12-16): at the door, nothing is started */
+	int ln = sc < 0 ? launch_of(server, sym, mods) : -1;
+	if (ln >= 0) {
+		if (!locked(server)) {
+			launch_run(server, ln);
+		}
+		return true;
+	}
 	/* Super+P, as Windows+P: the screens the next way round, as DISPLAY on the Control Panel's
 	 * lid -- to be had with nothing on a screen you can see to find the lid by. The Control
 	 * Panel comes up with it, as for Super+C, so that what the tube says is there to be seen
-	 * while it waits (2026-12-03, the owner: Control Panelが上がるように); it stays up, as
+	 * while it waits (2026-12-03); it stays up, as
 	 * when you went to it yourself. */
-	if ((mods & WLR_MODIFIER_LOGO) && (sym == XKB_KEY_p || sym == XKB_KEY_P)) {
+	if (sc == DESK_SC_SCREENS) {
 		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.5);
 		screens_next(server);
 		if (console_up(server)) {
@@ -22225,25 +29105,29 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 		server_schedule_frames(server);
 		return true;
 	}
-	/* Super+V, as Windows+V: the clipboard out of the drawer onto the desk, or back in
-	 * (2026-11-12, the owner: クリップボードがしまえない、ショートカットがない（SUPER+V）) */
-	if ((mods & WLR_MODIFIER_LOGO) && (sym == XKB_KEY_v || sym == XKB_KEY_V)) {
-		if (!locked(server) && !desk_covered(server)) {
-			for (const struct desk_thing *const *t = desk_things; *t; t++) {
-				if (strcmp((*t)->name, "clipboard") || !(*t)->in_drawer
-					|| ((*t)->offered && !(*t)->offered(server))) {
-					continue;
-				}
-				if ((*t)->in_drawer(server)) {
-					wlr_log(WLR_INFO, "Super+V: taking the clipboard out of the drawer");
-					(*t)->take_out(server);
-					server->hand_last = *t;
-				} else if ((*t)->put_away) {
-					(*t)->put_away(server);
-				}
-				server_schedule_frames(server);
-			}
+	/* Super+G, as the Game Bar's: while a game has the screen, the chat program in the phone
+	 * over it, or put away (2026-12-12); at any other time the key is the window's */
+	if (sc == DESK_SC_GAME_CHAT) {
+		if (!server->playing) {
+			return false;
 		}
+		play_chat_toggle(server);
+		return true;
+	}
+	/* Super+G, the game space's home key (2026-12-13) */
+	if (sc == DESK_SC_GAME_SPACE) {
+		if (!desk_gs_present() || locked(server)) {
+			return false;
+		}
+		desk_gs_read_ahead();
+		games_warm_now();
+		games_home(server);
+		return true;
+	}
+	/* Super+V, as Windows+V: the clipboard out of the drawer onto the desk, or back in
+	 * (2026-11-12) */
+	if (sc == DESK_SC_CLIPBOARD) {
+		clipboard_super_v(server);
 		return true;
 	}
 	/* Alt+Tab should be a compositor shortcut even when a game has focus:
@@ -22266,6 +29150,10 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 		}
 	}
 	if (console_up(server)) {
+		/* the tuner, out, has the keys first */
+		if (ccd_keys(server, sym)) {
+			return true;
+		}
 		if (sym == XKB_KEY_Escape) {
 			console_toggle(server);
 			return true;
@@ -22323,125 +29211,12 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 			}
 		}
 	}
-	if (mods & WLR_MODIFIER_LOGO) {
-		switch (sym) {
-		case XKB_KEY_Return:
-			terminal_open();
-			return true;
-		case XKB_KEY_s:
-		case XKB_KEY_S:
-			/* Super+Shift+S, as other desks have it: Print's camera */
-			if (mods & WLR_MODIFIER_SHIFT) {
-				snip_begin(server, false);
-				return true;
-			}
-			break;
-		case XKB_KEY_l:
-		case XKB_KEY_L:
-			lock_request(server);
-			return true;
-		case XKB_KEY_q:
-		case XKB_KEY_Q:
-			for (const struct desk_thing *const *t = desk_things; *t; t++) {
-				if ((*t)->has_keys && (*t)->has_keys(server)) {
-					(*t)->put_away(server);
-					return true;
-				}
-			}
-			{
-				/* or the one last touched, that never takes the keys (the clipboard) */
-				const struct desk_thing *t = server->hand_last;
-				if (t && t->q_when_last && t->put_away && t->in_drawer
-						&& !t->in_drawer(server) && !desk_covered(server)) {
-					/* (still the last touched: pressed again on its way, it goes
-					 * on its way, not a window) */
-					wlr_log(WLR_INFO, "Super+Q: the %s, last touched", t->name);
-					t->put_away(server);
-					return true;
-				}
-			}
-			if (!wl_list_empty(&server->toplevels)) {
-				struct desk_toplevel *view = wl_container_of(server->toplevels.next, view, link);
-				view_close(view);
-			}
-			return true;
-		case XKB_KEY_Tab:
-			desk_switch_application(server);
-			return true;
-		case XKB_KEY_f:
-		case XKB_KEY_F:
-			/* Super+F gives games without a fullscreen setting one anyway. */
-			if (!shelf_up(server) && !console_up(server) && !post_up(server)) {
-				struct desk_toplevel *v = view_of_surface(server,
-					server->seat->keyboard_state.focused_surface);
-				if (!v && !wl_list_empty(&server->toplevels)) {
-					v = wl_container_of(server->toplevels.next, v, link);
-				}
-				if (v && v->scene_tree && v->sheet.phase == SHEET_IDLE && !v->unmanaged) {
-					view_set_fullscreen(v, !v->fullscreen);
-				}
-			}
-			return true;
-		case XKB_KEY_Left:
-		case XKB_KEY_Right:
-			/* the sheet in front on the left or right half of its screen */
-			if (!shelf_up(server) && !console_up(server) && !post_up(server)) {
-				struct desk_toplevel *v = view_of_surface(server,
-					server->seat->keyboard_state.focused_surface);
-				if (!v && !wl_list_empty(&server->toplevels)) {
-					v = wl_container_of(server->toplevels.next, v, link);
-				}
-				if (v && v->scene_tree) {
-					view_lay_half(v, sym == XKB_KEY_Left ? -1 : 1, view_screen(v));
-				}
-			}
-			return true;
-		case XKB_KEY_m:
-		case XKB_KEY_M:
-			if (!wl_list_empty(&server->toplevels)) {
-				struct desk_toplevel *view = view_of_surface(server,
-					server->seat->keyboard_state.focused_surface);
-				if (!view) {
-					view = wl_container_of(server->toplevels.next, view, link);
-				}
-				if (view->fullscreen) {
-					view_set_fullscreen(view, false);
-				}
-				view_fold_toggle(view);
-			}
-			return true;
-		case XKB_KEY_d:
-		case XKB_KEY_D:
-			if (!shelf_up(server)) {
-				drawer_toggle(server);
-			}
-			return true;
-		case XKB_KEY_a:
-		case XKB_KEY_A:
-			if (!console_up(server) && !post_up(server)) {
-				shelf_toggle(server);
-			}
-			return true;
-		case XKB_KEY_c:
-		case XKB_KEY_C:
-			if (!shelf_up(server) && !post_up(server)) {
-				console_toggle(server);
-			}
-			return true;
-		case XKB_KEY_n:
-		case XKB_KEY_N:
-			if (!shelf_up(server) && !console_up(server)) {
-				post_toggle(server);
-			}
-			return true;
-		default:
-			break;
-		}
+	if (shortcut_switch(server, sc)) {
+		return true;
 	}
 	if ((mods & WLR_MODIFIER_ALT) && sym == XKB_KEY_F4) {
-		if (!wl_list_empty(&server->toplevels)) {
-			struct desk_toplevel *view = wl_container_of(server->toplevels.next, view, link);
-			view_close(view);
+		if (front_view(server)) {
+			view_close(front_view(server));
 		}
 		return true;
 	}
@@ -22476,7 +29251,15 @@ enum { LOCK_NONE = 0, LOCK_SHUT, LOCK_CHECK, LOCK_OPEN };
 #define LOCK_CARET_MS 550
 #define LOCK_TRIED_S 0.70    /* after Return, by when the key has been tried */
 #define LOCK_FILM_MAX_S 3.0  /* how long the turn to the bookcase may take */
-#define LOCK_FILM_PX 2.1e6   /* the most pixels the door is laid at from a film */
+/* The most pixels the door is laid at from a film: about a million -- the
+ * frames are made at half the screen across and no more than 0.55 million,
+ * so that is twice what they hold -- or a quarter of the screen's, half
+ * across (its films' own), if that is more. Laid at the whole screen's two
+ * million at 1080p, a frame of the walk up was 22 ms on this machine's
+ * processor and twice that on a laptop's, for nothing the frames have
+ * (2026-12-17; it was 2.1 million, which only a bigger screen came
+ * over). */
+#define LOCK_FILM_PX 1.0e6
 
 enum { LOCK_FROM_ELSEWHERE = 0, LOCK_FROM_DESK, LOCK_FROM_SHELF, LOCK_FROM_CONSOLE };
 enum { LOCK_COME_NOW = 0, LOCK_COME_WALK, LOCK_COME_FILM, LOCK_COME_OUT };
@@ -22484,6 +29267,14 @@ enum { LOCK_COME_NOW = 0, LOCK_COME_WALK, LOCK_COME_FILM, LOCK_COME_OUT };
 static bool locked(const struct desk_server *server)
 {
 	return server->lock_phase != LOCK_NONE;
+}
+
+/* The door down and whole, the black under it over every screen: nothing
+ * behind it is seen (paint_lock) */
+static bool lock_hides(const struct desk_server *server)
+{
+	return locked(server) && !server->lock_film && server->lock_cover
+		&& server->lock_cover->node.enabled && server->layer_lock->node.enabled;
 }
 
 static double lock_ease(double t)
@@ -22616,11 +29407,12 @@ static void paint_lock(struct desk_server *server)
 	lock_look(server, &a.look);
 	int ow, oh;
 	desk_ambient_size(w, h, &ow, &oh);
-	if (desk_lock_filmed(w, h, &a.look) && (double)ow * oh > LOCK_FILM_PX) {
+	double film_px = fmax(LOCK_FILM_PX, (double)w * h * 0.25);
+	if (desk_lock_filmed(w, h, &a.look) && (double)ow * oh > film_px) {
 		/* a frame of a film made ahead, no finer than it was made: laid
 		 * at no more than LOCK_FILM_PX and scaled up with the rest of the
 		 * screen, not laid at four times that on a 4K screen */
-		double f = sqrt(LOCK_FILM_PX / ((double)ow * oh));
+		double f = sqrt(film_px / ((double)ow * oh));
 		ow = (int)(ow * f);
 		oh = (int)(oh * f);
 	}
@@ -22759,11 +29551,14 @@ static int lock_open_view(const struct desk_server *server, int from)
 /* The door's moves, filmed ahead (desk_lock_films) so that they are not
  * traced as they go, coarse: unlocked, the ways out to it -- the walk up,
  * and out of the room from the bookcase or, while it is up, the Control
- * Panel; locked, and standing at it, the ways back in -- leaning in to the
- * key, told no, let in and through to where you were. Asked again every
- * few seconds, which costs nothing while the door is the same door: the
- * painter makes them again when it is not (the hour, the weather, the
- * screen, the level). Not while a move is under way: its film is in use. */
+ * Panel -- and the way back in, kept from one locking to the next;
+ * locked, and standing at it, the ways back in -- leaning in to the key,
+ * told no, let in and through to where you were. Asked again every few
+ * seconds, which costs nothing while the door is the same door: the
+ * painter makes them again when it is not (the screen, the level, the
+ * weather; the hour, only while the door is down -- one made in another
+ * light is laid until then). Not while a move is under way: its film is
+ * in use. */
 #define LOCK_FILMS_AFTER_S 60.0   /* after the lamp is up, before the door is filmed ahead */
 #define LOCK_FILMS_QUIET_S 2.0    /* the hand and the keys at rest that long, first */
 #define LOCK_FILMS_HELD_S 120.0   /* but held back no longer than this */
@@ -22773,7 +29568,7 @@ static void lock_films(struct desk_server *server)
 	int w = server->desk_w, h = server->desk_h;
 	if (desk_gfx_level() < DESK_GFX_MEDIUM || !server->icons_shown || w < 8 || h < 8) {
 		if (server->lock_films_asked != -1) {
-			desk_lock_films(w, h, NULL, 0);
+			desk_lock_films(w, h, NULL, 0, false);
 			server->lock_films_asked = -1;
 		}
 		return;
@@ -22799,6 +29594,13 @@ static void lock_films(struct desk_server *server)
 			moves |= 1u << DESK_LOCK_MOVE_OUT;
 			view = console_up(server) ? DESK_VIEW_CONSOLE : DESK_VIEW_SHELF;
 		}
+		/* and the way back in -- leaning in to the key, let in -- made once
+		 * and kept, not let go of at every unlocking and made again only once
+		 * the door was down and still: typed at once, the password let you in
+		 * by a door traced as it went, coarse and a frame or two a second on
+		 * a laptop, and after a laptop's lid was shut it always was (
+		 * 2026-12-17). Told no is made at the door, as before. */
+		moves |= (1u << DESK_LOCK_MOVE_LEAN) | (1u << DESK_LOCK_MOVE_OPEN);
 	} else {
 		moves = (1u << DESK_LOCK_MOVE_LEAN) | (1u << DESK_LOCK_MOVE_FAIL)
 			| (1u << DESK_LOCK_MOVE_OPEN);
@@ -22835,12 +29637,15 @@ static void lock_films(struct desk_server *server)
 	lk.steady = 1.0 - g_bounce;
 	lk.inside_view = view;
 	desk_occasion_mood(&lk.mood);
-	if (desk_lock_films(w, h, &lk, moves) && view >= 0) {
+	/* (unlocked, a film made in another light does: nothing is made again
+	 * only because the sun has moved -- desk_lock_films) */
+	bool any_light = !locked(server);
+	if (desk_lock_films(w, h, &lk, moves, any_light) && view >= 0) {
 		/* the room it opens on, as it is now: wanted only when a film of
 		 * it is to be made */
 		lk.inside = view == DESK_VIEW_CONSOLE ? lock_snap_console(server)
 			: lock_snap_shelf(server);
-		desk_lock_films(w, h, &lk, moves);
+		desk_lock_films(w, h, &lk, moves, any_light);
 		cairo_surface_destroy(lk.inside);
 	}
 }
@@ -22887,6 +29692,7 @@ static void lock_begin(struct desk_server *server, int how, cairo_surface_t *ins
 	/* nobody behind the door has the keys or the pointer any more */
 	reset_cursor_mode(server);
 	server->cc_grab = -1;
+	ccd_let_go(server);
 	wlr_seat_keyboard_notify_clear_focus(server->seat);
 	wlr_seat_pointer_notify_clear_focus(server->seat);
 	cursor_image(server, "default");
@@ -22902,6 +29708,9 @@ static void lock_begin(struct desk_server *server, int how, cairo_surface_t *ins
 		desk_sound_play(DESK_SND_LOCK_CLUNK, 0.0, 0.5, 0.0);
 	}
 	desk_lock_hint(true);
+#ifdef DESK_HAVE_POST
+	desk_saver_set_active(true);
+#endif
 	paint_lock(server);
 	server_schedule_frames(server);
 	/* the door, lit with nobody at it, goes dark sooner than the desk */
@@ -22994,14 +29803,16 @@ static void lock_finish(struct desk_server *server)
 	}
 	desk_lock_forget();
 	desk_lock_hint(false);
+#ifdef DESK_HAVE_POST
+	desk_saver_set_active(false);
+#endif
 	if (into_shelf) {
 		shelf_toggle(server);
 	}
 	/* let in on a day kept: the clock says so */
 	show_for_today(server);
-	if (!wl_list_empty(&server->toplevels)) {
-		struct desk_toplevel *top = wl_container_of(server->toplevels.next, top, link);
-		focus_toplevel(top);
+	if (front_view(server)) {
+		focus_toplevel(front_view(server));
 	}
 	server_schedule_frames(server);
 	wlr_log(WLR_INFO, "lock: in");
@@ -23233,7 +30044,14 @@ static void lock_tick(struct desk_server *server)
 	if (server->lock_phase == LOCK_CHECK) {
 		moving = true;   /* the light running along the slot */
 	}
-	if (desk_lock_settling()) {
+	/* The door being made finely on the side, or a still it waits for: looked
+	 * for every frame, and the door drawn again once, when it is done -- not
+	 * drawn whole every frame meanwhile, the same picture sixty times a
+	 * second for as long as the tracing took, seconds on a laptop, with the
+	 * tracing wanting the processor too (2026-12-17). */
+	bool settling = desk_lock_settling(), settled = server->lock_settling && !settling;
+	server->lock_settling = settling;
+	if (settled) {
 		moving = true;   /* the door, finely, as soon as it is done */
 	}
 	if (server->lock_phase == LOCK_OPEN) {
@@ -23258,6 +30076,8 @@ static void lock_tick(struct desk_server *server)
 				paint_lock_fx(server, &lk, op);
 			}
 			server_schedule_frames(server);
+		} else if (settling) {
+			server_schedule_frames(server);   /* to look again */
 		}
 	}
 }
@@ -23353,6 +30173,12 @@ static bool idle_held(struct desk_server *server)
 	if (locked(server)) {
 		return false;
 	}
+	if (server->playing) {
+		return true;   /* a game has the screen: somebody is playing it */
+	}
+	if (server->keep_awake) {
+		return true;   /* KEEP AWAKE is thrown (keep_awake_set) */
+	}
 #ifdef DESK_HAVE_POST
 	if (desk_saver_holds(NULL, 0) > 0) {
 		return true;   /* asked on the bus, with no window to go by */
@@ -23383,7 +30209,7 @@ static void idle_hold_update(struct desk_server *server)
 		wlr_idle_notifier_v1_set_inhibited(server->idle_notifier, held);
 	}
 	wlr_log(WLR_INFO, "screen: %s", held ? "kept lit for a program (idle inhibitor, or on "
-		"the bus)" : "no program keeping it lit any more");
+		"the bus), a game, or KEEP AWAKE" : "no program keeping it lit any more");
 	if (!held) {
 		/* let go of: counted from now, as if somebody had just looked up */
 		server->idle_at = real_sec();
@@ -23655,6 +30481,16 @@ static void saver_awake(void *data)
 {
 	input_seen(data, "a program on the bus");
 }
+
+/* and one asking for the door to be shut (Lock, SetActive(true); 2026-12-16): as Super+L shuts it */
+static void saver_lock(void *data)
+{
+	struct desk_server *server = data;
+	if (!locked(server)) {
+		wlr_log(WLR_INFO, "lock: a program on the bus asks for the door to be shut");
+		lock_request(server);
+	}
+}
 #endif
 
 /* wlopm, or swayidle through it: a screen off, or on again. */
@@ -23707,6 +30543,70 @@ static struct desk_output *desk_output_of(struct desk_server *server, struct wlr
 	return NULL;
 }
 
+/* For a display tool's helper (scripts/desk-display-settings, which gives Xfce's Display settings
+ * what to go back to): the screens as om_publish has just told the tools, one a line, in
+ * $XDG_RUNTIME_DIR/<the Wayland display>.screens, written each time they change (
+ * 2026-12-20). The path is set beside render_publish's, once the display's name is known. */
+static char g_screens_file[512];
+
+static void screens_publish(const struct wlr_output_configuration_v1 *config)
+{
+	if (!g_screens_file[0]) {
+		return;
+	}
+	char tmp[600];
+	snprintf(tmp, sizeof tmp, "%s.new", g_screens_file);
+	FILE *f = fopen(tmp, "we");
+	if (!f) {
+		return;
+	}
+	fputs("# DEsk's screens as they stand, for a display tool's helper (desk-display-settings),\n"
+		"# written each time they change. Between tabs: the name, on or off, the width and\n"
+		"# height, the refresh in mHz, x and y, the transform as wl_output has it (0 normal,\n"
+		"# 1 90, 2 180, 3 270, 4 flipped, 5-7 flipped and turned), the scale (the size of a\n"
+		"# point, shell.conf's scale) and what the screen calls itself.\n", f);
+	const struct wlr_output_configuration_head_v1 *head;
+	wl_list_for_each(head, &config->heads, link) {
+		const struct wlr_output_head_v1_state *s = &head->state;
+		int w = s->mode ? s->mode->width : s->custom_mode.width;
+		int h = s->mode ? s->mode->height : s->custom_mode.height;
+		int r = s->mode ? s->mode->refresh : s->custom_mode.refresh;
+		char desc[160];
+		snprintf(desc, sizeof desc, "%s", s->output->description ? s->output->description
+			: s->output->name);
+		for (char *c = desc; *c; c++) {
+			if (*c == '\t' || *c == '\n' || *c == '\r') {
+				*c = ' ';
+			}
+		}
+		fprintf(f, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%.2f\t%s\n", s->output->name,
+			s->enabled ? "on" : "off", w, h, r, s->x, s->y, (int)s->transform,
+			(double)s->scale, desc);
+	}
+	bool ok = fclose(f) == 0;
+	if (!ok || rename(tmp, g_screens_file) != 0) {
+		unlink(tmp);
+	}
+}
+
+static void screens_place(const char *socket)
+{
+	const char *run = getenv("XDG_RUNTIME_DIR");
+	if (!run || !*run || !socket || !*socket || strchr(socket, '/')
+		|| (size_t)snprintf(g_screens_file, sizeof g_screens_file, "%s/%s.screens", run,
+			socket) >= sizeof g_screens_file) {
+		g_screens_file[0] = '\0';
+	}
+}
+
+static void screens_unpublish(void)
+{
+	if (g_screens_file[0]) {
+		unlink(g_screens_file);
+		g_screens_file[0] = '\0';
+	}
+}
+
 static void om_publish(struct desk_server *server)
 {
 	if (!server->om || server->quitting) {
@@ -23739,6 +30639,7 @@ static void om_publish(struct desk_server *server)
 			head->state.y = box.y;
 		}
 	}
+	screens_publish(config);
 	wlr_output_manager_v1_set_configuration(server->om, config);
 }
 
@@ -24054,7 +30955,7 @@ static void displays_keep(struct desk_server *server);
 
 /* ---- the screen turned the way the machine is held -------------------------------
  *
- * (2026-11-12, the owner: 後は自動回転ぐらいかな) A tablet's screen -- the built-in one, eDP,
+ * (2026-11-12) A tablet's screen -- the built-in one, eDP,
  * LVDS or DSI -- is turned to whichever edge is up (src/orient.c), and the desk set out again for
  * its new shape, as a display tool's turn is; its touch screen and pen are mapped to it, and turn
  * with it. auto_rotate = no in shell.conf leaves it as it is. */
@@ -24069,7 +30970,7 @@ static struct wlr_output *builtin_output(struct desk_server *server)
 			return o->wlr_output;
 		}
 	}
-	/* (the lab's fake: the one screen there is) */
+	/* (a fake, for trying it: the one screen there is) */
 	return getenv("DESK_ORIENT_FAKE") ? first_output(server) : NULL;
 }
 
@@ -24167,14 +31068,13 @@ static void om_test_cb(struct wl_listener *listener, void *data)
 /* ---- DISPLAY: how the screens are used ----------------------------------
  *
  * DISPLAY on the Control Panel's lid, and Super+P (Windows+P elsewhere): each press the next of
- * the four ways Windows' Project has (2026-11-10, the owner) -- the desk going on onto the
+ * the four ways Windows' Project has (2026-11-10) -- the desk going on onto the
  * screens beside it (EXTEND), the desk's own screen on all of them (DUPLICATE), the desk's
  * screen only (THIS SCREEN), and the others only, the desk going over onto one of them (OTHER
  * SCREEN) -- and round again. A press does not make it at once: the tube shows the way it has
  * come round to, and five marks under it going out one a second, and when it has been let be
  * that long (SCREENS_WAIT) the screens are made so -- pressed on through the ways you do not
- * want, the screens are not turned off and on for each (2026-12-03, the owner: 5秒そのまま
- * 放置すると変更). Come round again to the way they are, and nothing is to be done. Made as a
+ * want, the screens are not turned off and on for each (2026-12-03). Come round again to the way they are, and nothing is to be done. Made as a
  * display tool's settings are (om_try), and kept for the session only: a screen plugged in or
  * taken out, or a display tool, and the screens are as they are set out (EXTEND), whatever was
  * waiting let go. The lamp in the button has the colour of the way they are; a way the screens
@@ -25015,6 +31915,8 @@ static void show_stop(struct desk_server *server, bool skipped)
 	wlr_log(WLR_INFO, "show: %s", skipped ? "stopped" : "over");
 }
 
+static const char *const SHOW_NAME[] = { "", "birthday", "christmas", "new year", "midnight" };
+
 static void show_start(struct desk_server *server, int kind)
 {
 	if (server->show) {
@@ -25053,20 +31955,88 @@ static void show_start(struct desk_server *server, int kind)
 	server->show_nh = 0;
 	clock_publish(server);
 	server_schedule_frames(server);
-	static const char *const NAME[] = { "", "birthday", "christmas", "new year", "midnight" };
-	wlr_log(WLR_INFO, "show: %s", NAME[kind]);
+	wlr_log(WLR_INFO, "show: %s", SHOW_NAME[kind]);
 }
 
-/* whatever today is being kept as, if it is */
+/* A show is for the first time in a day the desk is come in to -- started, or the front door
+ * come in at -- and not for every login after it (2026-12-20; the birthday is kept the
+ * same way). The day it was last played is kept, a line in $XDG_STATE_HOME/desk/shown
+ * ("2026-12-25 christmas"), for the logins after; where that cannot be written, the desk still
+ * knows it till it is left. The door and the room stay dressed all day; the stroke of the New
+ * Year is not a coming in, and is played as it always was. */
+static int g_show_day;      /* yyyymmdd of the day a show was last played, as far as is known */
+
+static bool show_day_path(char *out, size_t n, bool make)
+{
+	char dir[512];
+	const char *st = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+	if (st && *st == '/') {
+		snprintf(dir, sizeof dir, "%s/desk", st);
+	} else if (home && *home == '/') {
+		snprintf(dir, sizeof dir, "%s/.local/state/desk", home);
+	} else {
+		return false;
+	}
+	if (make) {
+		mkdir(dir, 0700);
+	}
+	return (size_t)snprintf(out, n, "%s/shown", dir) < n;
+}
+
+/* today, by the clock the days kept go by (DESK_TODAY in the tests) */
+static int show_today_ymd(void)
+{
+	time_t now = desk_occasion_now();
+	struct tm tm;
+	localtime_r(&now, &tm);
+	return (tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
+}
+
+/* Played already today? If not, it is now: kept so. */
+static bool show_played_today(int kind)
+{
+	int ymd = show_today_ymd();
+	char path[600];
+	if (g_show_day != ymd && show_day_path(path, sizeof path, false)) {
+		FILE *f = fopen(path, "re");
+		if (f) {
+			int y = 0, m = 0, d = 0;
+			if (fscanf(f, "%d-%d-%d", &y, &m, &d) == 3 && y * 10000 + m * 100 + d == ymd) {
+				g_show_day = ymd;
+			}
+			fclose(f);
+		}
+	}
+	if (g_show_day == ymd) {
+		return true;
+	}
+	g_show_day = ymd;
+	if (show_day_path(path, sizeof path, true)) {
+		FILE *f = fopen(path, "we");
+		if (f) {
+			fprintf(f, "%04d-%02d-%02d %s\n", ymd / 10000, ymd / 100 % 100, ymd % 100,
+				SHOW_NAME[kind]);
+			fclose(f);
+		}
+	}
+	return false;
+}
+
+/* whatever today is being kept as, if it is, the first time in the day */
 static void show_for_today(struct desk_server *server)
 {
 	unsigned o = desk_occasion_today();
 	int kind = o & DESK_OCC_BIRTHDAY ? DESK_SHOW_BIRTHDAY
 		: o & DESK_OCC_NEWYEAR ? DESK_SHOW_NEWYEAR
 		: o & DESK_OCC_XMAS ? DESK_SHOW_XMAS : DESK_SHOW_NONE;
-	if (kind) {
-		show_start(server, kind);
+	if (!kind) {
+		return;
 	}
+	if (show_played_today(kind)) {
+		wlr_log(WLR_INFO, "show: %s played already today", SHOW_NAME[kind]);
+		return;
+	}
+	show_start(server, kind);
 }
 
 /* Once a frame while one is on: the notes coming due asked for (a little
@@ -25212,7 +32182,7 @@ static void show_midnight_check(struct desk_server *server)
 	int ymd = (tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
 	int was = server->occ_ymd;
 	server->occ_ymd = ymd;
-	if (was && was % 10000 == 1231 && tm.tm_mon == 0 && tm.tm_mday == 1
+	if (was && was % 10000 == 1231 && tm.tm_mon == 0 && tm.tm_mday == 1 && !server->playing
 		&& (desk_occasion_today() & DESK_OCC_NEWYEAR)) {
 		show_start(server, DESK_SHOW_MIDNIGHT);
 	}
@@ -25265,6 +32235,14 @@ static void show_midnight_check(struct desk_server *server)
 #define SNIP_VIEW_FOOT 76.0 /* and under it, where its display is */
 #define SNIP_TAPE_S 0.62    /* a tape brought up and pushed into its slot, or out and away */
 #define SNIP_FLASH_S 0.45   /* the flash going off and dying away */
+#define COPY_UP_S 0.45      /* Photocopy: the camera brought up, its back to the eye, to be held under the sheet */
+#define COPY_HOLD_S 0.55    /* and held there this long before the shutter is pressed (by the wall's clock,
+                             * read_sec: in 2D too, where it is up at once, it is held as long) */
+#define COPY_AFTER_S 0.24   /* and this long after, the flash dying away, before it is taken down (read_sec too) */
+#define COPY_DOWN_S 0.36    /* taken down again */
+#define COPY_SHEET_CM 42.0  /* the flash's beam on the sheet: as if the sheet were this many cm across */
+#define COPY_ROOM 0.06      /* and the room a little lighter all over with it (Print's flash: 0.30) */
+#define COPY_FLASH_2D_S 0.12  /* in 2D, where nothing fades: the flash there all at once, this long */
 #define REC_FPS 30.0        /* the film's frames: read no more often than this a second */
 #define REC_READY_S 0.25    /* desk-record started at least this long before the film begins */
 
@@ -25272,6 +32250,8 @@ static void desk_constraint_refresh(struct desk_server *server);
 static struct wlr_box snip_hand_box(struct desk_server *server, double m);
 static void snip_count_stop(struct desk_server *server);
 static void snip_shut_after(struct desk_server *server, double ms);
+static void snip_shoot(struct desk_server *server, struct wlr_box a);
+static void snip_end(struct desk_server *server, bool take);
 static void rec_timer_next(struct desk_server *server);
 
 /* Whether one of Print's nodes has been drawn: asked of its picture's
@@ -26227,6 +33207,170 @@ static void snip_hero_lay(struct desk_server *server, double rise, double zoom, 
 	wlr_scene_node_raise_to_top(&n->node);
 }
 
+/* ---- Photocopy's camera: held up to the sheet, its back to the eye ----
+ *
+ * Photocopy (view_copy) does not put the camera up to the eye: it is
+ * brought up from under the screen's foot as it is held to take a picture
+ * of something in front of you -- its back to the eye, squarely, a flash on
+ * its shoe -- and held under the sheet, the flash's head up over the
+ * sheet's foot; the shutter pressed, the flash going off at the sheet --
+ * the light it adds, as Blender saw it, added to the sheet and the desk
+ * round it and to the camera's own chrome and edges -- and taken down
+ * again (12/22, and asked which way; then: the
+ * flash and the light it adds rendered with the camera, art/camera). */
+
+/* The camera for it, drawn as it is set and its flash's lamp lit or not
+ * (out once the flash has gone off) -- again only when that changes: the
+ * shutter button going down and up, the lamp going out -- at the size of
+ * the camera in the hand, so that what the camera is kept scaled for
+ * (draw.c, cam_whole) is the same. */
+static void snip_copycam_make(struct desk_server *server)
+{
+	struct wlr_box sc = server->snip_screen;
+	double s = SNIP_HAND_PT * desk_px_per_pt(sc.width) / DESK_FINDER_CAMERA_W;
+	struct desk_finder_camera c = server->snip_cam;
+	c.see_through = false;
+	bool lamp = !server->snip_shot;
+	if (snip_has_pic(server->snip_copycam) && server->snip_copycam_s == s
+		&& server->snip_copycam_lamp == lamp && snip_cam_same(&c, &server->snip_copycam_drawn)) {
+		return;
+	}
+	double up = desk_finder_flash_up();
+	struct desk_buf *b = buf_create((int)ceil(DESK_FINDER_CAMERA_W * s),
+		(int)ceil((DESK_FINDER_CAMERA_H + up) * s));
+	cairo_save(b->cr);
+	cairo_translate(b->cr, 0.0, up * s);
+	desk_draw_finder_camera(b->cr, s, &c);
+	desk_draw_finder_flash(b->cr, s, lamp);
+	cairo_restore(b->cr);
+	bool fresh = server->snip_copycam == NULL;
+	scene_put(&server->snip_copycam, server->layer_snip, b, 0, 0, NULL);
+	server->snip_copycam->point_accepts_input = shadow_accepts;
+	if (fresh) {
+		wlr_scene_node_set_enabled(&server->snip_copycam->node, false);
+	}
+	server->snip_copycam_s = s;
+	server->snip_copycam_drawn = c;
+	server->snip_copycam_lamp = lamp;
+}
+
+/* Where it is held for the sheet (of the screens): its middle under the
+ * sheet's, as far as the screen lets it; the eyepiece a little under the
+ * sheet's foot, so that the body is under the sheet and the flash's head
+ * up over its foot -- or, the sheet low on the screen, as near that as
+ * leaves the camera's top plate on it, and the flash under the screen's
+ * top. */
+static void snip_copycam_aim(struct desk_server *server, struct wlr_box sheet)
+{
+	struct wlr_box sc = server->snip_screen;
+	double s = server->snip_copycam_s, pt = desk_px_per_pt(sc.width);
+	double w = DESK_FINDER_CAMERA_W * s, up = desk_finder_flash_up() * s;
+	double ex, ey, ew, eh;
+	desk_finder_camera_eyepiece(&ex, &ey, &ew, &eh);
+	double x = sheet.x + sheet.width * 0.5 - w * 0.5;
+	x = clampf_d(x, sc.x, sc.x + sc.width - w);
+	double y = sheet.y + sheet.height + 18.0 * pt - ey * s;
+	/* (no higher than leaves the strap running on out of sight under the
+	 * screen's foot, nor lower than leaves the top plate on it) */
+	double foot = sc.y + sc.height - DESK_FINDER_CAMERA_H * s;
+	double low = sc.y + sc.height - (ey + eh + 60.0) * s, high = sc.y + 6.0 * pt + up;
+	y = fmax(fmin(fmax(y, foot), low), high);
+	server->snip_copycam_x = (int)lround(x);
+	server->snip_copycam_y = (int)lround(y);
+}
+
+/* And laid as far up as it is (u: 0, just out of sight under the screen's
+ * foot; 1, held), the flash's light with it, round its head. */
+static void snip_copycam_lay(struct desk_server *server, double u)
+{
+	struct wlr_scene_buffer *n = server->snip_copycam;
+	if (!n) {
+		return;
+	}
+	server->snip_copycam_u = u;
+	struct wlr_box sc = server->snip_screen;
+	double s = server->snip_copycam_s, up = desk_finder_flash_up() * s;
+	double held = server->snip_copycam_y - up, below = sc.y + sc.height + 2.0;
+	int y = (int)lround(below + (held - below) * u);
+	wlr_scene_node_set_enabled(&n->node, u > 0.001);
+	wlr_scene_node_set_position(&n->node, server->snip_copycam_x, y);
+	if (server->snip_copyfire) {
+		wlr_scene_node_set_position(&server->snip_copyfire->node, server->snip_copycam_x,
+			(int)lround(y + up + desk_finder_fire_y() * s));
+	}
+}
+
+/* The flash going off on it -- the light it adds, as Blender saw it
+ * (art/camera, --only fire), added to what is there: on the sheet, the
+ * middle of its beam on the sheet's middle and falling off over the desk
+ * round it, as big as the sheet would be COPY_SHEET_CM across, under the
+ * camera (behind the flash, not in its light); and on the camera and the
+ * flash, over them -- the top plate's chrome showing the sheet lit, the
+ * edges facing it catching it. Each at nothing, to be brought up and let
+ * die away with the flash (snip_light_tick). */
+static void snip_copylight_fire(struct desk_server *server)
+{
+	if (!server->snip_copycam) {
+		return;
+	}
+	struct wlr_box a = server->snip_target;
+	double pcm = fmax(a.width, a.height * 4.0 / 3.0) / COPY_SHEET_CM;
+	double cm = desk_finder_beam_cm();
+	int bw = (int)lround(cm * pcm), bh = (int)lround(cm * 0.75 * pcm);
+	if (bw > 1 && bh > 1 && !server->snip_copybeam) {
+		/* (drawn no bigger than it was rendered, and stretched: its light is soft) */
+		int dw = bw < 720 ? bw : 720, dh = bh < 540 ? bh : 540;
+		struct desk_buf *b = buf_create(dw, dh);
+		desk_draw_finder_beam(b->cr);
+		scene_put(&server->snip_copybeam, server->layer_snip, b, 0, 0, NULL);
+		server->snip_copybeam->point_accepts_input = shadow_accepts;
+	}
+	if (server->snip_copybeam) {
+		wlr_scene_buffer_set_dest_size(server->snip_copybeam, bw, bh);
+		wlr_scene_node_set_position(&server->snip_copybeam->node, a.x + a.width / 2 - bw / 2,
+			a.y + a.height / 2 - bh / 2);
+	}
+	if (!server->snip_copyfire) {
+		int fw, fh;
+		desk_finder_fire_size(server->snip_copycam_s, &fw, &fh);
+		struct desk_buf *b = buf_create(fw, fh);
+		desk_draw_finder_fire(b->cr, server->snip_copycam_s);
+		scene_put(&server->snip_copyfire, server->layer_snip, b, 0, 0, NULL);
+		server->snip_copyfire->point_accepts_input = shadow_accepts;
+	}
+	struct wlr_scene_buffer *both[2] = { server->snip_copybeam, server->snip_copyfire };
+	for (int i = 0; i < 2; i++) {
+		if (both[i]) {
+			wlr_scene_buffer_set_opacity(both[i], 0.0f);
+			wlr_scene_node_set_enabled(&both[i]->node, true);
+		}
+	}
+	if (server->snip_copybeam) {
+		wlr_scene_node_raise_to_top(&server->snip_copybeam->node);
+	}
+	wlr_scene_node_raise_to_top(&server->snip_copycam->node);
+	wlr_scene_node_raise_to_top(&server->snip_copyfire->node);
+	snip_copycam_lay(server, server->snip_copycam_u);
+}
+
+/* All of it gone, with the camera. */
+static void snip_copycam_drop(struct desk_server *server)
+{
+	if (server->snip_copycam) {
+		wlr_scene_node_destroy(&server->snip_copycam->node);
+		server->snip_copycam = NULL;
+	}
+	if (server->snip_copybeam) {
+		wlr_scene_node_destroy(&server->snip_copybeam->node);
+		server->snip_copybeam = NULL;
+	}
+	if (server->snip_copyfire) {
+		wlr_scene_node_destroy(&server->snip_copyfire->node);
+		server->snip_copyfire = NULL;
+	}
+	server->snip_copycam_s = 0.0;
+}
+
 static double snip_smooth(double e0, double e1, double x)
 {
 	double u = clampf_d((x - e0) / (e1 - e0), 0.0, 1.0);
@@ -26244,7 +33388,11 @@ static void snip_light_fire(struct desk_server *server, struct wlr_box a)
 	snip_rect(server->snip_light, a.x, a.y, a.width, a.height);
 	wlr_scene_node_raise_to_top(&server->snip_glow->node);
 	wlr_scene_node_raise_to_top(&server->snip_light->node);
+	if (server->snip_copying) {
+		snip_copylight_fire(server);
+	}
 	server->snip_light_at = monotonic_sec();
+	server->snip_light_real = read_sec();
 	snd_at(server, DESK_SND_FLASH, a.x + a.width * 0.5, 0.8);
 	server_schedule_frames(server);
 }
@@ -26256,17 +33404,37 @@ static void snip_light_tick(struct desk_server *server)
 		return;
 	}
 	double u = (monotonic_sec() - server->snip_light_at) / SNIP_FLASH_S;
+	bool flat = gfx_flat() && server->snip_copying;
+	if (flat) {
+		/* (Photocopy in 2D, where nothing fades: there all at once a moment, by the wall's clock, for the
+		 * flash to be seen) */
+		u = read_sec() - server->snip_light_real < COPY_FLASH_2D_S ? 0.04 : 1.0;
+	}
 	if (u >= 1.0) {
 		server->snip_light_at = 0.0;
 		wlr_scene_node_set_enabled(&server->snip_light->node, false);
 		wlr_scene_node_set_enabled(&server->snip_glow->node, false);
+		if (server->snip_copybeam) {
+			wlr_scene_node_set_enabled(&server->snip_copybeam->node, false);
+		}
+		if (server->snip_copyfire) {
+			wlr_scene_node_set_enabled(&server->snip_copyfire->node, false);
+		}
 		return;
 	}
 	double k = u < 0.04 ? u / 0.04 : pow(1.0 - (u - 0.04) / 0.96, 2.4);
-	float l = (float)(0.92 * k), g = (float)(0.30 * k);
+	/* (Photocopy: no white laid over the sheet -- the flash's own light is added to it: snip_copybeam) */
+	float l = (float)((server->snip_copying ? 0.0 : 0.92) * k);
+	float g = (float)((server->snip_copying ? COPY_ROOM : 0.30) * k);
 	const float lc[4] = { l, l, l * 0.97f, l }, gc[4] = { g, g * 0.98f, g * 0.94f, g };
 	wlr_scene_rect_set_color(server->snip_light, lc);
 	wlr_scene_rect_set_color(server->snip_glow, gc);
+	if (server->snip_copybeam) {
+		wlr_scene_buffer_set_opacity(server->snip_copybeam, (float)k);
+	}
+	if (server->snip_copyfire) {
+		wlr_scene_buffer_set_opacity(server->snip_copyfire, (float)k);
+	}
 	server_schedule_frames(server);
 }
 
@@ -26400,6 +33568,60 @@ static void snip_tick(struct desk_server *server)
 	double dt = clampf_d(now - server->snip_ticked, 0.0, 0.05);
 	server->snip_ticked = now;
 	bool more = false;
+	if (server->snip_copying) {
+		/* Photocopy (view_copy): the camera brought up, its back to the eye, and held under the sheet; a
+		 * moment, and the shutter pressed, the flash going off at the sheet; a moment more, and taken down
+		 * again -- or, the sheet gone meanwhile (or the right button, Esc), taken down, nothing taken */
+		double u;
+		if (server->snip_down_at > 0.0) {
+			if (server->snip_copy_shot_at > 0.0 && read_sec() - server->snip_copy_shot_at < COPY_AFTER_S) {
+				server->snip_down_at = now;   /* (held a moment more first, the flash dying away) */
+			}
+			double d = clampf_d((now - server->snip_down_at) / COPY_DOWN_S, 0.0, 1.0);
+			/* (from where it was: stopped on its way up, it goes down from there -- not up to the top
+			 * first; found 2026-12-23) */
+			u = server->snip_down_from * (1.0 - d * d);
+			more = true;
+			if (d >= 1.0) {
+				snip_done(server);
+				return;
+			}
+		} else {
+			double t = clampf_d((now - server->snip_at) / COPY_UP_S, 0.0, 1.0);
+			u = 1.0 - pow(1.0 - t, 3.0);
+			more = t < 1.0;
+			if (!server->snip_shot) {
+				struct desk_toplevel *v = server->snip_copy;
+				int lx, ly;
+				if (!v || !v->scene_tree || !v->scene_tree->node.enabled
+					|| !wlr_scene_node_coords(&v->scene_tree->node, &lx, &ly)) {
+					wlr_log(WLR_INFO, "photocopy: the sheet went; nothing taken");
+					snip_end(server, false);
+					return;
+				}
+				if (t >= 1.0) {
+					if (server->snip_copy_aim_at <= 0.0) {
+						server->snip_copy_aim_at = read_sec();
+					} else if (read_sec() - server->snip_copy_aim_at >= COPY_HOLD_S) {
+						server->snip_press_at = now;
+						server->snip_copy_shot_at = read_sec();
+						snip_shoot(server, server->snip_target);
+					}
+				}
+				more = true;
+			}
+		}
+		/* (its shutter button going down and up, its flash's lamp out) */
+		if (snip_cam_now(server, now)) {
+			more = true;
+		}
+		snip_copycam_make(server);
+		snip_copycam_lay(server, u);
+		if (more) {
+			server_schedule_frames(server);
+		}
+		return;
+	}
 	if (server->snip_down_at > 0.0) {
 		/* down: from the eye, back out to held in front, and down out of
 		 * sight -- the viewfinder gone as it leaves the eye */
@@ -26524,17 +33746,32 @@ static void snip_frozen(struct desk_server *server)
 		return;
 	}
 	for (int i = 0; i < server->snip_still_n; i++) {
-		snip_rim_make(server, i);
+		if (server->snip_copying) {
+			/* (Photocopy: no viewfinder -- the screens as they are, the sheet where it is on them) */
+			server->snip_still[i].view = server->snip_still[i].box;
+		} else {
+			snip_rim_make(server, i);
+		}
 	}
 	double r0;
-	struct wlr_output *out = screen_at(server, server->cursor->x, server->cursor->y);
+	double fx = server->cursor->x, fy = server->cursor->y;
+	int clx = 0, cly = 0;
+	bool sheet = false;
+	if (server->snip_copying && server->snip_copy && server->snip_copy->scene_tree
+		&& wlr_scene_node_coords(&server->snip_copy->scene_tree->node, &clx, &cly)) {
+		/* (Photocopy: up for the screen the sheet is on) */
+		fx = clx + server->snip_copy->outer_w * 0.5;
+		fy = cly + server->snip_copy->outer_h * 0.5;
+		sheet = true;
+	}
+	struct wlr_output *out = screen_at(server, fx, fy);
 	server->snip_screen = snip_bounds(server);
 	if (out) {
 		wlr_output_layout_get_box(server->output_layout, out, &server->snip_screen);
 	}
 	/* (in 2D, where everything gets where it is going at once, the camera
 	 * is at the eye at once too: not drawn, nor shown for a frame) */
-	if (!gfx_flat()) {
+	if (!gfx_flat() && !server->snip_copying) {
 		r0 = real_sec();
 		snip_hero_make(server);
 		wlr_log(WLR_INFO, "print: the camera in %.1f ms", (real_sec() - r0) * 1000.0);
@@ -26553,13 +33790,30 @@ static void snip_frozen(struct desk_server *server)
 	server->snip_slide_from = server->snip_timer_set;
 	server->snip_dial_at = server->snip_slide_at = 0.0;
 	server->snip_tape_at = 0.0;
-	server->snip_cursor = "crosshair";
+	/* (Photocopy aims by itself: the hand is not a crosshair for it) */
+	server->snip_cursor = server->snip_copying ? "default" : "crosshair";
 	snip_cam_now(server, server->snip_at);
 	if (server->snip_load) {
 		server->snip_load = false;
 		snip_tape_set(server, true, server->snip_at + SNIP_UP_S);
 	}
-	snip_hero_lay(server, 0.0, 0.0, 1.0);
+	if (server->snip_copying) {
+		/* (Photocopy: the sheet what the flash is to go off at; the camera for it, held under it) */
+		if (sheet) {
+			server->snip_target = (struct wlr_box){ clx, cly, server->snip_copy->outer_w,
+				server->snip_copy->outer_h };
+			server->snip_lit = true;
+		}
+		r0 = real_sec();
+		server->snip_copy_shot_at = 0.0;
+		snip_copycam_make(server);
+		snip_copycam_aim(server, server->snip_target);
+		snip_copycam_lay(server, 0.0);
+		wlr_log(WLR_INFO, "photocopy: the camera held up for the sheet at %d,%d in %.1f ms",
+			server->snip_copycam_x, server->snip_copycam_y, (real_sec() - r0) * 1000.0);
+	} else {
+		snip_hero_lay(server, 0.0, 0.0, 1.0);
+	}
 	snip_finder_lay(server);
 	snip_tint(server, 0.0);
 	snd_at(server, DESK_SND_FELT_PICK, server->snip_screen.x + server->snip_screen.width * 0.5,
@@ -26569,8 +33823,27 @@ static void snip_frozen(struct desk_server *server)
 	desk_constraint_refresh(server);
 	wlr_seat_pointer_clear_focus(server->seat);
 	wlr_scene_node_set_enabled(&server->layer_snip->node, true);
-	cursor_image(server, "crosshair");
-	snip_paint(server);
+	cursor_image(server, server->snip_cursor);
+	if (server->snip_copying) {
+		server_schedule_frames(server);   /* (no viewfinder, no shade: just the camera) */
+	} else {
+		snip_paint(server);
+	}
+}
+
+/* Photocopy's done with the camera (or never had it up): the camera as it was set again. */
+static void snip_copy_forget(struct desk_server *server)
+{
+	if (!server->snip_copying) {
+		return;
+	}
+	server->snip_copying = false;
+	server->snip_copy = NULL;
+	server->snip_copy_aim_at = 0.0;
+	server->snip_copy_shot_at = 0.0;
+	server->snip_mode = server->snip_copy_mode;
+	server->snip_timer_set = server->snip_copy_timer;
+	server->snip_tape = server->snip_copy_tape;
 }
 
 /* The camera down: Print's all gone, the screens as they are again --
@@ -26579,7 +33852,9 @@ static void snip_done(struct desk_server *server)
 {
 	struct wlr_box a = server->snip_grim;
 	snip_stills_drop(server);
+	snip_copycam_drop(server);
 	server->snip_on = false;
+	snip_copy_forget(server);
 	server->snip_held = false;
 	server->snip_lit = false;
 	server->snip_shot = false;
@@ -26643,11 +33918,25 @@ static void snip_end(struct desk_server *server, bool take)
 	}
 	struct wlr_box a = server->snip_take;
 	take = take && server->snip_shot && a.width >= 3 && a.height >= 3;
-	cairo_surface_t *cut = take ? snip_cut(server, a) : NULL;
+	cairo_surface_t *cut = NULL;
+	if (take && server->snip_copying) {
+		/* (Photocopy: what the sheet has on it, all of it, whatever lies over it -- not the screen's
+		 * picture of it) */
+		struct desk_toplevel *v = server->snip_copy;
+		cut = v ? view_copy_picture(v) : NULL;
+		if (cut) {
+			wlr_log(WLR_INFO, "photocopy: \"%s\", %dx%d", view_title(v), cairo_image_surface_get_width(cut),
+				cairo_image_surface_get_height(cut));
+		} else {
+			wlr_log(WLR_ERROR, "photocopy: \"%s\" has nothing on it to copy", v ? view_title(v) : "(gone)");
+		}
+	} else if (take) {
+		cut = snip_cut(server, a);
+	}
 	if (cut) {
 		snip_save(server, cut);
 	}
-	server->snip_grim = take && !cut ? a : (struct wlr_box){ 0 };
+	server->snip_grim = take && !cut && !server->snip_copying ? a : (struct wlr_box){ 0 };
 	server->snip_held = false;
 	server->snip_lit = false;
 	snip_rect(server->snip_shut, 0, 0, 0, 0);
@@ -26659,12 +33948,13 @@ static void snip_end(struct desk_server *server, bool take)
 	if (server->snip_ring) {
 		wlr_scene_node_set_enabled(&server->snip_ring->node, false);
 	}
-	if (server->snip_freezing || !server->snip_hero) {
+	if (server->snip_freezing || (!server->snip_hero && !server->snip_copying)) {
 		snip_done(server);
 		return;
 	}
 	server->snip_down_at = monotonic_sec();
 	server->snip_ticked = server->snip_down_at;
+	server->snip_down_from = server->snip_copying ? clampf_d(server->snip_copycam_u, 0.0, 1.0) : 1.0;
 	server_schedule_frames(server);
 }
 
@@ -27149,7 +34439,7 @@ static bool snip_window_at(struct desk_server *server, double x, double y, struc
 	wl_list_for_each(v, &server->toplevels, link) {
 		int lx, ly;
 		if (!v->scene_tree || !v->scene_tree->node.enabled || v->sheet.phase != SHEET_IDLE
-			|| v->outer_w <= 0 || v->outer_h <= 0
+			|| !view_here(server, v) || v->outer_w <= 0 || v->outer_h <= 0
 			|| !wlr_scene_node_coords(&v->scene_tree->node, &lx, &ly)) {
 			continue;
 		}
@@ -27186,7 +34476,7 @@ static void snip_set_cursor(struct desk_server *server, const char *name)
  * pointer a hand over the camera's parts. */
 static void snip_motion(struct desk_server *server)
 {
-	if (server->snip_shot || server->snip_down_at > 0.0 || server->snip_freezing) {
+	if (server->snip_shot || server->snip_down_at > 0.0 || server->snip_freezing || server->snip_copying) {
 		return;
 	}
 	double x = server->cursor->x, y = server->cursor->y, px, py;
@@ -27324,6 +34614,13 @@ static void snip_button(struct desk_server *server, uint32_t button, bool down)
 	if (server->snip_shot || server->snip_down_at > 0.0) {
 		return;
 	}
+	if (server->snip_copying) {
+		/* (Photocopy goes by itself: the right button puts the camera down, nothing taken) */
+		if (button == BTN_RIGHT && down && !server->snip_freezing) {
+			snip_end(server, false);
+		}
+		return;
+	}
 	double x = server->cursor->x, y = server->cursor->y;
 	if (button == BTN_RIGHT && down) {
 		snip_end(server, false);
@@ -27365,7 +34662,7 @@ static void snip_button(struct desk_server *server, uint32_t button, bool down)
 /* The wheel while the camera is up: over the dial, it turns it. */
 static void snip_wheel(struct desk_server *server, const struct wlr_pointer_axis_event *ev)
 {
-	if (server->snip_shot || server->snip_down_at > 0.0
+	if (server->snip_shot || server->snip_down_at > 0.0 || server->snip_copying
 		|| snip_hand_part(server, server->cursor->x, server->cursor->y) != DESK_FINDER_DIAL) {
 		return;
 	}
@@ -27381,8 +34678,8 @@ static void snip_wheel(struct desk_server *server, const struct wlr_pointer_axis
 static void screenshot_take(struct desk_server *server, bool window)
 {
 	char cmd[160] = "desk-screenshot";
-	if (window && !wl_list_empty(&server->toplevels)) {
-		struct desk_toplevel *v = wl_container_of(server->toplevels.next, v, link);
+	if (window && front_view(server)) {
+		struct desk_toplevel *v = front_view(server);
 		if (v->scene_tree && v->scene_tree->node.enabled && v->outer_w > 0 && v->outer_h > 0) {
 			snprintf(cmd, sizeof cmd, "desk-screenshot --geometry '%d,%d %dx%d'",
 				v->scene_tree->node.x, v->scene_tree->node.y, v->outer_w, v->outer_h);
@@ -27937,6 +35234,7 @@ static void cad_reset(struct desk_server *server)
 	show_stop(server, true);
 	reset_cursor_mode(server);
 	server->cc_grab = -1;
+	ccd_let_go(server);
 	cal_drop(server);
 	memo_drop(server);
 	agd_drop(server);
@@ -27946,6 +35244,15 @@ static void cad_reset(struct desk_server *server)
 	}
 	if (console_up(server)) {
 		console_toggle(server);
+	}
+	if (games_up(server)) {
+		server->gs_t = 0.0;
+		server->gs_turn = server->gs_walk = 0.0;
+		server->gs_to = 0.0;
+		server->gs_moving = 0;
+		server->gs_mode = GS_LOOK;
+		server->gs_open = -1;
+		paint_games(server);
 	}
 	if (shelf_up(server)) {
 		shelf_toggle(server);
@@ -27968,9 +35275,8 @@ static void cad_reset(struct desk_server *server)
 	desk_relayout(server);
 	if (locked(server)) {
 		paint_lock(server);
-	} else if (!wl_list_empty(&server->toplevels)) {
-		struct desk_toplevel *top = wl_container_of(server->toplevels.next, top, link);
-		focus_toplevel(top);
+	} else if (front_view(server)) {
+		focus_toplevel(front_view(server));
 	}
 	desk_sound_play(DESK_SND_PAPER_SETTLE, 0.0, 0.8, 0.0);
 	server_schedule_frames(server);
@@ -28060,6 +35366,12 @@ static int cad_signal(int fd, uint32_t mask, void *data)
 			if (!locked(server)) {
 				thing_out(server, thing_named("calculator"));
 			}
+		} else if ((int)b == SIGRTMIN + 2) {
+			/* desk-ctl network: the networks to choose from */
+			wlr_log(WLR_INFO, "desk-ctl network");
+			if (!locked(server)) {
+				network_list_open(server);
+			}
 		} else if (b == SIGTERM || b == SIGHUP || b == SIGINT) {
 			wlr_log(WLR_INFO, "%s: the desk ends",
 				b == SIGTERM ? "SIGTERM" : b == SIGHUP ? "SIGHUP" : "SIGINT");
@@ -28084,7 +35396,7 @@ static void cad_signals(struct desk_server *server)
 	sa.sa_handler = sig_note;
 	sa.sa_flags = SA_RESTART;
 	sigemptyset(&sa.sa_mask);
-	const int sigs[] = { SIGUSR1, SIGUSR2, SIGTERM, SIGHUP, SIGINT, SIGRTMIN + 1 };
+	const int sigs[] = { SIGUSR1, SIGUSR2, SIGTERM, SIGHUP, SIGINT, SIGRTMIN + 1, SIGRTMIN + 2 };
 	for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
 		/* an ending the desk was started ignoring (nohup, a shell's
 		 * background) stays ignored: that was asked for */
@@ -28097,6 +35409,567 @@ static void cad_signals(struct desk_server *server)
 	}
 	wl_event_loop_add_fd(wl_display_get_event_loop(server->wl_display), g_sig_pipe[0],
 		WL_EVENT_READABLE, cad_signal, server);
+}
+
+/* How long the Super key may be held and still be the bookcase's, let go:
+ * held longer, it was going to be a shortcut and was thought better of. */
+#define SUPER_TAP_S 1.5
+
+/* The Super key alone may open the bookcase now: it is wanted, nothing has
+ * the keys -- the door, a window that asked for every key, the windows
+ * spread out by Alt+Tab, the camera, a show, something being typed into
+ * on the desk -- no other modifier is held, and the bookcase could be
+ * gone to (as Super+A). */
+/* ---- what a volume or brightness key shows (2026-12-16; 12/21; 12/22) ----
+ *
+ * The volume and brightness keys say how far up they are on the clock (2026-12-22): for a moment its whole display is given to it -- VOLUME (MUTED) or SCREEN, a row of blocks, how far,
+ * large (draw.c clk_page_level) -- then it goes back to what it was showing; and on the Control Panel's knobs. Where the
+ * clock is not in sight -- a window on the whole screen (a film, a game), the bookcase, the post box, the game space, a
+ * screen beside the desk's -- the top of the desk comes down from the top of the screen the pointer is on: the room's
+ * picture down to a little under the clock and what lies on it there, the clock saying the level, an edge and a shadow
+ * at its foot (level_strip); it stays a moment and a half and goes up again. Pressed again while it is down, it stays
+ * and says the new level. Where the room is not there to take it from, the clock alone comes, as on 12/21
+ * (desk_draw_level_clock). Over all but the door. */
+#define LEVEL_IN_S 0.24
+#define LEVEL_SHOW_S 1.4
+#define LEVEL_OUT_S 0.26
+#define LEVEL_CLOCK_S (LEVEL_IN_S + LEVEL_SHOW_S + LEVEL_OUT_S)
+
+static struct wlr_output *level_screen(struct desk_server *server)
+{
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout, server->cursor->x,
+		server->cursor->y);
+	return out;
+}
+
+static bool level_wanted(struct desk_server *server)
+{
+	if (locked(server) || console_up(server)) {
+		return false;
+	}
+	if (server->playing || shelf_up(server) || post_up(server) || games_up(server)) {
+		return true;
+	}
+	struct wlr_output *out = level_screen(server);
+	if (out && screen_is_side(server, out)) {
+		return true;
+	}
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->fullscreen && v->scene_tree && v->scene_tree->node.enabled && view_here(server, v)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* the clock gives its display to the level for a moment (clock_publish; the face goes back of itself) */
+static void level_to_clock(struct desk_server *server, int what, double level, bool muted)
+{
+	server->clk.level_until = monotonic_sec() + LEVEL_CLOCK_S;
+	server->clk.level_what = what;
+	server->clk.level = level;
+	server->clk.level_muted = muted;
+	clock_publish(server);
+}
+
+/* the cairo picture of one of our own buffers on a scene node, or NULL (none, or not ours) */
+static cairo_surface_t *own_picture(struct wlr_scene_buffer *n)
+{
+	if (!n || !n->buffer || n->buffer->impl != &cairo_buffer_impl) {
+		return NULL;
+	}
+	struct desk_buf *b = wl_container_of(n->buffer, b, base);
+	return b->surface;
+}
+
+/* one picture on the scene, painted where it is shown (its source box, its size there), from (ox, oy) */
+static void paint_shown(cairo_t *cr, struct wlr_scene_buffer *n, cairo_surface_t *pic, int ox, int oy)
+{
+	int x, y;
+	wlr_scene_node_coords(&n->node, &x, &y);
+	double pw = cairo_image_surface_get_width(pic), ph = cairo_image_surface_get_height(pic);
+	struct wlr_fbox src = n->src_box;
+	if (wlr_fbox_empty(&src)) {
+		src = (struct wlr_fbox){ 0, 0, pw, ph };
+	}
+	double dw = n->dst_width > 0 ? n->dst_width : src.width, dh = n->dst_height > 0 ? n->dst_height : src.height;
+	cairo_save(cr);
+	cairo_translate(cr, x - ox, y - oy);
+	cairo_rectangle(cr, 0, 0, dw, dh);
+	cairo_clip(cr);
+	cairo_scale(cr, dw / src.width, dh / src.height);
+	cairo_set_source_surface(cr, pic, -src.x, -src.y);
+	cairo_paint_with_alpha(cr, n->opacity);
+	cairo_restore(cr);
+}
+
+/* The top of the desk as it lies on its screen: from the top of that screen down to a little under the clock, the room
+ * as it is shown there (its picture is the whole room, cut and laid for the view: paint_shown) and every picture lying
+ * on it there as it is shown (the clock's face saying the level among them); at its foot the edge it is cut at
+ * catching the light, and its shadow on what is under it. NULL when there is nothing to take it from: the bare boards
+ * at the very start, the clock not laid on the desk. */
+static struct desk_buf *level_strip(struct desk_server *server, int *out_w, int *out_h)
+{
+	cairo_surface_t *wall = own_picture(server->wallpaper);
+	struct desk_sprite *ck = &server->ovl[DESK_OVL_CLOCK];
+	cairo_surface_t *face = ck->node ? own_picture(ck->node) : NULL;
+	struct wlr_output *at = first_output(server);
+	if (!wall || !face || !at) {
+		wlr_log(WLR_DEBUG, "level: no top of the desk to bring down (room %s, clock face %s)",
+			wall ? "there" : "not ours", face ? "there" : "not ours");
+		return NULL;
+	}
+	struct wlr_box box;
+	wlr_output_layout_get_box(server->output_layout, at, &box);
+	int cx, cy;
+	wlr_scene_node_coords(&ck->node->node, &cx, &cy);
+	int fh = ck->node->dst_height > 0 ? ck->node->dst_height : cairo_image_surface_get_height(face);
+	int h = cy - box.y + fh + (int)lround(fh * 0.55);
+	if (h > box.height) {
+		h = box.height;
+	}
+	if (wlr_box_empty(&box) || h < 16 || cy < box.y) {
+		wlr_log(WLR_DEBUG, "level: the clock is not at the top of the desk's screen (%d high)", h);
+		return NULL;
+	}
+	int ww = box.width;
+	double s = desk_ui_scale();
+	int shadow = (int)lround(16.0 * s);
+	struct desk_buf *b = buf_create(ww, h + shadow);
+	cairo_t *cr = b->cr;
+	cairo_save(cr);
+	cairo_rectangle(cr, 0, 0, ww, h);
+	cairo_clip(cr);
+	cairo_set_source_rgb(cr, 0.10, 0.07, 0.05);
+	cairo_paint(cr);
+	paint_shown(cr, server->wallpaper, wall, box.x, box.y);
+	for (int i = 0; i < DESK_OVL_COUNT; i++) {
+		struct desk_sprite *sp = &server->ovl[i];
+		cairo_surface_t *pic = sp->node && sp->node->node.enabled ? own_picture(sp->node) : NULL;
+		if (pic) {
+			paint_shown(cr, sp->node, pic, box.x, box.y);
+		}
+	}
+	cairo_restore(cr);
+	/* its foot: the edge catching the light, a dark line under it, and the shadow it throws */
+	cairo_rectangle(cr, 0, h - 2.0 * s, ww, 1.2 * s);
+	cairo_set_source_rgba(cr, 1.0, 0.92, 0.80, 0.22);
+	cairo_fill(cr);
+	cairo_rectangle(cr, 0, h - 0.8 * s, ww, 0.8 * s);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
+	cairo_fill(cr);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, h, 0, h + shadow);
+	cairo_pattern_add_color_stop_rgba(g, 0.0, 0.0, 0.0, 0.0, 0.45);
+	cairo_pattern_add_color_stop_rgba(g, 1.0, 0.0, 0.0, 0.0, 0.0);
+	cairo_rectangle(cr, 0, h, ww, shadow);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	*out_w = ww;
+	*out_h = h + shadow;
+	return b;
+}
+
+/* how far down it is (0 up out of sight, 1 down), at e seconds since it began to come */
+static double level_down(double e)
+{
+	if (e < LEVEL_IN_S) {
+		double u = 1.0 - e / LEVEL_IN_S;
+		return 1.0 - u * u * u;
+	}
+	if (e < LEVEL_IN_S + LEVEL_SHOW_S) {
+		return 1.0;
+	}
+	double u = (e - LEVEL_IN_S - LEVEL_SHOW_S) / LEVEL_OUT_S;
+	return u >= 1.0 ? 0.0 : 1.0 - u * u;
+}
+
+static void level_put(struct desk_server *server, double down)
+{
+	wlr_scene_node_set_position(&server->lvl.node->node, server->lvl.x,
+		server->lvl.y - (int)lround((1.0 - down) * server->lvl.rise));
+}
+
+static void level_show(struct desk_server *server, int what, double level, bool muted)
+{
+	level_to_clock(server, what, level, muted);
+	if (!level_wanted(server)) {
+		return;
+	}
+	struct wlr_output *out = level_screen(server);
+	struct wlr_box box = { 0, 0, server->desk_w, server->desk_h };
+	if (out) {
+		wlr_output_layout_get_box(server->output_layout, out, &box);
+	}
+	double s = desk_ui_scale(), now = monotonic_sec();
+	int w, h, dw, dh, x, y, rise;
+	struct desk_buf *b = level_strip(server, &w, &h);
+	if (b) {
+		/* the top of the desk, across the top of the screen (as wide as it, on a screen of another width) */
+		dw = box.width;
+		dh = w == box.width ? h : (int)lround((double)h * box.width / w);
+		x = box.x;
+		y = box.y;
+		rise = dh;
+	} else {
+		/* (no room to take it from: the clock alone, at the top right) */
+		double m = DESK_LEVEL_MARGIN;
+		w = (int)ceil((DESK_LEVEL_CLOCK_W + 2.0 * m) * s);
+		h = (int)ceil((DESK_LEVEL_CLOCK_H + 2.0 * m) * s);
+		b = buf_create(w, h);
+		cairo_scale(b->cr, s, s);
+		desk_draw_level_clock(b->cr, what, level, muted, time(NULL));
+		dw = w;
+		dh = h;
+		x = box.x + box.width - w - (int)lround(14.0 * s);
+		y = box.y + (int)lround(14.0 * s);
+		rise = y - box.y + h;
+	}
+	/* pressed again while it is there: still coming, it carries on; down, it stays down a moment and a half
+	 * more; going up, it comes down again from where it is. Else it comes from out of sight. */
+	double e = server->lvl.at > 0.0 ? now - server->lvl.at : 1e9;
+	bool here = server->lvl.node && server->lvl.node->node.enabled && server->lvl.x == x && server->lvl.y == y
+		&& e < LEVEL_CLOCK_S;
+	double at = now;
+	if (here && e < LEVEL_IN_S) {
+		at = server->lvl.at;
+	} else if (here && e < LEVEL_IN_S + LEVEL_SHOW_S) {
+		at = now - LEVEL_IN_S;
+	} else if (here) {
+		/* (the time in its coming at which it was as far down as it is now) */
+		at = now - LEVEL_IN_S * (1.0 - cbrt(1.0 - level_down(e)));
+	}
+	scene_put(&server->lvl.node, server->layer_card, b, x, y, NULL);
+	wlr_scene_buffer_set_dest_size(server->lvl.node, dw, dh);
+	server->lvl.node->point_accepts_input = shadow_accepts;
+	wlr_scene_buffer_set_opacity(server->lvl.node, 1.0f);
+	wlr_scene_node_set_enabled(&server->lvl.node->node, true);
+	wlr_scene_node_raise_to_top(&server->lvl.node->node);
+	server->lvl.x = x;
+	server->lvl.y = y;
+	server->lvl.rise = rise;
+	server->lvl.at = at;
+	server->lvl.what = what;
+	server->lvl.level = level;
+	server->lvl.muted = muted;
+	level_put(server, level_down(now - server->lvl.at));
+	server_schedule_frames(server);
+}
+
+/* the volume as it is now */
+static void level_show_volume(struct desk_server *server)
+{
+	struct desk_meters m;
+	memset(&m, 0, sizeof m);
+	desk_meters_read_volume(&m);
+	if (m.have_volume) {
+		level_show(server, DESK_LEVEL_VOLUME, m.volume, m.muted);
+	}
+}
+
+static void level_tick(struct desk_server *server)
+{
+	if (!server->lvl.node || server->lvl.at <= 0.0) {
+		return;
+	}
+	double e = monotonic_sec() - server->lvl.at;
+	if (e >= LEVEL_CLOCK_S) {
+		wlr_scene_node_set_enabled(&server->lvl.node->node, false);
+		server->lvl.at = 0.0;
+		return;
+	}
+	level_put(server, level_down(e));
+	server_schedule_frames(server);
+}
+
+/* ---- the key card (2026-12-16) ----
+ *
+ * Super held alone a little while (KCARD_HOLD_MS) with nothing else pressed, clicked or turned: a card
+ * comes up from the foot of the screen the pointer is on, the desk's keys printed on it as shell.conf has
+ * them -- the desk's own, the few that stay as they are, and your own launch lines -- in the desk's
+ * language (desk_draw_key_card). Let go of Super and it goes down again; another key, a click or the
+ * wheel, and it goes down and that key does what it does. It came up, and Super let go is not the tap
+ * that opens the bookcase. Not at the door, nor while a window has asked for every key, nor while
+ * something on the desk is being typed into. Drawn at the screen's own pixels, once each time it comes
+ * up, and only moved as it comes and goes. */
+#define KCARD_HOLD_MS 900
+#define KCARD_UP_S 0.22
+#define KCARD_DOWN_S 0.16
+#define KCARD_SUNK_PT 3.0     /* how much of its foot stays under the screen's edge */
+
+static bool kcard_allowed(struct desk_server *server)
+{
+	if (locked(server) || console_dying(server) || server->show || server->snip_on || keys_asked(server)) {
+		return false;
+	}
+	if ((agd_has_keys(server) && shelf_up(server)) || book_has_keys(server) || memo_has_keys(server)) {
+		return false;
+	}
+	for (const struct desk_thing *const *t = desk_things; *t; t++) {
+		if ((*t)->has_keys && (*t)->has_keys(server)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* keys as a person reads them: Super+Shift+S, Super+Enter, Super+Ctrl+← */
+static void kcard_keys_text(const struct desk_shortcut *k, char *out, size_t n)
+{
+	char name[64];
+	out[0] = '\0';
+	if (!k->sym || xkb_keysym_get_name(k->sym, name, sizeof name) <= 0) {
+		return;
+	}
+	static const char *const NICE[][2] = { { "Return", "Enter" }, { "Left", "\xe2\x86\x90" },
+		{ "Right", "\xe2\x86\x92" }, { "Up", "\xe2\x86\x91" }, { "Down", "\xe2\x86\x93" }, { "comma", "," },
+		{ "period", "." }, { "slash", "/" }, { "minus", "-" }, { "equal", "=" }, { "space", "Space" },
+		{ "Escape", "Esc" }, { "Prior", "PgUp" }, { "Next", "PgDn" }, { "grave", "`" },
+		{ "semicolon", ";" }, { "apostrophe", "'" }, { "bracketleft", "[" }, { "bracketright", "]" },
+		{ "backslash", "\\" }, { "Delete", "Del" }, { "BackSpace", "Backspace" } };
+	for (size_t i = 0; i < sizeof NICE / sizeof NICE[0]; i++) {
+		if (!strcmp(name, NICE[i][0])) {
+			snprintf(name, sizeof name, "%s", NICE[i][1]);
+			break;
+		}
+	}
+	desk_shortcut_text(k, name, out, n);
+}
+
+static void kcard_row(struct desk_key_card *kc, int group, const char *keys, const char *what, bool faint)
+{
+	if (kc->n >= DESK_KC_ROWS || !keys) {
+		return;
+	}
+	struct desk_kc_row *r = &kc->row[kc->n++];
+	r->group = group;
+	snprintf(r->keys, sizeof r->keys, "%s", keys);
+	/* what is longer than there is room for cut at a whole letter (the card cuts it shorter still) */
+	size_t len = strnlen(what, sizeof r->what - 1);
+	while (len > 0 && len < strlen(what) && ((unsigned char)what[len] & 0xc0) == 0x80) {
+		len--;
+	}
+	memcpy(r->what, what, len);
+	r->what[len] = '\0';
+	r->faint = faint;
+}
+
+/* one of the desk's own, if it has keys */
+static void kcard_action(struct desk_server *server, struct desk_key_card *kc, int group, int sc,
+	const char *what)
+{
+	char k[48];
+	kcard_keys_text(&server->conf.keys.key[sc], k, sizeof k);
+	if (k[0]) {
+		kcard_row(kc, group, k, TR(what), false);
+	}
+}
+
+static void kcard_rows(struct desk_server *server, struct desk_key_card *kc)
+{
+	memset(kc, 0, sizeof *kc);
+	const struct shell_conf *c = &server->conf;
+	/* the papers */
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_CLOSE, "keys|Close the paper in front");
+	kcard_row(kc, DESK_KC_PAPERS, "Alt+F4", TR("keys|Close the program"), false);
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_FOLD, "keys|Fold it, or unfold it");
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_KEEP_ON_TOP, "keys|A paperweight on it, or off");
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_FULLSCREEN, "keys|The whole screen, or back");
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_LEFT_HALF, "keys|Left half of the screen");
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_RIGHT_HALF, "keys|Right half of the screen");
+	kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_NEXT_PROGRAM, "keys|The next program's papers");
+	kcard_row(kc, DESK_KC_PAPERS, "Alt+Tab", TR("keys|Every paper, to choose from"), false);
+	if (c->desks > 1) {
+		kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_MOVE_PREVIOUS, "keys|Carry it to the desk before");
+		kcard_action(server, kc, DESK_KC_PAPERS, DESK_SC_MOVE_NEXT, "keys|Carry it to the desk after");
+	}
+	/* the room */
+	if (c->super_bookcase) {
+		kcard_row(kc, DESK_KC_ROOM, "Super", TR("keys|Tapped alone: the bookcase"), false);
+	}
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_BOOKCASE, "keys|The bookcase (ALL APPS)");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_DRAWER, "keys|The drawer");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_CONTROL_PANEL, "keys|The Control Panel");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_POST_BOX, "keys|The post box");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_CLIPBOARD, "keys|The clipboard");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_QUIET, "keys|Do not disturb, or not");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_CAMERA, "keys|Print's camera");
+	kcard_row(kc, DESK_KC_ROOM, "Print", TR("keys|A picture of the screen"), false);
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_SCREENS, "keys|The screens, the next way round");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_SETTINGS, "keys|Shell Settings");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_TERMINAL, "keys|The terminal");
+	kcard_action(server, kc, DESK_KC_ROOM, DESK_SC_LOCK, "keys|Lock: the front door");
+	kcard_row(kc, DESK_KC_ROOM, "Super+Esc", TR("keys|Log out"), false);
+	/* the desks: 1 to 4 on one line when they are Super and the figures, as they come */
+	if (c->desks > 1) {
+		kcard_action(server, kc, DESK_KC_DESKS, DESK_SC_DESK_PREVIOUS, "keys|The desk before");
+		kcard_action(server, kc, DESK_KC_DESKS, DESK_SC_DESK_NEXT, "keys|The desk after");
+		bool row = true;
+		for (int i = 0; i < 4; i++) {
+			const struct desk_shortcut *k = &c->keys.key[DESK_SC_DESK_1 + i];
+			row &= k->mods == DESK_SC_SUPER && k->sym == (uint32_t)(XKB_KEY_1 + i);
+		}
+		if (row) {
+			char k[32];
+			snprintf(k, sizeof k, "Super+1\xe2\x80\xa6%d", c->desks);
+			kcard_row(kc, DESK_KC_DESKS, k, TR("keys|That desk"), false);
+		} else {
+			for (int i = 0; i < c->desks && i < 4; i++) {
+				char k[48], w[140];
+				kcard_keys_text(&c->keys.key[DESK_SC_DESK_1 + i], k, sizeof k);
+				snprintf(w, sizeof w, "%s (%d)", TR("keys|That desk"), i + 1);
+				if (k[0]) {
+					kcard_row(kc, DESK_KC_DESKS, k, w, false);
+				}
+			}
+		}
+	}
+	/* the games */
+	kcard_action(server, kc, DESK_KC_GAMES, DESK_SC_GAME_SPACE, "keys|The game space");
+	kcard_action(server, kc, DESK_KC_GAMES, DESK_SC_GAME_CHAT, "keys|Chat over the game");
+	/* your own: a program by its name, a command as it is written */
+	const struct desk_app_list *list = desk_apps_acquire();
+	for (int i = 0; i < c->keys.n_launch; i++) {
+		const struct desk_launch *l = &c->keys.launch[i];
+		char k[48];
+		kcard_keys_text(&l->key, k, sizeof k);
+		const struct desk_app *app = strstr(l->what, ".desktop") ? desk_apps_find(list, l->what) : NULL;
+		kcard_row(kc, DESK_KC_OWN, k, app && app->name[0] ? app->name : l->what, false);
+	}
+	desk_apps_release(list);
+	if (!c->keys.n_launch) {
+		kcard_row(kc, DESK_KC_OWN, "", TR("keys|None of your own yet: launch.<keys> in shell.conf"), true);
+	}
+}
+
+static void kcard_up(struct desk_server *server)
+{
+	struct desk_key_card *kc = calloc(1, sizeof *kc);
+	if (!kc) {
+		return;
+	}
+	kcard_rows(server, kc);
+	int rows = kc->n;
+	double cw, ch;
+	desk_key_card_size(kc, &cw, &ch);
+	/* the screen the pointer is on */
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout, server->cursor->x,
+		server->cursor->y);
+	struct wlr_box box = { 0, 0, server->desk_w, server->desk_h };
+	if (out) {
+		wlr_output_layout_get_box(server->output_layout, out, &box);
+	}
+	double m = DESK_KC_MARGIN;
+	double s = desk_ui_scale();
+	/* too wide for the screen: smaller, as it has to be */
+	double room = box.width - 24.0 * s;
+	if ((cw + 2.0 * m) * s > room && room > 0.0) {
+		s = room / (cw + 2.0 * m);
+	}
+	int w = (int)ceil((cw + 2.0 * m) * s), h = (int)ceil((ch + 2.0 * m) * s);
+	if (w < 8 || h < 8 || cw <= 0.0) {
+		free(kc);
+		return;
+	}
+	struct desk_buf *b = buf_create(w, h);
+	cairo_save(b->cr);
+	cairo_scale(b->cr, s, s);
+	server->kcard.seed = (unsigned)(monotonic_sec() * 1000.0);
+	desk_draw_key_card(b->cr, kc, server->kcard.seed);
+	cairo_restore(b->cr);
+	free(kc);
+	server->kcard.w = w;
+	server->kcard.h = h;
+	server->kcard.x = box.x + (box.width - w) / 2;
+	server->kcard.y = box.y + box.height - h + (int)lround((KCARD_SUNK_PT + m) * s);
+	scene_put(&server->kcard.node, server->layer_card, b, server->kcard.x, box.y + box.height, NULL);
+	server->kcard.node->point_accepts_input = shadow_accepts;
+	wlr_scene_node_set_enabled(&server->kcard.node->node, true);
+	server->kcard.want = true;
+	server->kcard.came = true;
+	server->kcard.t = 0.0;
+	server->kcard.at = monotonic_sec();
+	snd_at(server, DESK_SND_SHEET_TAKE, server->kcard.x + w * 0.5, 0.35);
+	wlr_log(WLR_INFO, "the key card: up (Super held), %d rows, %dx%d", rows, w, h);
+	server_schedule_frames(server);
+}
+
+static void kcard_down(struct desk_server *server)
+{
+	if (server->kcard.timer) {
+		wl_event_source_timer_update(server->kcard.timer, 0);
+	}
+	if (server->kcard.want) {
+		server->kcard.want = false;
+		server->kcard.at = monotonic_sec();
+		server_schedule_frames(server);
+	}
+}
+
+static int kcard_timer_cb(void *data)
+{
+	struct desk_server *server = data;
+	if (server->super_tap_key && !server->super_tap_spoilt && !server->kcard.want && kcard_allowed(server)) {
+		kcard_up(server);
+	}
+	return 0;
+}
+
+/* once a frame while it comes or goes: up in KCARD_UP_S, easing in at the top; down quicker */
+static void kcard_tick(struct desk_server *server)
+{
+	if (!server->kcard.node || !server->kcard.node->node.enabled) {
+		return;
+	}
+	double now = monotonic_sec();
+	double dt = clampf_d(now - server->kcard.at, 0.0, 0.1);
+	server->kcard.at = now;
+	double to = server->kcard.want ? 1.0 : 0.0, *t = &server->kcard.t;
+	if (gfx_flat()) {
+		*t = to;
+	} else if (*t < to) {
+		*t = fmin(*t + dt / KCARD_UP_S, 1.0);
+	} else if (*t > to) {
+		*t = fmax(*t - dt / KCARD_DOWN_S, 0.0);
+	}
+	double e = server->kcard.want ? 1.0 - pow(1.0 - *t, 3.0) : *t * *t;
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
+		server->kcard.x + server->kcard.w * 0.5, server->kcard.y);
+	struct wlr_box box = { 0, 0, server->desk_w, server->desk_h };
+	if (out) {
+		wlr_output_layout_get_box(server->output_layout, out, &box);
+	}
+	int below = box.y + box.height;
+	int y = (int)lround(below + (server->kcard.y - below) * e);
+	wlr_scene_node_set_position(&server->kcard.node->node, server->kcard.x, y);
+	if (*t <= 0.0 && !server->kcard.want) {
+		wlr_scene_node_set_enabled(&server->kcard.node->node, false);
+		return;
+	}
+	if (*t != to) {
+		server_schedule_frames(server);
+	}
+}
+
+static bool super_tap_allowed(struct desk_server *server, uint32_t mods)
+{
+	if (!server->conf.super_bookcase || locked(server) || console_dying(server) || server->show
+		|| server->sw_on || server->snip_on || keys_asked(server)
+		|| (mods & (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT))
+		|| console_up(server) || post_up(server)) {
+		return false;
+	}
+	if ((agd_has_keys(server) && shelf_up(server)) || book_has_keys(server)
+		|| memo_has_keys(server)) {
+		return false;
+	}
+	for (const struct desk_thing *const *t = desk_things; *t; t++) {
+		if ((*t)->has_keys && (*t)->has_keys(server)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static void keyboard_handle_key(struct wl_listener *listener, void *data)
@@ -28125,6 +35998,61 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 	xkb_keysym_t sym0 = nsyms > 0 ? syms[0] : XKB_KEY_NoSymbol;
 	bool handled = false;
 	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
+	bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+	/* The Super key alone, pressed and let go with nothing in between,
+	 * opens the bookcase as Super+A does (super_opens_bookcase; PR #8,
+	 * JBMolotov). Another key going down meanwhile, on any keyboard, or a
+	 * click or the wheel (server_cursor_button, _axis), and it was only
+	 * the Super of a shortcut. The window has the Super key go down, and
+	 * come up, as before. */
+	bool super_key = sym0 == XKB_KEY_Super_L || sym0 == XKB_KEY_Super_R;
+	if (pressed) {
+		if (super_key && !server->super_tap_key) {
+			server->super_tap_key = keycode;
+			server->super_tap_at = monotonic_sec();
+			server->super_tap_spoilt = false;
+			/* held a while with nothing else, the key card comes up (2026-12-16) */
+			server->kcard.came = false;
+			if (server->kcard.timer) {
+				wl_event_source_timer_update(server->kcard.timer, KCARD_HOLD_MS);
+			}
+		} else if (server->super_tap_key) {
+			server->super_tap_spoilt = true;
+			kcard_down(server);
+		}
+	} else if (super_key && server->super_tap_key == keycode) {
+		/* the key card, if it came up, goes down; and then Super was not a tap for the bookcase */
+		bool came = server->kcard.came;
+		kcard_down(server);
+		bool open = !server->super_tap_spoilt && !came
+			&& monotonic_sec() - server->super_tap_at < SUPER_TAP_S
+			&& super_tap_allowed(server, modifiers);
+		server->super_tap_key = 0;
+		if (open) {
+			wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
+			if (!ti_key_in(server, event->keycode, false, sym0, modifiers)) {
+				wlr_seat_keyboard_notify_key(seat, event->time_msec, event->keycode, event->state);
+			}
+			if (games_step_out(server)) {
+				wlr_log(WLR_INFO, "the Super key alone: out of the TV");
+			} else if (games_up(server)) {
+				wlr_log(WLR_INFO, "the Super key alone: back from the game space");
+				games_toggle(server);
+			} else {
+				wlr_log(WLR_INFO, "the Super key alone: the bookcase");
+				shelf_toggle(server);
+			}
+			return;
+		}
+	}
+	/* a key whose going down was one of the desk's shortcuts: its coming up
+	 * is the desk's too, wherever the keys have gone since and whatever is
+	 * held (PR #8) */
+	if (!pressed && event->keycode <= KEY_MAX
+		&& (keyboard->taken[event->keycode / 64] >> (event->keycode % 64) & 1)) {
+		keyboard->taken[event->keycode / 64] &= ~(UINT64_C(1) << (event->keycode % 64));
+		return;
+	}
 	/* Ctrl+Alt+F1 and so on: another VT, whatever is going on here, the
 	 * screen lock included */
 	if (sym0 >= XKB_KEY_XF86Switch_VT_1 && sym0 <= XKB_KEY_XF86Switch_VT_12) {
@@ -28166,6 +36094,9 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 			event->state == WL_KEYBOARD_KEY_STATE_RELEASED);
 		return;
 	}
+	/* while a game has the screen, the key a chat program talks on goes to
+	 * it as well as to the game (games_talk_key) */
+	play_talk(server, keycode, sym0, event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
 	/* A window that asked for every key has them (keys_asked): only the
 	 * VTs, Ctrl+Alt+Del, the door and a laptop's brightness keys stay the
 	 * desk's -- and Super+Esc, which gives it the rest back. */
@@ -28195,8 +36126,8 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 				&& !server->snip_freezing && server->snip_down_at <= 0.0) {
 			if (sym0 == XKB_KEY_Escape) {
 				snip_end(server, false);
-			} else if (sym0 == XKB_KEY_Return || sym0 == XKB_KEY_KP_Enter
-				|| sym0 == XKB_KEY_space) {
+			} else if (!server->snip_copying && (sym0 == XKB_KEY_Return || sym0 == XKB_KEY_KP_Enter
+				|| sym0 == XKB_KEY_space)) {
 				snip_work(server, DESK_FINDER_SHUTTER);
 			}
 		}
@@ -28225,6 +36156,9 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (sym0 == XKB_KEY_XF86MonBrightnessUp || sym0 == XKB_KEY_XF86MonBrightnessDown) {
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 			screen_step(server, sym0 == XKB_KEY_XF86MonBrightnessUp ? 1 : -1);
+			/* (on a slip, where the Control Panel is not in sight) */
+			level_show(server, DESK_LEVEL_SCREEN, server->cc_screen_ok ? server->cc_screen : server->cc_bright,
+				false);
 		}
 		return;
 	}
@@ -28251,6 +36185,8 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 					clock_set_volume(server, m.volume + (up ? 0.05 : -0.05));
 				}
 			}
+			/* (on a slip, where the clock is not in sight) */
+			level_show_volume(server);
 		}
 		return;
 	}
@@ -28264,6 +36200,16 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 		return;
 	}
 #endif
+	if (server->pbr_on && post_up(server)
+		&& pbr_key(server, sym0, modifiers, event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) {
+		return;   /* a letter read at the post box: its keys */
+	}
+	if (games_has_keys(server)) {
+		/* at the wall: Esc steps back, and a note is written */
+		games_key(server, keyboard->wlr_keyboard->xkb_state, event->keycode, sym0, modifiers,
+			event->state == WL_KEYBOARD_KEY_STATE_RELEASED);
+		return;
+	}
 	if (agd_has_keys(server) && shelf_up(server)) {
 		/* the binder of notes is in: the keys are its */
 		agd_key(server, keyboard->wlr_keyboard->xkb_state, event->keycode,
@@ -28310,6 +36256,9 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 			for (int i = 0; i < n && !handled; i++) {
 				handled = handle_keybinding(server, first[i], modifiers);
 			}
+		}
+		if (handled && event->keycode <= KEY_MAX) {
+			keyboard->taken[event->keycode / 64] |= UINT64_C(1) << (event->keycode % 64);
 		}
 	}
 	if (!handled) {
@@ -28527,8 +36476,11 @@ static void pointer_configure(struct desk_server *server, struct wlr_input_devic
 	if (libinput_device_config_left_handed_is_available(d)) {
 		libinput_device_config_left_handed_set(d, c->left_handed);
 	}
-	wlr_log(WLR_INFO, "pointer: %s (%s): %s%sspeed %.2f%s", device->name ? device->name : "?",
+	/* (and whether libinput tells of its fingers together: without, three and four do nothing) */
+	bool together = pad && libinput_device_has_capability(d, LIBINPUT_DEVICE_CAP_GESTURE);
+	wlr_log(WLR_INFO, "pointer: %s (%s): %s%s%sspeed %.2f%s", device->name ? device->name : "?",
 		pad ? "touchpad" : "mouse", pad ? (c->tap_click ? "tap to click, " : "no tapping, ") : "",
+		pad ? (together ? "fingers together (gestures), " : "no gestures, ") : "",
 		natural ? "natural scrolling, " : "", c->pointer_speed,
 		c->left_handed ? ", left-handed" : "");
 #else
@@ -28537,10 +36489,17 @@ static void pointer_configure(struct desk_server *server, struct wlr_input_devic
 #endif
 }
 
+static void pad_forget(struct desk_server *server, uint32_t time);
+
 static void pointer_destroy(struct wl_listener *listener, void *data)
 {
 	struct desk_pointer *p = wl_container_of(listener, p, destroy);
 	(void)data;
+	/* a touchpad taken away with fingers on it going somewhere: let go of, going nowhere */
+	if (p->server->pad_dev == p->device) {
+		pad_forget(p->server, (uint32_t)(real_sec() * 1000.0));
+		p->server->pad_dev = NULL;
+	}
 	wl_list_remove(&p->link);
 	wl_list_remove(&p->destroy.link);
 	free(p);
@@ -29319,6 +37278,2023 @@ static void desk_hover_off(struct desk_server *server)
 	}
 }
 
+/* ================================================================
+ * The game space
+ *
+ * A plate on the bookcase turns the eye to the
+ * wall on the right, where a TV stands on a low bookcase with the games in
+ * it like packages and a console beside it. A case taken out opens like a
+ * book: what the desk knows of the game on its card, a note of the
+ * player's own, the disc. The disc goes into the console, the game
+ * starts, its card comes up on the TV, and the eye goes into the TV:
+ * the game has the whole screen. When it is done, the eye comes back out.
+ *
+ * The wall is a picture (gamespace.c); the turn to it is drawn a frame at
+ * a time from the bookcase as it stands and the wall as it will be. The
+ * games, their hours and notes are games.c's.
+ * ================================================================ */
+
+
+#define GS_TURN_LAG 0.12      /* the walk after the turn, or the turn after the walk going back
+                               * (the turn itself: DESK_GS_TURN_S, desk_gs_turn_curve) */
+#define GS_TURN_ALL (DESK_GS_TURN_S + GS_TURN_LAG)
+#define GS_CASE_OUT_S 1.35    /* a case drawn out, turned and opened (2026-12-12) */
+#define GS_CASE_IN_S 1.00     /* and shut, turned back and put back */
+#define GS_INTO_S 0.90        /* the eye into the TV */
+#define GS_WAIT_S 120.0       /* how long a game is waited for */
+
+static bool games_up(const struct desk_server *server)
+{
+	return (server->gs_t > 0.0005 || server->gs_moving) && server->gs_mode != GS_PLAY;
+}
+
+static struct desk_game *gs_game_open(struct desk_server *server)
+{
+	return server->gs_open >= 0 && server->gs_open < server->gs_n ? &server->gs_games[server->gs_open] : NULL;
+}
+
+/* the list, read again when the bookcase's programs have changed */
+static void games_list(struct desk_server *server, bool force)
+{
+	const struct desk_app_list *l = desk_apps_acquire();
+	unsigned gen = l ? l->generation : 0;
+	if (l) {
+		desk_apps_release(l);
+	}
+	if (!force && server->gs_games && gen == server->gs_gen) {
+		return;
+	}
+	free(server->gs_games);
+	server->gs_games = NULL;
+	server->gs_n = desk_games_list(&server->gs_games);
+	server->gs_gen = gen;
+	wlr_log(WLR_INFO, "games: %d in the game space", server->gs_n);
+}
+
+/* ---- its layers ---- */
+
+static void gs_put(struct desk_server *server, int k, uint64_t key, const double *box, sprite_fn fn,
+	void *args)
+{
+	struct desk_sprite *sp = &server->gs_sprite[k];
+	if (sp->drawn && sp->key == key) {
+		if (sp->node) {
+			wlr_scene_node_set_enabled(&sp->node->node, true);
+		}
+		return;
+	}
+	sp->key = key;
+	sprite_paint(server, sp, server->gs_layer[k], box, fn, args);
+}
+
+static void gs_hide(struct desk_server *server, int k)
+{
+	if (server->gs_sprite[k].node) {
+		wlr_scene_node_set_enabled(&server->gs_sprite[k].node->node, false);
+	}
+}
+
+static void gs_wall_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	desk_gs_draw_wall(cr, w, h, server->gs_games, server->gs_n, server->gs_tv);
+}
+
+static void gs_clock_draw(cairo_t *cr, int w, int h, void *data)
+{
+	(void)data;
+	desk_gs_draw_clock(cr, w, h, time(NULL));
+}
+
+static void gs_light_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	bool lit = server->gs_mode == GS_START || server->gs_mode == GS_INTO || server->gs_mode == GS_OUT;
+	desk_gs_draw_light(cr, w, h, lit);
+}
+
+static void gs_screen_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	bool on = server->gs_mode == GS_START || server->gs_mode == GS_OUT;
+	double t = on ? clampf_d((monotonic_sec() - server->gs_mode_at) / 0.6, 0, 1) : 0.0;
+	if (server->gs_mode == GS_OUT) {
+		t = 1.0;
+	}
+	desk_gs_draw_screen(cr, w, h, server->gs_tv, on ? &server->gs_game : NULL, t, server->gs_tv_hot);
+}
+
+static void gs_sign_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	desk_gs_draw_sign(cr, w, h, server->gs_sign_a, server->gs_sign_hot);
+}
+
+static void gs_board_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	desk_gs_draw_board(cr, w, h, server->gs_board_lift, server->gs_add_hot);
+}
+
+static void gs_plate_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	desk_gs_draw_plate(cr, w, h, server->gs_back_hot);
+	if (server->gs_mode == GS_LOOK || server->gs_mode == GS_ADD) {
+		desk_gs_draw_add_plate(cr, w, h, server->gs_add_hot);
+	}
+}
+
+/* the sheet of programs */
+static void gs_pick_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	struct desk_gs_pick *it = calloc((size_t)(server->gs_pick_n > 0 ? server->gs_pick_n : 1), sizeof *it);
+	if (!it) {
+		return;
+	}
+	for (int i = 0; i < server->gs_pick_n; i++) {
+		it[i].name = server->gs_pick[i].name;
+		it[i].icon = server->gs_pick[i].icon;
+		it[i].state = server->gs_pick[i].state;
+	}
+	desk_gs_draw_pick(cr, w, h, it, server->gs_pick_n, server->gs_pick_scroll, server->gs_pick_hover);
+	free(it);
+}
+
+static void gs_hover_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	double out = clampf_d((monotonic_sec() - server->gs_hover_at) / 0.18, 0, 1);
+	out = 1.0 - (1.0 - out) * (1.0 - out);
+	desk_gs_draw_hover(cr, w, h, server->gs_games, server->gs_hover, out);
+}
+
+static double gs_case_now(struct desk_server *server)
+{
+	/* even: the steps along the way (gamespace.c case_pose_at) ease in
+	 * and out themselves and run into one another */
+	double u = clampf_d((monotonic_sec() - server->gs_case_start) / fmax(0.01, server->gs_case_dur), 0, 1);
+	return server->gs_case_from + (server->gs_case_to - server->gs_case_from) * u;
+}
+
+static void gs_case_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	struct desk_game *g = gs_game_open(server);
+	if (!g) {
+		return;
+	}
+	double disc = server->gs_mode == GS_OPEN ? 1.0 : 0.0;
+	double t = gs_case_now(server);
+	double low = server->gs_mode == GS_FLY ? desk_gs_fly_low(monotonic_sec() - server->gs_mode_at) : 0.0;
+	desk_gs_draw_case(cr, w, h, g, server->gs_open_slot, t, disc,
+		server->gs_disc_hot && server->gs_mode == GS_OPEN,
+		server->gs_writing ? server->gs_note : NULL, server->gs_writing ? server->gs_caret : -1, low,
+		server->gs_naming ? server->gs_shelf_text : NULL, server->gs_naming ? server->gs_shelf_caret : -1);
+	{
+		/* (to look at it a frame at a time: DESK_GS_DUMP=dir, as the turn) */
+		const char *dump = getenv("DESK_GS_DUMP");
+		static int dumped;
+		if (dump && dumped < 160 && t > 0.0 && t < 1.0) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/case-%03d-%.3f.png", dump, dumped++, t);
+			cairo_surface_write_to_png(cairo_get_target(cr), path);
+		}
+	}
+}
+
+static void gs_fly_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	desk_gs_draw_flight(cr, w, h, &server->gs_game, monotonic_sec() - server->gs_mode_at);
+}
+
+/* the room behind the disc: the eye going up to the console and back */
+static void gs_near_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	desk_gs_draw_fly_view(cr, w, h, server->gs_games, server->gs_n, server->gs_tv, &server->gs_game,
+		server->gs_open_slot, monotonic_sec() - server->gs_mode_at);
+}
+
+static void gs_into_draw(cairo_t *cr, int w, int h, void *data)
+{
+	struct desk_server *server = data;
+	double t = clampf_d((monotonic_sec() - server->gs_mode_at) / (GS_INTO_S), 0, 1);
+	if (server->gs_into_back) {
+		t = 1.0 - t;
+	}
+	desk_gs_draw_into(cr, w, h, server->gs_tv, &server->gs_game, NULL, t);
+}
+
+/* The two ends of the turn, made as it sets off: the bookcase as it
+ * stands, and the wall as it will be, both at the film's size. */
+static void gs_turn_ends(struct desk_server *server, int fw, int fh)
+{
+	int w = server->desk_w, h = server->desk_h;
+	if (server->gs_from_pic) {
+		cairo_surface_destroy(server->gs_from_pic);
+	}
+	if (server->gs_to_pic) {
+		cairo_surface_destroy(server->gs_to_pic);
+	}
+	/* a little finer than the film, to be sampled from */
+	int sw = fw * 3 / 2, sh = fh * 3 / 2;
+	server->gs_from_pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24, sw, sh);
+	cairo_t *cr = cairo_create(server->gs_from_pic);
+	cairo_scale(cr, (double)sw / w, (double)sh / h);
+	shelf_dress_today();
+	desk_draw_shelf(cr, w, h, -1, 0.0, server->shelf_binder);
+	desk_draw_shelf_gadgets(cr, w, h, time(NULL));
+	desk_draw_shelf_ornaments(cr, w, h);
+	desk_draw_games_plate(cr, w, h, false, 0.0);
+	cairo_destroy(cr);
+	server->gs_to_pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24, sw, sh);
+	cr = cairo_create(server->gs_to_pic);
+	cairo_scale(cr, (double)sw / w, (double)sh / h);
+	desk_gs_draw_turn_wall(cr, w, h, server->gs_games, server->gs_n, server->gs_tv, time(NULL));
+	cairo_destroy(cr);
+}
+
+/* what the shelves are: which game is on which (the wall drawn again when
+ * one is put on another, put here or taken off) */
+static uint64_t gs_shelves_key(const struct desk_server *server)
+{
+	uint64_t k = 0x5eed;
+	for (int i = 0; i < server->gs_n; i++) {
+		k = key_add(k, server->gs_games[i].id, strlen(server->gs_games[i].id));
+		k = key_add(k, server->gs_games[i].shelf, strlen(server->gs_games[i].shelf) + 1);
+	}
+	return k;
+}
+
+static void paint_games(struct desk_server *server)
+{
+	desk_gs_set_look(server->gs_tv);
+	int w = server->desk_w, h = server->desk_h;
+	if (!server->layer_games || w < 8 || h < 8) {
+		return;
+	}
+	if (!games_up(server)) {
+		wlr_scene_node_set_enabled(&server->layer_games->node, false);
+		return;
+	}
+	wlr_scene_node_set_enabled(&server->layer_games->node, true);
+	if (!server->gs_live) {
+		server->gs_live = wlr_scene_tree_create(server->layer_games);
+		for (int k = 0; k < GS_LAYERS; k++) {
+			server->gs_layer[k] = wlr_scene_tree_create(server->gs_live);
+		}
+	}
+	double full[4] = { 0, 0, (double)w, (double)h };
+	bool settled = server->gs_t > 0.9995 && !server->gs_moving;
+	/* the turn: a frame at a time, at the films' size */
+	if (!settled) {
+		int div = desk_gfx_level() >= DESK_GFX_ULTRA ? 2 : desk_gfx_level() <= DESK_GFX_LOW ? 6 : 4;
+		int fw = w / div > 16 ? w / div : 16, fh = h / div > 10 ? h / div : 10;
+		if (!server->gs_from_pic || !server->gs_to_pic
+			|| cairo_image_surface_get_width(server->gs_from_pic) != fw * 3 / 2) {
+			gs_turn_ends(server, fw, fh);
+		}
+		struct desk_buf *b = buf_create(fw, fh);
+		/* (past either end only as far as a spring carries it) */
+		double e = clampf_d(server->gs_turn, -0.25, 1.25);
+		desk_gs_turn(b->surface, e, clampf_d(server->gs_walk, -0.25, 1.25), &server->gs_cam,
+			server->gs_from_pic, server->gs_to_pic);
+		/* smeared across as fast as it turns: the step since the last frame */
+		double step = fabs(e - server->gs_last_e);
+		server->gs_last_e = e;
+		desk_gs_blur_across(b->surface, (int)fmin(fw * 0.04, step * fw * 0.9));
+		{
+			/* (to look at the turn a frame at a time: DESK_GS_DUMP=dir) */
+			const char *dump = getenv("DESK_GS_DUMP");
+			static int dumped;
+			if (dump && dumped < 120) {
+				char path[512];
+				snprintf(path, sizeof path, "%s/turn-%03d-%.3f.png", dump, dumped++, e);
+				cairo_surface_write_to_png(b->surface, path);
+			}
+		}
+		scene_put(&server->gs_film, server->layer_games, b, 0, 0, NULL);
+		wlr_scene_buffer_set_dest_size(server->gs_film, w, h);
+		wlr_scene_node_set_enabled(&server->gs_film->node, true);
+		wlr_scene_node_lower_to_bottom(&server->gs_film->node);
+		/* on the way back, the film off the bookcase standing under it as
+		 * the spring settles (the film is a quarter of the screen's size) */
+		wlr_scene_buffer_set_opacity(server->gs_film,
+			(float)(server->gs_to < 0.5 ? 1.0 - server->gs_fade : 1.0));
+		/* the wall itself, coming up as the turn settles, the way a view
+		 * does after its film */
+		double a = server->gs_to > 0.5 ? server->gs_fade : 0.0;
+		if (a > 0.0) {
+			uint64_t key = key_add(0x9a3e ^ gs_shelves_key(server), &server->gs_n, sizeof server->gs_n);
+			key = key_add(key, &server->gs_tv, sizeof server->gs_tv);
+			key = key_add(key, &server->gs_gen, sizeof server->gs_gen);
+			key = key_add(key, &w, sizeof w);
+			key = key_add(key, &h, sizeof h);
+			gs_put(server, GS_WALL, key, full, gs_wall_draw, server);
+			if (server->gs_sprite[GS_WALL].node) {
+				wlr_scene_buffer_set_opacity(server->gs_sprite[GS_WALL].node, (float)a);
+			}
+		} else {
+			gs_hide(server, GS_WALL);
+		}
+		for (int k = GS_WALL + 1; k < GS_LAYERS; k++) {
+			gs_hide(server, k);
+		}
+		wlr_scene_node_set_enabled(&server->gs_live->node, true);
+		return;
+	}
+	if (server->gs_film) {
+		wlr_scene_node_set_enabled(&server->gs_film->node, false);
+	}
+	if (server->gs_from_pic) {
+		cairo_surface_destroy(server->gs_from_pic);
+		server->gs_from_pic = NULL;
+	}
+	if (server->gs_to_pic) {
+		cairo_surface_destroy(server->gs_to_pic);
+		server->gs_to_pic = NULL;
+	}
+	uint64_t key = key_add(0x9a3e ^ gs_shelves_key(server), &server->gs_n, sizeof server->gs_n);
+	key = key_add(key, &server->gs_tv, sizeof server->gs_tv);
+	key = key_add(key, &server->gs_gen, sizeof server->gs_gen);
+	key = key_add(key, &w, sizeof w);
+	key = key_add(key, &h, sizeof h);
+	gs_put(server, GS_WALL, key, full, gs_wall_draw, server);
+	if (server->gs_sprite[GS_WALL].node) {
+		wlr_scene_buffer_set_opacity(server->gs_sprite[GS_WALL].node, 1.0f);
+	}
+	if (server->gs_mode == GS_INTO) {
+		/* the eye going into the TV: the wall drawn round its screen */
+		double now = monotonic_sec();
+		uint64_t ik = key_add(key, &now, sizeof now);
+		gs_put(server, GS_INTO_L, ik, full, gs_into_draw, server);
+		for (int k = GS_CLOCK; k < GS_LAYERS; k++) {
+			if (k != GS_INTO_L) {
+				gs_hide(server, k);
+			}
+		}
+		return;
+	}
+	gs_hide(server, GS_INTO_L);
+	time_t now = time(NULL);
+	uint64_t ck = key_add(key, &now, sizeof now);
+	gs_put(server, GS_CLOCK, ck, full, gs_clock_draw, server);
+	int lit = server->gs_mode == GS_START || server->gs_mode == GS_OUT;
+	gs_put(server, GS_LIGHT, key_add(key, &lit, sizeof lit), full, gs_light_draw, server);
+	double on = server->gs_mode == GS_START ? clampf_d((monotonic_sec() - server->gs_mode_at) / 0.6, 0, 1)
+		: server->gs_mode == GS_OUT ? 1.0 : 0.0;
+	uint64_t sk = key_add(key, &on, sizeof on);
+	sk = key_add(sk, &server->gs_snap_gen, sizeof server->gs_snap_gen);
+	sk = key_add(sk, &server->gs_tv_hot, sizeof server->gs_tv_hot);
+	sk = key_add(sk, server->gs_game.id, sizeof server->gs_game.id);
+	gs_put(server, GS_SCREEN, sk, full, gs_screen_draw, server);
+	if (desk_gs_signs()) {
+		/* the boards (2026-12-13): the one on the wall as far over as it has swung, the one
+		 * leant in a bay as far up as it has tipped (and their words, in the desk's language) */
+		const char *words = TR("ALL APPS");
+		double sb[4];
+		int q = (int)lround(server->gs_sign_a * 500.0);
+		uint64_t pk = key_add(key, &server->gs_sign_hot, sizeof server->gs_sign_hot);
+		pk = key_add(pk, &q, sizeof q);
+		pk = key_add(pk, words, strlen(words));
+		if (desk_gs_sign_box(w, h, sb)) {
+			gs_put(server, GS_PLATE, pk, sb, gs_sign_draw, server);
+		} else {
+			gs_hide(server, GS_PLATE);
+		}
+		double bb[4];
+		if (desk_gs_board_box(w, h, bb)) {
+			const char *add = TR("ADD A GAME");
+			int lq = (int)lround(server->gs_board_lift * 200.0);
+			uint64_t bk = key_add(key, &server->gs_add_hot, sizeof server->gs_add_hot);
+			bk = key_add(bk, &lq, sizeof lq);
+			bk = key_add(bk, add, strlen(add));
+			gs_put(server, GS_BOARD, bk, bb, gs_board_draw, server);
+		} else {
+			gs_hide(server, GS_BOARD);
+		}
+	} else {
+		uint64_t pk = key_add(key, &server->gs_back_hot, sizeof server->gs_back_hot);
+		pk = key_add(pk, &server->gs_add_hot, sizeof server->gs_add_hot);
+		pk = key_add(pk, &server->gs_mode, sizeof server->gs_mode);
+		gs_put(server, GS_PLATE, pk, full, gs_plate_draw, server);
+		gs_hide(server, GS_BOARD);
+	}
+	if (server->gs_hover >= 0 && server->gs_mode == GS_LOOK) {
+		double out = clampf_d((monotonic_sec() - server->gs_hover_at) / 0.18, 0, 1);
+		uint64_t hk = key_add(key, &server->gs_hover, sizeof server->gs_hover);
+		hk = key_add(hk, &out, sizeof out);
+		gs_put(server, GS_HOVER, hk, full, gs_hover_draw, server);
+		if (out < 1.0) {
+			server_schedule_frames(server);
+		}
+	} else {
+		gs_hide(server, GS_HOVER);
+	}
+	if (server->gs_mode == GS_FLY) {
+		double t = monotonic_sec();
+		gs_put(server, GS_NEAR_L, key_add(key, &t, sizeof t), full, gs_near_draw, server);
+	} else {
+		gs_hide(server, GS_NEAR_L);
+	}
+	/* the case: open; lowered while the disc goes in; shut and going back
+	 * to its shelf after (GS_START) */
+	if (server->gs_mode == GS_ADD) {
+		uint64_t ak = key_add(key, &server->gs_pick_scroll, sizeof server->gs_pick_scroll);
+		ak = key_add(ak, &server->gs_pick_hover, sizeof server->gs_pick_hover);
+		ak = key_add(ak, &server->gs_pick_n, sizeof server->gs_pick_n);
+		for (int i = 0; i < server->gs_pick_n; i++) {
+			ak = key_add(ak, &server->gs_pick[i].state, sizeof server->gs_pick[i].state);
+		}
+		gs_put(server, GS_CASE, ak, full, gs_pick_draw, server);
+	} else if ((server->gs_mode == GS_OPEN || server->gs_mode == GS_FLY
+		|| (server->gs_mode == GS_START && server->gs_open >= 0)) && gs_game_open(server)) {
+		double ct = gs_case_now(server);
+		double cl = server->gs_mode == GS_FLY ? monotonic_sec() : 0.0;
+		uint64_t kk = key_add(key, &ct, sizeof ct);
+		kk = key_add(kk, &cl, sizeof cl);
+		kk = key_add(kk, &server->gs_mode, sizeof server->gs_mode);
+		kk = key_add(kk, &server->gs_disc_hot, sizeof server->gs_disc_hot);
+		kk = key_add(kk, &server->gs_writing, sizeof server->gs_writing);
+		kk = key_add(kk, &server->gs_caret, sizeof server->gs_caret);
+		kk = key_add(kk, server->gs_note, strlen(server->gs_note));
+		kk = key_add(kk, &server->gs_naming, sizeof server->gs_naming);
+		kk = key_add(kk, &server->gs_shelf_caret, sizeof server->gs_shelf_caret);
+		kk = key_add(kk, server->gs_shelf_text, strlen(server->gs_shelf_text));
+		if (gs_game_open(server)) {
+			struct desk_game *og = gs_game_open(server);
+			kk = key_add(kk, og->shelf, strlen(og->shelf));
+		}
+		gs_put(server, GS_CASE, kk, full, gs_case_draw, server);
+	} else {
+		gs_hide(server, GS_CASE);
+	}
+	if (server->gs_mode == GS_FLY) {
+		double t = monotonic_sec();
+		gs_put(server, GS_FLY_L, key_add(key, &t, sizeof t), full, gs_fly_draw, server);
+	} else {
+		gs_hide(server, GS_FLY_L);
+	}
+}
+
+/* ---- going there and back ---- */
+
+static void games_toggle(struct desk_server *server)
+{
+	if (server->gs_to > 0.5 && (server->gs_mode == GS_FLY || server->gs_mode == GS_INTO
+		|| (server->gs_mode == GS_START && (server->gs_open >= 0 || server->gs_view)))) {
+		/* the disc going in, its case going back, the game's window come
+		 * and kept for the TV, the eye going into the TV or out of it: not
+		 * turned away from in the middle of it (a few seconds; turned away,
+		 * the window would stay hidden) */
+		return;
+	}
+	if (server->gs_to < 0.5) {
+		/* there: only from the bookcase, standing, with the pictures */
+		if (!desk_gs_ready() || server->shelf_t < 0.9995 || server->shelf_moving
+			|| server->shelf_binder >= 0 || !desk_shelf_cam(server->desk_w, server->desk_h, &server->gs_cam)) {
+			return;
+		}
+		games_list(server, false);
+		server->gs_mode = GS_LOOK;
+		server->gs_hover = -1;
+		server->gs_open = -1;
+		server->gs_plate_hot = false;
+		snd_at(server, DESK_SND_BINDER_LIFT, 0.8, 0.35);
+	}
+	double cur = server->gs_t;
+	if (!server->gs_moving) {
+		server->gs_turn = server->gs_walk = cur;
+	}
+	server->gs_from = cur;
+	server->gs_from_turn = server->gs_turn;
+	server->gs_from_walk = server->gs_walk;
+	server->gs_to = cur > 0.5 ? 0.0 : 1.0;
+	server->gs_start = monotonic_sec();
+	/* the whole way at its own pace (2026-12-12); back from part of the way,
+	 * a little quicker */
+	double span = fmax(0.55, fabs(server->gs_to - cur));
+	server->gs_dur = GS_TURN_ALL * span;
+	server->gs_fade = 0.0;
+	server->gs_moving = 1;
+	server->gs_last_e = cur;
+	server->gs_hover = -1;
+	server->gs_back_hot = false;
+	if (desk_gfx_level() == DESK_GFX_2D) {
+		/* no films in 2D: there at once */
+		server->gs_dur = 0.001;
+	}
+	wlr_log(WLR_INFO, "games: turning %s", server->gs_to > 0.5 ? "to the game space" : "back to the bookcase");
+	server_schedule_frames(server);
+	paint_games(server);
+}
+
+/* the eye back from the TV: the bookcase up behind the wall again, and the
+ * wall drawn round the TV's screen as the eye comes out */
+static void games_come_back(struct desk_server *server)
+{
+	server->shelf_t = 1.0;
+	server->shelf_moving = 0;
+	paint_shelf(server);
+	server->gs_t = server->gs_turn = server->gs_walk = 1.0;
+	server->gs_moving = 0;
+	server->gs_mode = GS_INTO;
+	server->gs_into_back = true;
+	server->gs_mode_at = monotonic_sec();
+	wlr_scene_node_set_enabled(&server->layer_games->node, true);
+	server_schedule_frames(server);
+	paint_games(server);
+	play_sync(server);
+}
+
+/* The game's window: its time counted from when it came, kept when it goes. */
+static void games_count(struct desk_server *server)
+{
+	if (server->gs_played_from && server->gs_game.id[0]) {
+		time_t now = time(NULL);
+		desk_games_played(server->gs_game.id, (long)(now - server->gs_played_from), now);
+		server->gs_played_from = 0;
+		games_list(server, true);
+	}
+}
+
+static void games_play(struct desk_server *server)
+{
+	struct desk_toplevel *v = server->gs_view;
+	server->gs_mode = GS_PLAY;
+	server->gs_into_back = false;
+	/* (in the TV again: the picture of it put aside is done with) */
+	desk_gs_set_snapshot(NULL);
+	server->gs_snap_gen++;
+	/* the bookcase and the wall step aside: the game has the screen */
+	server->shelf_t = 0.0;
+	server->shelf_moving = 0;
+	paint_shelf(server);
+	wlr_scene_node_set_enabled(&server->layer_games->node, false);
+	if (v && v->scene_tree) {
+		wlr_scene_node_set_enabled(&v->scene_tree->node, true);
+		if (!v->fullscreen) {
+			view_set_fullscreen(v, true);
+		}
+		focus_toplevel(v);
+	}
+	wlr_log(WLR_INFO, "games: %s has the screen", server->gs_game.name);
+	play_sync(server);
+}
+
+/* ---- while a game has the screen ----
+ *
+ * The desk behind the game rests: the frames' round runs only what windows
+ * and the game need (play_frame_work), the second's round only what must
+ * (tick_cb), nothing is traced or filmed ahead, the screen never goes dark
+ * for want of a touch, and the post box keeps quiet. The game's screen has
+ * its frames go out as they come: straight from the game's buffer when
+ * nothing of ours is over it (wlroots does that of itself), the refresh
+ * following the game (VRR) and a frame put up at once when the game asks
+ * (tearing), where the screen can. GameMode, if the machine has it, is
+ * told: the game first. The other screens keep the desk (dark, if asked);
+ * the pointer can be kept on the game's. Over the game only what the player
+ * wants: a slip for a letter, the phone with a chat program in it (Super+C),
+ * and a push-to-talk key handed on to the chat program too. */
+
+static bool games_playing(struct desk_server *server)
+{
+	const struct desk_toplevel *v = server->gs_view;
+	/* in the TV, on the whole of its screen -- not turned back into its
+	 * sheet (Alt+Tab to another window, or it left the whole screen
+	 * itself), and not behind the front door */
+	return server->gs_mode == GS_PLAY && v && v->scene_tree && v->scene_tree->node.enabled
+		&& v->fullscreen && !locked(server);
+}
+
+/* the screen a window is on: the one its middle is over */
+static struct wlr_output *play_output_of(struct desk_server *server, struct desk_toplevel *v)
+{
+	double cx = v->scene_tree->node.x + v->outer_w * 0.5, cy = v->scene_tree->node.y + v->outer_h * 0.5;
+	struct wlr_output *o = wlr_output_layout_output_at(server->output_layout, cx, cy);
+	return o ? o : first_output(server);
+}
+
+static void play_vrr_set(struct wlr_output *out, bool on)
+{
+	if (!out || !out->enabled || (on && !out->adaptive_sync_supported)) {
+		return;
+	}
+	struct wlr_output_state st;
+	wlr_output_state_init(&st);
+	wlr_output_state_set_adaptive_sync_enabled(&st, on);
+	if (wlr_output_test_state(out, &st)) {
+		wlr_output_commit_state(out, &st);
+	}
+	wlr_output_state_finish(&st);
+}
+
+static void play_overlays_clear(struct desk_server *server)
+{
+	if (server->play_slips_node) {
+		wlr_scene_node_destroy(&server->play_slips_node->node);
+		server->play_slips_node = NULL;
+	}
+	if (server->play_phone_node) {
+		wlr_scene_node_destroy(&server->play_phone_node->node);
+		server->play_phone_node = NULL;
+	}
+	server->play_slips = 0;
+	server->play_slips_shown = false;
+	server->play_chat = false;
+	server->play_chat_view = NULL;
+}
+
+static void play_begin(struct desk_server *server)
+{
+	server->playing = true;
+	server->play_out = play_output_of(server, server->gs_view);
+	server->play_rest = server->play_out == first_output(server) || server->conf.games_dark_others;
+	/* the game first: GameMode told, if there is one */
+	server->play_pid = view_pid(server->gs_view);
+	desk_gamemode_begin(server->play_pid);
+	/* its screen's refresh following its frames */
+	server->play_vrr = false;
+	if (server->conf.games_vrr && server->play_out && server->play_out->adaptive_sync_supported
+		&& !server->play_out->adaptive_sync_status) {
+		play_vrr_set(server->play_out, true);
+		server->play_vrr = server->play_out->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+	}
+	/* the other screens: as they are, or dark */
+	int k = 0;
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		if (!server->conf.games_dark_others || o->wlr_output == server->play_out || k >= 8) {
+			continue;
+		}
+		struct wlr_box box;
+		wlr_output_layout_get_box(server->output_layout, o->wlr_output, &box);
+		const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		server->play_cover[k] = wlr_scene_rect_create(server->layer_play, box.width, box.height, black);
+		if (server->play_cover[k]) {
+			wlr_scene_node_set_position(&server->play_cover[k]->node, box.x, box.y);
+			k++;
+		}
+	}
+	/* the pointer kept on its screen */
+	if (server->conf.games_hold && server->play_out) {
+		struct wlr_box box;
+		wlr_output_layout_get_box(server->output_layout, server->play_out, &box);
+		wlr_cursor_map_to_region(server->cursor, &box);
+	}
+	/* never dark while it plays (idle_held); programs that ask are told */
+	idle_hold_update(server);
+	wlr_log(WLR_INFO, "games: playing on %s: %s (refresh following it: %s; "
+		"tearing when it asks: %s; other screens: %s; pointer held: %s)",
+		server->play_out ? server->play_out->name : "?",
+		server->play_rest ? "the desk behind it rests" : "the desk's screen is the desk's still, only "
+			"what is made ahead rests",
+		server->play_vrr ? "yes" : "no",
+		server->conf.games_tearing ? "yes" : "no", server->conf.games_dark_others ? "dark" : "the desk",
+		server->conf.games_hold ? "yes" : "no");
+}
+
+static void play_end(struct desk_server *server)
+{
+	server->playing = false;
+	server->play_rest = false;
+	desk_gamemode_end(server->play_pid);
+	server->play_pid = 0;
+	if (server->play_vrr) {
+		play_vrr_set(server->play_out, false);
+		server->play_vrr = false;
+	}
+	for (int k = 0; k < 8; k++) {
+		if (server->play_cover[k]) {
+			wlr_scene_node_destroy(&server->play_cover[k]->node);
+			server->play_cover[k] = NULL;
+		}
+	}
+	wlr_cursor_map_to_region(server->cursor, NULL);
+	play_overlays_clear(server);
+	server->play_out = NULL;
+	/* the desk as it was: what rested is brought up to now -- the clock's
+	 * face, the second's round at once, the screen's wait from now */
+	idle_hold_update(server);
+	server->idle_at = real_sec();
+	clock_publish(server);
+	if (server->tick) {
+		wl_event_source_timer_update(server->tick, 1);
+	}
+	desktop_paint(server);
+	server_schedule_frames(server);
+	wlr_log(WLR_INFO, "games: no longer playing: the desk is back to its rounds");
+}
+
+/* the game has the screen, or no longer: the desk set to it */
+static void play_sync(struct desk_server *server)
+{
+	bool now = games_playing(server);
+	if (now && !server->playing) {
+		play_begin(server);
+	} else if (!now && server->playing) {
+		play_end(server);
+	}
+}
+
+/* the second's round while a game has the screen, every two seconds: the
+ * input method, the tray and the players heard from (clock_tick, which
+ * leaves the rest), the settings read if they were changed -- nothing made
+ * ahead, filmed, traced or polled for the desk under the game */
+static void play_round(struct desk_server *server)
+{
+	server->tick_worst = NULL;
+	server->tick_worst_ms = 0.0;
+	tick_chore(server, "the clock", clock_tick);
+	tick_chore(server, "the settings", shell_conf_poll);
+}
+
+/* ---- over the game ---- */
+
+#ifdef DESK_HAVE_POST
+/* a letter came: its slip, the newest at the top -- who from, and what it
+ * says (its heading and the first line of the rest, cut between characters) */
+static void play_slip_add(struct desk_server *server, const char *from, const char *summary,
+	const char *body)
+{
+	int n = server->play_slips < 3 ? server->play_slips : 2;
+	memmove(&server->play_slip[1], &server->play_slip[0], (size_t)n * sizeof server->play_slip[0]);
+	struct play_slip *p = &server->play_slip[0];
+	utf8_line(p->from, sizeof p->from, from && from[0] ? from : "?");
+	utf8_line(p->text, 96, summary ? summary : "");
+	size_t k = strlen(p->text);
+	if (!k) {
+		utf8_line(p->text, sizeof p->text, body ? body : "");
+	} else if (body && body[0]) {
+		/* "heading — the rest", as much of the rest as there is room for */
+		memcpy(p->text + k, " \xe2\x80\x94 ", 5);
+		utf8_line(p->text + k + 5, sizeof p->text - k - 5, body);
+		if (!p->text[k + 5]) {
+			p->text[k] = '\0';
+		}
+	}
+	server->play_slip[0].at = real_sec();
+	server->play_slips = n + 1;
+	server_schedule_frames(server);
+}
+#endif
+
+/* is needle in hay, whatever the case */
+static bool has_ci(const char *hay, const char *needle)
+{
+	size_t n = strlen(needle);
+	for (; hay && *hay; hay++) {
+		if (!strncasecmp(hay, needle, n)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* the chat program for the phone: one by its name, used last; else the
+ * window used last that is not the game */
+static struct desk_toplevel *play_chat_find(struct desk_server *server)
+{
+	static const char *const CHAT[] = { "discord", "vesktop", "webcord", "armcord", "legcord", "dorion",
+		"telegram", "slack", "element", "signal", "teams", "skype", "guilded", "revolt", "zoom", "mumble",
+		"teamspeak", "whatsapp", "matrix", "fractal", NULL };
+	struct desk_toplevel *v, *any = NULL;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v == server->gs_view || !v->scene_tree || !view_surface(v)) {
+			continue;
+		}
+		/* its program's name, what it calls itself, its title */
+		char id[128] = "";
+		view_app_id(v, id, sizeof id);
+		const char *own = v->xdg_toplevel ? v->xdg_toplevel->app_id : NULL;
+#ifdef DESK_HAVE_XWAYLAND
+		if (v->xsurface) {
+			own = v->xsurface->class;
+		}
+#endif
+		const char *title = view_title(v);
+		for (int i = 0; CHAT[i]; i++) {
+			if (has_ci(id, CHAT[i]) || has_ci(own, CHAT[i]) || has_ci(title, CHAT[i])) {
+				return v;
+			}
+		}
+		if (!any) {
+			any = v;
+		}
+	}
+	return any;
+}
+
+/* where the phone is, for its sound: the foot right of the game's screen */
+static double play_phone_x(struct desk_server *server)
+{
+	struct wlr_box ob = { 0 };
+	if (server->play_out) {
+		wlr_output_layout_get_box(server->output_layout, server->play_out, &ob);
+	}
+	return ob.x + ob.width * 0.85;
+}
+
+static void play_chat_toggle(struct desk_server *server)
+{
+	if (server->play_chat) {
+		server->play_chat = false;
+		server->play_chat_view = NULL;
+		if (server->play_phone_node) {
+			wlr_scene_node_destroy(&server->play_phone_node->node);
+			server->play_phone_node = NULL;
+		}
+		snd_at(server, DESK_SND_KEY_PRESS, play_phone_x(server), 0.35);
+		server_schedule_frames(server);
+		return;
+	}
+	server->play_chat_view = play_chat_find(server);
+	if (!server->play_chat_view) {
+		wlr_log(WLR_INFO, "games: no window to put in the phone");
+		return;
+	}
+	server->play_chat = true;
+	server->play_chat_at = 0.0;
+	snd_at(server, DESK_SND_KEY_PRESS, play_phone_x(server), 0.45);
+	wlr_log(WLR_INFO, "games: the phone over the game shows %s", view_title(server->play_chat_view));
+	server_schedule_frames(server);
+}
+
+static void frame_done_each(struct wlr_surface *surface, int sx, int sy, void *data)
+{
+	(void)sx;
+	(void)sy;
+	wlr_surface_send_frame_done(surface, data);
+}
+
+/* the phone: the chat program's window as it is now, in the slider phone's
+ * slab at the foot right of the game's screen */
+static void play_phone_paint(struct desk_server *server, const struct wlr_box *ob)
+{
+	struct desk_toplevel *v = server->play_chat_view;
+	struct wlr_surface *ws = v ? view_surface(v) : NULL;
+	if (!ws || !ws->buffer || !desk_phone_ready()) {
+		return;
+	}
+	/* (under the game it is asked for no frames: asked here, so that what
+	 * it shows keeps up) */
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	wlr_surface_for_each_surface(ws, frame_done_each, &now);
+	int bw = ws->buffer->base.width, bh = ws->buffer->base.height;
+	if (bw < 2 || bh < 2) {
+		return;
+	}
+	double pt = desk_px_per_pt(ob->width);
+	double ww = fmax(260.0 * pt, ob->width * 0.26), wh = ww * bh / bw;
+	if (wh > ob->height * 0.46) {
+		wh = ob->height * 0.46;
+		ww = wh * bw / bh;
+	}
+	double sw = ww + PH_L + PH_R, sh = wh + PH_T + PH_B;
+	int pw = (int)ceil(sw + PH_PAD * 2), ph = (int)ceil(sh + PH_PAD * 2);
+	struct desk_buf *b = buf_create(pw, ph);
+	desk_draw_phone(b->cr, PH_PAD, PH_PAD, sw, sh, PH_KEY_NONE, false);
+	cairo_surface_t *full = cairo_image_surface_create(CAIRO_FORMAT_RGB24, bw, bh);
+	cairo_t *fc = cairo_create(full);
+	cairo_set_source_rgb(fc, 0.08, 0.08, 0.09);
+	cairo_paint(fc);
+	paint_client(fc, ws, 0, 0);
+	cairo_destroy(fc);
+	cairo_save(b->cr);
+	cairo_rectangle(b->cr, PH_PAD + PH_L, PH_PAD + PH_T, ww, wh);
+	cairo_clip(b->cr);
+	cairo_translate(b->cr, PH_PAD + PH_L, PH_PAD + PH_T);
+	cairo_scale(b->cr, ww / bw, wh / bh);
+	cairo_set_source_surface(b->cr, full, 0, 0);
+	cairo_pattern_set_filter(cairo_get_source(b->cr), CAIRO_FILTER_GOOD);
+	cairo_paint(b->cr);
+	cairo_restore(b->cr);
+	cairo_surface_destroy(full);
+	/* its shadow faded out before the picture's edge: over a bright game the
+	 * baked shadow's own edge would show */
+	cairo_save(b->cr);
+	cairo_set_operator(b->cr, CAIRO_OPERATOR_DEST_IN);
+	for (int across = 0; across < 2; across++) {
+		double len = across ? ph : pw, f = PH_PAD * 0.9 / len;
+		cairo_pattern_t *g = across ? cairo_pattern_create_linear(0, 0, 0, ph)
+			: cairo_pattern_create_linear(0, 0, pw, 0);
+		cairo_pattern_add_color_stop_rgba(g, 0.0, 0, 0, 0, 0.0);
+		cairo_pattern_add_color_stop_rgba(g, f, 0, 0, 0, 1.0);
+		cairo_pattern_add_color_stop_rgba(g, 1.0 - f, 0, 0, 0, 1.0);
+		cairo_pattern_add_color_stop_rgba(g, 1.0, 0, 0, 0, 0.0);
+		cairo_set_source(b->cr, g);
+		cairo_paint(b->cr);
+		cairo_pattern_destroy(g);
+	}
+	cairo_restore(b->cr);
+	int x = ob->x + ob->width - pw + (int)(PH_PAD * 0.5) - (int)(18 * pt);
+	int y = ob->y + ob->height - ph + (int)(PH_PAD * 0.5) - (int)(18 * pt);
+	scene_put(&server->play_phone_node, server->layer_play, b, x, y, NULL);
+}
+
+/* what is over the game, a frame at a time: the slips coming and going,
+ * the phone's picture four times a second */
+static void play_overlay_tick(struct desk_server *server)
+{
+	if (!server->play_out) {
+		return;
+	}
+	struct wlr_box ob;
+	wlr_output_layout_get_box(server->output_layout, server->play_out, &ob);
+	double now = real_sec();
+	/* the slips: in over a quarter of a second, five seconds, out over half */
+	struct desk_gs_slip sl[3];
+	int n = 0;
+	for (int i = 0; i < server->play_slips; i++) {
+		double age = now - server->play_slip[i].at;
+		double a = age < 0.25 ? age / 0.25 : age < 5.0 ? 1.0 : age < 5.5 ? 1.0 - (age - 5.0) / 0.5 : 0.0;
+		if (a > 0.0) {
+			sl[n].from = server->play_slip[i].from;
+			sl[n].text = server->play_slip[i].text;
+			sl[n].alpha = a;
+			n++;
+		}
+	}
+	if (n) {
+		/* made again only while one comes or goes: the column at the top
+		 * right the slips take, not the screen */
+		double sig = n;
+		for (int i = 0; i < n; i++) {
+			sig += sl[i].alpha * (i + 2) * 10.0;
+		}
+		if (!server->play_slips_node || sig != server->play_slips_sig) {
+			server->play_slips_sig = sig;
+			double pt = desk_px_per_pt(ob.width);
+			int bw = (int)ceil((300.0 + 22.0 + 48.0) * pt), bh = (int)ceil((22.0 + 3 * 130.0) * pt);
+			bw = bw < ob.width ? bw : ob.width;
+			bh = bh < ob.height ? bh : ob.height;
+			struct desk_buf *b = buf_create(bw, bh);
+			cairo_translate(b->cr, bw - ob.width, 0);
+			desk_gs_draw_slips(b->cr, ob.width, ob.height, sl, n);
+			scene_put(&server->play_slips_node, server->layer_play, b, ob.x + ob.width - bw, ob.y, NULL);
+		}
+		server->play_slips_shown = true;
+		/* (a game that has stopped drawing still has them go) */
+		server_schedule_frames(server);
+	} else if (server->play_slips_shown) {
+		if (server->play_slips_node) {
+			wlr_scene_node_destroy(&server->play_slips_node->node);
+			server->play_slips_node = NULL;
+		}
+		server->play_slips_shown = false;
+		server->play_slips = 0;
+	}
+	if (server->play_chat) {
+		/* the window gone: the phone with it */
+		bool there = false;
+		struct desk_toplevel *v;
+		wl_list_for_each(v, &server->toplevels, link) {
+			there |= v == server->play_chat_view;
+		}
+		if (!there) {
+			play_chat_toggle(server);
+		} else {
+			if (now - server->play_chat_at >= 0.25) {
+				server->play_chat_at = now;
+				play_phone_paint(server, &ob);
+			}
+			server_schedule_frames(server);
+		}
+	}
+}
+
+/* the frames' round while a game has the screen: what windows (on the other
+ * screens) and the game need, not the desk's own -- its clock's hand, the
+ * bookcase, the post box, the drawer, the room -- under the game */
+static void play_frame_work(struct desk_server *server)
+{
+	folds_tick(server);
+	for (const struct desk_thing *const *t = desk_things; *t; t++) {
+		if ((*t)->tick) {
+			(*t)->tick(server);
+		}
+	}
+	switcher_tick(server);
+	desks_tick(server);
+	snip_tick(server);
+	paper_tick(server);
+	curls_tick(server);
+	paper_throw_tick(server);
+	sizing_tick(server);
+	unfold_tick(server);
+	throws_tick(server);
+	hand_crumple_tick(server);
+	games_tick(server);
+	lock_tick(server);
+	show_tick(server);
+	slips_tick_frame(server);
+	play_overlay_tick(server);
+}
+
+/* The game's screen's frame: as wlr_scene_output_commit would put it up
+ * (straight from the game's buffer when nothing is over it), and at once,
+ * tearing, when the game asks so and it may. A screen that cannot is not
+ * asked again. */
+static void play_commit(struct desk_output *output, struct wlr_scene_output *so)
+{
+	struct desk_server *server = output->server;
+	/* (nothing new to put up: as wlr_scene_output_commit, nothing) */
+	if (!so->output->needs_frame && !pixman_region32_not_empty(&so->pending_commit_damage)) {
+		return;
+	}
+	struct wlr_output_state st;
+	wlr_output_state_init(&st);
+	if (wlr_scene_output_build_state(so, &st, NULL)) {
+		struct wlr_surface *ws = server->gs_view ? view_surface(server->gs_view) : NULL;
+		if (server->conf.games_tearing && server->tearing && ws && !output->tear_refused
+			&& wlr_tearing_control_manager_v1_surface_hint_from_surface(server->tearing, ws)
+				== WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC) {
+			st.tearing_page_flip = true;
+			if (!wlr_output_test_state(output->wlr_output, &st)) {
+				st.tearing_page_flip = false;
+				output->tear_refused = true;
+				wlr_log(WLR_INFO, "%s: no tearing here: its frames wait for the screen",
+					output->wlr_output->name);
+			}
+		}
+		wlr_output_commit_state(output->wlr_output, &st);
+	}
+	wlr_output_state_finish(&st);
+}
+
+/* ---- the push-to-talk key, handed on ----
+ *
+ * A chat program on X11 (Discord is one, under Xwayland) hears a key held
+ * anywhere only while an X11 window has the keyboard. With a game of
+ * Wayland's own in front, the key it is set to talk on is played into
+ * Xwayland as well (XTEST, through the libraries the chat program has
+ * itself: opened when first wanted, nothing to build against). Only the
+ * one key Shell Settings names, never what else is typed; and only once
+ * Xwayland is up (a chat program on X11 has started it). It goes from a
+ * thread of its own: the desk never waits on the X server, which may be
+ * waiting on the desk. */
+#ifdef DESK_HAVE_XWAYLAND
+static struct {
+	bool tried;
+	int fd[2];
+	char display[32];
+} PT = { .fd = { -1, -1 } };
+
+struct pt_key {
+	uint32_t keycode;
+	uint32_t down;
+};
+
+static void *pt_thread(void *data)
+{
+	(void)data;
+	void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+	void *xtst = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
+	void *(*open_display)(const char *) = NULL;
+	int (*flush)(void *) = NULL;
+	int (*fake)(void *, unsigned int, int, unsigned long) = NULL;
+	if (x11 && xtst) {
+		*(void **)&open_display = dlsym(x11, "XOpenDisplay");
+		*(void **)&flush = dlsym(x11, "XFlush");
+		*(void **)&fake = dlsym(xtst, "XTestFakeKeyEvent");
+	}
+	if (!open_display || !flush || !fake) {
+		wlr_log(WLR_INFO, "games: no libX11 and libXtst here: the push-to-talk key is not handed on");
+		return NULL;
+	}
+	void *dpy = NULL;
+	struct pt_key k;
+	while (read(PT.fd[0], &k, sizeof k) == (ssize_t)sizeof k) {
+		if (!dpy) {
+			dpy = open_display(PT.display);
+		}
+		if (dpy) {
+			/* (X's keycodes are evdev's and 8, as here) */
+			fake(dpy, k.keycode, k.down ? 1 : 0, 0);
+			flush(dpy);
+		}
+	}
+	return NULL;
+}
+#endif
+
+static void play_talk(struct desk_server *server, uint32_t keycode, xkb_keysym_t sym, bool down)
+{
+#ifndef DESK_HAVE_XWAYLAND
+	(void)server;
+	(void)keycode;
+	(void)sym;
+	(void)down;
+#else
+	if (!server->playing || !server->conf.games_talk[0] || !server->gs_view || server->gs_view->xsurface
+		|| !server->xwayland || !server->xwayland->server || !server->xwayland->server->ready
+		|| !server->xwayland->display_name) {
+		return;
+	}
+	xkb_keysym_t want = xkb_keysym_from_name(server->conf.games_talk, XKB_KEYSYM_CASE_INSENSITIVE);
+	if (want == XKB_KEY_NoSymbol || xkb_keysym_to_lower(sym) != xkb_keysym_to_lower(want)) {
+		return;
+	}
+	if (!PT.tried) {
+		PT.tried = true;
+		snprintf(PT.display, sizeof PT.display, "%s", server->xwayland->display_name);
+		if (pipe(PT.fd) == 0) {
+			fcntl(PT.fd[0], F_SETFD, FD_CLOEXEC);
+			fcntl(PT.fd[1], F_SETFD, FD_CLOEXEC);
+			fcntl(PT.fd[1], F_SETFL, fcntl(PT.fd[1], F_GETFL) | O_NONBLOCK);
+			/* (none of the desk's signals for it) */
+			sigset_t all, old;
+			sigfillset(&all);
+			pthread_sigmask(SIG_SETMASK, &all, &old);
+			pthread_t t;
+			pthread_attr_t at;
+			pthread_attr_init(&at);
+			pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+			if (pthread_create(&t, &at, pt_thread, NULL) != 0) {
+				close(PT.fd[0]);
+				close(PT.fd[1]);
+				PT.fd[0] = PT.fd[1] = -1;
+			}
+			pthread_attr_destroy(&at);
+			pthread_sigmask(SIG_SETMASK, &old, NULL);
+		}
+		wlr_log(WLR_INFO, "games: the push-to-talk key %s handed on to X11's chat programs (%s)",
+			server->conf.games_talk, PT.display);
+	}
+	if (PT.fd[1] >= 0) {
+		struct pt_key k = { keycode, down };
+		/* (a full pipe -- the thread stuck -- and it is let go) */
+		if (write(PT.fd[1], &k, sizeof k) != (ssize_t)sizeof k) {
+			return;
+		}
+	}
+#endif
+}
+
+/* The boards hung on their nails swing when the hand comes to them: a pendulum of about a
+ * second, dying away; the one leant in a bay tips up to the hand and back down. A frame at a
+ * time while any of it is going, and only where it is to be seen. */
+static bool swing_step(double *a, double *v, double dt)
+{
+	if (fabs(*a) < 0.0015 && fabs(*v) < 0.004) {
+		*a = *v = 0.0;
+		return false;
+	}
+	const double w0 = 2.0 * 3.14159265358979 / 1.05, zeta = 0.09;
+	int n = (int)ceil(dt / 0.004);
+	n = n < 1 ? 1 : n;
+	double h = dt / n;
+	for (int i = 0; i < n; i++) {
+		*v += (-w0 * w0 * sin(*a) - 2.0 * zeta * w0 * *v) * h;
+		*a += *v * h;
+	}
+	*a = clampf_d(*a, -0.45, 0.45);
+	return true;
+}
+
+static void gs_swing(struct desk_server *server)
+{
+	double now = monotonic_sec();
+	double dt = clampf_d(now - server->gs_swing_at, 0.0, 0.05);
+	server->gs_swing_at = now;
+	bool seen = games_up(server) && server->gs_t > 0.9995 && !server->gs_moving;
+	if (!seen) {
+		server->gs_sign_a = server->gs_sign_v = 0.0;
+		server->gs_board_lift = 0.0;
+	}
+	if (!shelf_up(server)) {
+		server->gs_plate_a = server->gs_plate_v = 0.0;
+	}
+	bool wall = seen && swing_step(&server->gs_sign_a, &server->gs_sign_v, dt);
+	bool shelf = shelf_up(server) && swing_step(&server->gs_plate_a, &server->gs_plate_v, dt);
+	double to = server->gs_add_hot ? 1.0 : 0.0;
+	bool lift = seen && fabs(to - server->gs_board_lift) > 0.002;
+	server->gs_board_lift = lift ? server->gs_board_lift + (to - server->gs_board_lift) * fmin(1.0, dt * 14.0)
+		: seen ? to : 0.0;
+	if (wall || lift) {
+		paint_games(server);
+	}
+	if (shelf) {
+		paint_shelf(server);
+	}
+	if (wall || shelf || lift) {
+		server_schedule_frames(server);
+	}
+}
+
+static void games_tick(struct desk_server *server)
+{
+	/* a game in front, or no longer (whatever took it there or away) */
+	play_sync(server);
+	gs_swing(server);
+	games_home_tick(server);
+	double now = monotonic_sec();
+	if (server->gs_moving) {
+		/* the turn's own seconds (desk_gs_turn_curve), stretched to the
+		 * span: going there the eye turns and then walks after it, coming
+		 * back it walks and then turns */
+		double k = server->gs_dur / GS_TURN_ALL;
+		double sec = k > 1e-6 ? (now - server->gs_start) / k : GS_TURN_ALL;
+		double lead = desk_gs_turn_curve(sec, g_bounce), lag = desk_gs_turn_curve(sec - GS_TURN_LAG, g_bounce);
+		bool there = server->gs_to > 0.5;
+		server->gs_t = server->gs_from + (server->gs_to - server->gs_from) * lead;
+		server->gs_turn = server->gs_from_turn + (server->gs_to - server->gs_from_turn) * (there ? lead : lag);
+		server->gs_walk = server->gs_from_walk + (server->gs_to - server->gs_from_walk) * (there ? lag : lead);
+		/* the picture that stays crossed to over the last of the settling,
+		 * when what is left of the spring is a fraction of a percent */
+		server->gs_fade = clampf_d((sec - (GS_TURN_ALL - 0.36)) / 0.28, 0.0, 1.0);
+		server->gs_fade *= server->gs_fade * (3.0 - 2.0 * server->gs_fade);
+		if (sec >= GS_TURN_ALL) {
+			server->gs_t = server->gs_turn = server->gs_walk = server->gs_to;
+			server->gs_fade = 1.0;
+			server->gs_moving = 0;
+		}
+		paint_games(server);
+		server_schedule_frames(server);
+		return;
+	}
+	if (!games_up(server)) {
+		return;
+	}
+	bool again = false;
+	switch (server->gs_mode) {
+	case GS_OPEN:
+		if (now - server->gs_case_start < server->gs_case_dur + 0.02) {
+			again = true;
+		} else if (server->gs_case_to < 0.5) {
+			/* back in its place */
+			server->gs_mode = GS_LOOK;
+			server->gs_open = -1;
+			if (server->gs_list_after) {
+				server->gs_list_after = false;
+				games_list(server, true);
+			}
+		}
+		break;
+	case GS_FLY:
+		if (now - server->gs_mode_at >= DESK_GS_FLY_IN_S && !server->gs_launched) {
+			/* in: the console takes it, the game is started */
+			snd_at(server, DESK_SND_KEY_IN, 0.85, 0.6);
+			server->gs_pid = desk_games_run(&server->gs_game);
+			wlr_log(WLR_INFO, "games: %s started (%d)", server->gs_game.name, (int)server->gs_pid);
+			server->gs_launched = true;
+			server->gs_launch_at = now;
+			server->gs_wait_from = real_sec();
+			server->gs_view = NULL;
+		}
+		if (now - server->gs_mode_at >= DESK_GS_FLY_S) {
+			/* the eye back from the console: the case, empty, shut and put
+			 * back on its shelf (2026-12-12); the TV waits for it */
+			server->gs_mode = GS_START;
+			server->gs_mode_at = server->gs_launch_at;
+			server->gs_case_from = 1.0;
+			server->gs_case_to = 0.0;
+			server->gs_case_start = now;
+			server->gs_case_dur = GS_CASE_IN_S;
+			snd_at(server, DESK_SND_GUARD_STOP, 0.5, 0.45);
+		}
+		again = true;
+		break;
+	case GS_START:
+		if (server->gs_open >= 0 && now - server->gs_case_start >= server->gs_case_dur) {
+			/* back on its shelf */
+			server->gs_open = -1;
+		}
+		if (server->gs_open < 0 && server->gs_view) {
+			/* the game came while the case was going back: into the TV now */
+			server->gs_mode = GS_INTO;
+			server->gs_into_back = false;
+			server->gs_mode_at = now;
+			again = true;
+			break;
+		}
+		if (real_sec() - server->gs_wait_from > GS_WAIT_S) {
+			wlr_log(WLR_INFO, "games: %s did not come; the console is let go", server->gs_game.name);
+			server->gs_mode = GS_LOOK;
+			server->gs_pid = 0;
+		}
+		again = now - server->gs_mode_at < 0.7 || server->gs_open >= 0;
+		break;
+	case GS_INTO:
+		if (now - server->gs_mode_at >= GS_INTO_S) {
+			if (server->gs_into_back) {
+				server->gs_into_back = false;
+				server->gs_mode = server->gs_view ? GS_OUT : GS_LOOK;
+			} else {
+				games_play(server);
+				return;
+			}
+		}
+		again = true;
+		break;
+	default:
+		break;
+	}
+	paint_games(server);
+	if (again) {
+		server_schedule_frames(server);
+	}
+}
+
+/* Is this window the game that was started? Its process, one of its
+ * children's, or, for Steam's, the game's number in what it was started
+ * with. */
+static bool games_is_it(struct desk_server *server, struct desk_toplevel *view)
+{
+	/* (started once the disc is in: the eye may still be coming back from
+	 * the console, the case going back to its shelf) */
+	if (server->gs_mode != GS_START && server->gs_mode != GS_INTO
+		&& !(server->gs_mode == GS_FLY && server->gs_launched)) {
+		return false;
+	}
+	pid_t pid = view_pid(view);
+	if (pid <= 0) {
+		return false;
+	}
+	if (server->gs_game.steam[0]) {
+		char game[24];
+		if (steam_game_of(pid, game, sizeof game) && !strcmp(game, server->gs_game.steam)) {
+			return true;
+		}
+	}
+	/* started in a session of its own, whose number is what was started
+	 * (desk_app_launch): the window's process in it */
+	if (server->gs_pid > 0 && getsid(pid) == server->gs_pid) {
+		return true;
+	}
+	/* or up its parents to the one started */
+	for (int i = 0; i < 16 && pid > 1 && server->gs_pid > 0; i++) {
+		if (pid == server->gs_pid) {
+			return true;
+		}
+		char path[64], buf[512];
+		snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+		FILE *f = fopen(path, "re");
+		if (!f) {
+			break;
+		}
+		size_t n = fread(buf, 1, sizeof buf - 1, f);
+		fclose(f);
+		buf[n] = '\0';
+		const char *close = strrchr(buf, ')');
+		int ppid = 0;
+		if (!close || sscanf(close + 1, " %*c %d", &ppid) != 1) {
+			break;
+		}
+		pid = ppid;
+	}
+	return false;
+}
+
+static void games_window_came(struct desk_server *server, struct desk_toplevel *view)
+{
+	if (server->gs_view || !games_is_it(server, view)) {
+		return;
+	}
+	server->gs_view = view;
+	server->gs_played_from = time(NULL);
+	/* kept out of sight until the eye has gone into the TV */
+	if (view->scene_tree) {
+		wlr_scene_node_set_enabled(&view->scene_tree->node, false);
+	}
+	wlr_log(WLR_INFO, "games: %s came: %s", server->gs_game.name, view_title(view));
+	if (games_up(server)) {
+		if (server->gs_mode == GS_FLY || (server->gs_mode == GS_START && server->gs_open >= 0)) {
+			/* the case is still going back to its shelf: the TV after it
+			 * (games_tick) */
+			server_schedule_frames(server);
+			return;
+		}
+		server->gs_mode = GS_INTO;
+		server->gs_into_back = false;
+		server->gs_mode_at = monotonic_sec();
+		server_schedule_frames(server);
+	} else {
+		games_play(server);
+	}
+}
+
+static void games_window_went(struct desk_server *server, struct desk_toplevel *view)
+{
+	if (!server->gs_view || view != server->gs_view) {
+		return;
+	}
+	games_count(server);
+	server->gs_view = NULL;
+	server->gs_pid = 0;
+	desk_gs_set_snapshot(NULL);
+	server->gs_snap_gen++;
+	wlr_log(WLR_INFO, "games: %s is done", server->gs_game.name);
+	if (server->gs_mode == GS_PLAY) {
+		games_come_back(server);
+	} else {
+		server->gs_mode = GS_LOOK;
+		paint_games(server);
+	}
+}
+
+/* The game's last picture, as the eye steps out of the TV: what its window
+ * last drew, made no bigger than 960 across (the TV shows it, dim). */
+static void games_snapshot(struct desk_server *server)
+{
+	desk_gs_set_snapshot(NULL);
+	struct wlr_surface *ws = server->gs_view ? view_surface(server->gs_view) : NULL;
+	if (!ws || !ws->buffer) {
+		return;
+	}
+	int bw = ws->buffer->base.width, bh = ws->buffer->base.height;
+	if (bw < 2 || bh < 2) {
+		return;
+	}
+	cairo_surface_t *full = cairo_image_surface_create(CAIRO_FORMAT_RGB24, bw, bh);
+	cairo_t *cr = cairo_create(full);
+	cairo_set_source_rgb(cr, 0, 0, 0);
+	cairo_paint(cr);
+	bool ok = paint_client(cr, ws, 0, 0);
+	cairo_destroy(cr);
+	if (ok) {
+		double k = fmin(1.0, 960.0 / bw);
+		int sw = (int)fmax(2, bw * k), sh = (int)fmax(2, bh * k);
+		cairo_surface_t *small = cairo_image_surface_create(CAIRO_FORMAT_RGB24, sw, sh);
+		cairo_t *c2 = cairo_create(small);
+		cairo_scale(c2, (double)sw / bw, (double)sh / bh);
+		cairo_set_source_surface(c2, full, 0, 0);
+		cairo_pattern_set_filter(cairo_get_source(c2), CAIRO_FILTER_GOOD);
+		cairo_paint(c2);
+		cairo_destroy(c2);
+		desk_gs_set_snapshot(small);
+		cairo_surface_destroy(small);
+		server->gs_snap_gen++;
+	}
+	cairo_surface_destroy(full);
+}
+
+/* Super+Esc while it plays: out of the TV, the game left running in it */
+static bool games_step_out(struct desk_server *server)
+{
+	if (server->gs_mode != GS_PLAY || !server->gs_view) {
+		return false;
+	}
+	/* (before it is hidden: what it last drew) */
+	games_snapshot(server);
+	struct desk_toplevel *v = server->gs_view;
+	if (v->scene_tree) {
+		wlr_scene_node_set_enabled(&v->scene_tree->node, false);
+	}
+	wlr_seat_keyboard_notify_clear_focus(server->seat);
+	games_come_back(server);
+	return true;
+}
+
+static void games_step_in(struct desk_server *server)
+{
+	if (!server->gs_view) {
+		return;
+	}
+	server->gs_mode = GS_INTO;
+	server->gs_into_back = false;
+	server->gs_mode_at = monotonic_sec();
+	server_schedule_frames(server);
+	paint_games(server);
+}
+
+/* Super+G, or a pad's middle button (2026-12-13): the game space as a console's home. A game on the screen:
+ * out of the TV to the wall, the game left running; out of it already: back into it; at the wall
+ * with no game in the TV: back to where it was come from by this key (the desk), or to the
+ * bookcase; anywhere else: up to the bookcase and round to the game space. */
+static void games_home(struct desk_server *server)
+{
+	if (games_step_out(server)) {
+		wlr_log(WLR_INFO, "games: home: out of the TV");
+		return;
+	}
+	if (games_up(server)) {
+		if (server->gs_mode == GS_OUT && server->gs_view && !server->gs_moving) {
+			wlr_log(WLR_INFO, "games: home: back into the TV");
+			games_step_in(server);
+			return;
+		}
+		if (server->gs_moving || server->gs_mode == GS_FLY || server->gs_mode == GS_START
+			|| server->gs_mode == GS_INTO) {
+			return;
+		}
+		if (server->gs_mode == GS_ADD) {
+			games_pick_close(server);
+		}
+		wlr_log(WLR_INFO, "games: home: back%s", server->gs_home_came ? " to the desk" : "");
+		server->gs_home_down = server->gs_home_came;
+		server->gs_home_came = false;
+		games_toggle(server);
+		return;
+	}
+	if (shelf_up(server)) {
+		wlr_log(WLR_INFO, "games: home: round to the game space");
+		server->gs_home_came = false;
+		games_toggle(server);
+		return;
+	}
+	wlr_log(WLR_INFO, "games: home: up to the bookcase and round to the game space");
+	server->gs_home_after = true;
+	server->gs_home_came = true;
+	shelf_toggle(server);
+	server_schedule_frames(server);
+}
+
+/* the rest of the way, once the part before it is done */
+static void games_home_tick(struct desk_server *server)
+{
+	if (server->gs_home_after && !server->shelf_moving && server->shelf_t >= 0.9995) {
+		server->gs_home_after = false;
+		games_toggle(server);
+	} else if (server->gs_home_after && !server->shelf_moving && server->shelf_t < 0.5) {
+		/* (the bookcase went down again meanwhile) */
+		server->gs_home_after = false;
+		server->gs_home_came = false;
+	}
+	if (server->gs_home_down && !server->gs_moving && server->gs_t < 0.0005) {
+		server->gs_home_down = false;
+		if (shelf_up(server) && !server->shelf_moving) {
+			shelf_toggle(server);
+		}
+	}
+	if (server->gs_home_after || server->gs_home_down) {
+		server_schedule_frames(server);
+	}
+}
+
+/* a pad's middle button: as Super+G, where the desk is the one in front and not at its door */
+static void pads_home(void *data)
+{
+	struct desk_server *server = data;
+	if (!server->conf.games_pad_home || !desk_gs_present() || locked(server)
+		|| (server->session && !server->session->active)) {
+		return;
+	}
+	input_seen(server, "a pad");
+	desk_gs_read_ahead();
+	games_warm_now();
+	games_home(server);
+}
+
+/* ---- the hand ---- */
+
+static void games_motion(struct desk_server *server)
+{
+	desk_gs_set_look(server->gs_tv);
+	int w = server->desk_w, h = server->desk_h;
+	double x = server->cursor->x, y = server->cursor->y;
+	if (server->gs_moving || server->gs_t < 0.9995) {
+		return;
+	}
+	bool back = false, tv = false, disc = false;
+	int hover = -1;
+	if (server->gs_mode == GS_OPEN) {
+		disc = desk_gs_disc_at(w, h, x, y);
+	} else if (server->gs_mode == GS_ADD) {
+		int k = desk_gs_pick_at(w, h, server->gs_pick_n, server->gs_pick_scroll, x, y);
+		if (k != server->gs_pick_hover) {
+			server->gs_pick_hover = k;
+			paint_games(server);
+			server_schedule_frames(server);
+		}
+		desk_hand_shape(server, k >= 0 ? "pointer" : "default");
+		return;
+	} else if (server->gs_mode == GS_LOOK || server->gs_mode == GS_OUT) {
+		bool signs = desk_gs_signs();
+		back = signs ? desk_gs_sign_at(w, h, x, y) : desk_gs_plate_at(w, h, x, y);
+		if (back != server->gs_sign_hot) {
+			server->gs_sign_hot = back;
+			if (back && signs) {
+				/* the hand comes to the board: it swings away from it a little */
+				double sb[4];
+				bool from_left = desk_gs_sign_box(w, h, sb) && x < sb[0] + sb[2] * 0.5;
+				server->gs_sign_v += from_left ? 0.55 : -0.55;
+				server_schedule_frames(server);
+			}
+		}
+		tv = server->gs_mode == GS_OUT && desk_gs_tv_at(w, h, server->gs_tv, x, y);
+		bool add = server->gs_mode == GS_LOOK && (signs ? desk_gs_board_at(w, h, x, y)
+			: desk_gs_add_plate_at(w, h, x, y));
+		if (add != server->gs_add_hot) {
+			server->gs_add_hot = add;
+			paint_games(server);
+			server_schedule_frames(server);
+		}
+		back = back || add;
+		if (!back && !tv && server->gs_mode == GS_LOOK) {
+			hover = desk_gs_slot_at(w, h, server->gs_n, x, y);
+		}
+	}
+	bool changed = back != server->gs_back_hot || tv != server->gs_tv_hot || disc != server->gs_disc_hot
+		|| hover != server->gs_hover;
+	if (hover != server->gs_hover) {
+		server->gs_hover = hover;
+		server->gs_hover_at = monotonic_sec();
+	}
+	server->gs_back_hot = back;
+	server->gs_tv_hot = tv;
+	server->gs_disc_hot = disc;
+	desk_hand_shape(server, back || tv || disc || hover >= 0 ? "pointer" : "default");
+	if (changed) {
+		paint_games(server);
+		server_schedule_frames(server);
+	}
+}
+
+static void games_case(struct desk_server *server, bool out)
+{
+	server->gs_case_from = gs_case_now(server);
+	server->gs_case_to = out ? 1.0 : 0.0;
+	server->gs_case_start = monotonic_sec();
+	/* (from part of the way, that part of the time) */
+	server->gs_case_dur = (out ? GS_CASE_OUT_S : GS_CASE_IN_S)
+		* fmax(0.15, fabs(server->gs_case_to - server->gs_case_from));
+	server->gs_mode = GS_OPEN;
+	server->gs_writing = false;
+	snd_at(server, out ? DESK_SND_GUARD_LIFT : DESK_SND_GUARD_STOP, 0.5, 0.45);
+	server_schedule_frames(server);
+	paint_games(server);
+}
+
+static void games_note_done(struct desk_server *server)
+{
+	struct desk_game *g = gs_game_open(server);
+	if (server->gs_writing && g) {
+		desk_games_note_set(g->id, server->gs_note);
+		snprintf(g->note, sizeof g->note, "%s", server->gs_note);
+	}
+	server->gs_writing = false;
+}
+
+static void games_list(struct desk_server *server, bool keep_open);
+
+static int pick_by_name(const void *a, const void *b)
+{
+	const struct gs_pick_item *x = a, *y = b;
+	return strcasecmp(x->name, y->name);
+}
+
+/* the sheet of programs to put in the game space, each marked as in it or not */
+static void games_pick_open(struct desk_server *server)
+{
+	free(server->gs_pick);
+	server->gs_pick = NULL;
+	server->gs_pick_n = 0;
+	const struct desk_app_list *list = desk_apps_acquire();
+	if (!list) {
+		return;
+	}
+	server->gs_pick = calloc((size_t)(list->n > 0 ? list->n : 1), sizeof *server->gs_pick);
+	for (int i = 0; server->gs_pick && i < list->n; i++) {
+		const struct desk_app *a = &list->apps[i];
+		if (!a->id[0] || !a->name[0]) {
+			continue;
+		}
+		struct gs_pick_item *e = &server->gs_pick[server->gs_pick_n++];
+		snprintf(e->id, sizeof e->id, "%s", a->id);
+		snprintf(e->name, sizeof e->name, "%s", a->name);
+		snprintf(e->icon, sizeof e->icon, "%s", a->icon_file);
+		for (int k = 0; k < server->gs_n; k++) {
+			const struct desk_game *g = &server->gs_games[k];
+			if (!strcmp(g->id, a->id) || !strcmp(g->app, a->id)) {
+				e->state = g->added ? 2 : 1;
+				break;
+			}
+		}
+	}
+	desk_apps_release(list);
+	qsort(server->gs_pick, (size_t)server->gs_pick_n, sizeof *server->gs_pick, pick_by_name);
+	server->gs_pick_scroll = 0;
+	server->gs_pick_hover = -1;
+	server->gs_mode = GS_ADD;
+	server->gs_hover = -1;
+	snd_at(server, DESK_SND_BINDER_LIFT, 0.5, 0.35);
+}
+
+static void games_pick_close(struct desk_server *server)
+{
+	server->gs_mode = GS_LOOK;
+	free(server->gs_pick);
+	server->gs_pick = NULL;
+	server->gs_pick_n = 0;
+}
+
+/* the open case's shelf: the next of where it is from, the player's own
+ * shelves, and a new one (named on the card) */
+static void games_shelf_next(struct desk_server *server)
+{
+	struct desk_game *g = gs_game_open(server);
+	if (!g) {
+		return;
+	}
+	char own[DESK_GAMES_MAX][48];
+	int n = 0;
+	for (int k = 0; k < server->gs_n; k++) {
+		const char *sh = server->gs_games[k].shelf;
+		bool have = !sh[0];
+		for (int j = 0; j < n && !have; j++) {
+			have = !strcmp(own[j], sh);
+		}
+		if (!have && n < DESK_GAMES_MAX) {
+			snprintf(own[n++], sizeof own[0], "%s", sh);
+		}
+	}
+	for (int a = 0; a < n; a++) {
+		for (int b = a + 1; b < n; b++) {
+			if (strcasecmp(own[b], own[a]) < 0) {
+				char t[48];
+				memcpy(t, own[a], sizeof t);
+				memcpy(own[a], own[b], sizeof t);
+				memcpy(own[b], t, sizeof t);
+			}
+		}
+	}
+	/* where it is now in the round: -1 where it is from, 0.. the own */
+	int at = -1;
+	for (int j = 0; j < n && g->shelf[0]; j++) {
+		if (!strcmp(own[j], g->shelf)) {
+			at = j;
+		}
+	}
+	if (at + 1 < n) {
+		snprintf(g->shelf, sizeof g->shelf, "%s", own[at + 1]);
+		desk_games_shelf_set(g->id, g->shelf);
+	} else {
+		/* past the last: a new one, named on the card (left empty, back
+		 * to where it is from) */
+		server->gs_naming = true;
+		server->gs_shelf_text[0] = '\0';
+		server->gs_shelf_caret = 0;
+	}
+	snd_at(server, DESK_SND_KEY_PRESS, 0.3, 0.5);
+}
+
+/* the shelf being named: written (an empty name: back to where it is from) */
+static void games_naming_done(struct desk_server *server, bool keep)
+{
+	struct desk_game *g = gs_game_open(server);
+	if (server->gs_naming && g && keep) {
+		snprintf(g->shelf, sizeof g->shelf, "%s", server->gs_shelf_text);
+		desk_games_shelf_set(g->id, g->shelf);
+	}
+	server->gs_naming = false;
+}
+
+static void games_press(struct desk_server *server, uint32_t button)
+{
+	desk_gs_set_look(server->gs_tv);
+	int w = server->desk_w, h = server->desk_h;
+	double x = server->cursor->x, y = server->cursor->y;
+	if (server->gs_moving || server->gs_t < 0.9995 || button != BTN_LEFT) {
+		return;
+	}
+	switch (server->gs_mode) {
+	case GS_ADD: {
+		int k = desk_gs_pick_at(w, h, server->gs_pick_n, server->gs_pick_scroll, x, y);
+		if (k == -2) {
+			games_pick_close(server);
+		} else if (k >= 0) {
+			struct gs_pick_item *e = &server->gs_pick[k];
+			if (e->state == 0 && desk_games_add(e->id)) {
+				e->state = 2;
+				snd_at(server, DESK_SND_KEY_PRESS, 0.4, 0.5);
+			} else if (e->state == 2) {
+				desk_games_remove(e->id);
+				e->state = 0;
+				snd_at(server, DESK_SND_KEY_PRESS, 0.4, 0.5);
+			}
+			games_list(server, true);
+		}
+		paint_games(server);
+		server_schedule_frames(server);
+		return;
+	}
+	case GS_LOOK:
+	case GS_OUT:
+		if (desk_gs_signs() ? desk_gs_sign_at(w, h, x, y) : desk_gs_plate_at(w, h, x, y)) {
+			snd_at(server, DESK_SND_KEY_PRESS, x, 0.5);
+			/* (knocked as it is taken: it swings as the eye turns away) */
+			server->gs_sign_v += 1.3;
+			games_toggle(server);
+			return;
+		}
+		if (server->gs_mode == GS_LOOK && (desk_gs_signs() ? desk_gs_board_at(w, h, x, y)
+				: desk_gs_add_plate_at(w, h, x, y))) {
+			snd_at(server, DESK_SND_KEY_PRESS, x, 0.5);
+			server->gs_add_hot = false;
+			games_pick_open(server);
+			paint_games(server);
+			server_schedule_frames(server);
+			return;
+		}
+		if (server->gs_mode == GS_OUT) {
+			if (desk_gs_tv_at(w, h, server->gs_tv, x, y)) {
+				games_step_in(server);
+			}
+			return;
+		}
+		{
+			int k = desk_gs_slot_at(w, h, server->gs_n, x, y);
+			if (k >= 0) {
+				server->gs_open = k;
+				server->gs_open_slot = k;
+				server->gs_hover = -1;
+				server->gs_case_from = 0.0;
+				server->gs_case_start = monotonic_sec();
+				snprintf(server->gs_note, sizeof server->gs_note, "%s", server->gs_games[k].note);
+				games_case(server, true);
+			}
+		}
+		return;
+	case GS_OPEN:
+		if (server->gs_case_to < 0.5) {
+			return;
+		}
+		if (desk_gs_disc_at(w, h, x, y)) {
+			/* the disc out of its case and into the console */
+			games_note_done(server);
+			server->gs_game = server->gs_games[server->gs_open];
+			server->gs_mode = GS_FLY;
+			server->gs_launched = false;
+			server->gs_mode_at = monotonic_sec();
+			server->gs_disc_hot = false;
+			snd_at(server, DESK_SND_FELT_PICK, 0.6, 0.5);
+			server_schedule_frames(server);
+			paint_games(server);
+			return;
+		}
+		{
+			struct desk_game *og = gs_game_open(server);
+			int sa = og ? desk_gs_shelf_at(w, h, og->added, x, y) : 0;
+			if (sa == 1) {
+				games_note_done(server);
+				if (server->gs_naming) {
+					games_naming_done(server, true);
+				} else {
+					games_shelf_next(server);
+				}
+				paint_games(server);
+				server_schedule_frames(server);
+				return;
+			}
+			if (sa == 2) {
+				/* taken off the shelf: it goes when its case is back */
+				games_note_done(server);
+				games_naming_done(server, false);
+				desk_games_remove(og->id);
+				server->gs_list_after = true;
+				games_case(server, false);
+				return;
+			}
+		}
+		if (desk_gs_note_at(w, h, x, y)) {
+			games_naming_done(server, true);
+			if (!server->gs_writing) {
+				server->gs_writing = true;
+				server->gs_caret = (int)strlen(server->gs_note);
+				paint_games(server);
+				server_schedule_frames(server);
+			}
+			return;
+		}
+		if (desk_gs_case_at(w, h, x, y)) {
+			games_note_done(server);
+			paint_games(server);
+			return;
+		}
+		/* off it: shut, back into its place */
+		games_note_done(server);
+		games_naming_done(server, true);
+		games_case(server, false);
+		return;
+	default:
+		return;
+	}
+}
+
+static bool games_has_keys(const struct desk_server *server)
+{
+	return games_up(server) && !server->gs_moving;
+}
+
+/* a key while the game space is up: Esc steps back (the note, the case,
+ * the wall); while a note is written, what is typed goes on it */
+static void games_key(struct desk_server *server, struct xkb_state *xkb, uint32_t keycode, uint32_t sym,
+	uint32_t mods, bool released)
+{
+	if (released) {
+		return;
+	}
+	/* Super+G (and a shortcut moved there): the game space's home key, here too */
+	if (shortcut_of(server, sym, mods) == DESK_SC_GAME_SPACE) {
+		games_home(server);
+		return;
+	}
+	if (server->gs_mode == GS_ADD && sym == XKB_KEY_Escape) {
+		games_pick_close(server);
+		paint_games(server);
+		server_schedule_frames(server);
+		return;
+	}
+	if (server->gs_naming) {
+		/* one line, a shelf's name: Enter keeps it, Esc lets it go */
+		size_t len = strlen(server->gs_shelf_text);
+		int c = server->gs_shelf_caret < 0 ? 0 : server->gs_shelf_caret > (int)len ? (int)len : server->gs_shelf_caret;
+		if (sym == XKB_KEY_Escape) {
+			games_naming_done(server, false);
+		} else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+			games_naming_done(server, true);
+		} else if (sym == XKB_KEY_BackSpace) {
+			if (c > 0) {
+				int k = c - 1;
+				while (k > 0 && ((unsigned char)server->gs_shelf_text[k] & 0xC0) == 0x80) {
+					k--;
+				}
+				memmove(server->gs_shelf_text + k, server->gs_shelf_text + c, len - (size_t)c + 1);
+				server->gs_shelf_caret = k;
+			}
+		} else {
+			char utf8[8] = "";
+			xkb_state_key_get_utf8(xkb, keycode + 8, utf8, sizeof utf8);
+			size_t ul = strlen(utf8);
+			bool letter = ul && (unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f;
+			if (letter && len + ul + 1 < sizeof server->gs_shelf_text) {
+				memmove(server->gs_shelf_text + c + ul, server->gs_shelf_text + c, len - (size_t)c + 1);
+				memcpy(server->gs_shelf_text + c, utf8, ul);
+				server->gs_shelf_caret = c + (int)ul;
+			}
+		}
+		paint_games(server);
+		server_schedule_frames(server);
+		return;
+	}
+	if (server->gs_writing) {
+		size_t len = strlen(server->gs_note);
+		int c = server->gs_caret < 0 ? 0 : server->gs_caret > (int)len ? (int)len : server->gs_caret;
+		if (sym == XKB_KEY_Escape) {
+			games_note_done(server);
+		} else if (sym == XKB_KEY_BackSpace) {
+			if (c > 0) {
+				int k = c - 1;
+				while (k > 0 && ((unsigned char)server->gs_note[k] & 0xC0) == 0x80) {
+					k--;
+				}
+				memmove(server->gs_note + k, server->gs_note + c, len - (size_t)c + 1);
+				server->gs_caret = k;
+			}
+		} else if (sym == XKB_KEY_Left) {
+			int k = c - 1;
+			while (k > 0 && ((unsigned char)server->gs_note[k] & 0xC0) == 0x80) {
+				k--;
+			}
+			server->gs_caret = k < 0 ? 0 : k;
+		} else if (sym == XKB_KEY_Right) {
+			int k = c + 1;
+			while (k < (int)len && ((unsigned char)server->gs_note[k] & 0xC0) == 0x80) {
+				k++;
+			}
+			server->gs_caret = k > (int)len ? (int)len : k;
+		} else {
+			char utf8[8] = "";
+			if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+				snprintf(utf8, sizeof utf8, "\n");
+			} else {
+				xkb_state_key_get_utf8(xkb, keycode + 8, utf8, sizeof utf8);
+			}
+			size_t ul = strlen(utf8);
+			bool letter = ul && (utf8[0] == '\n' || ((unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f));
+			if (letter && len + ul + 1 < sizeof server->gs_note) {
+				memmove(server->gs_note + c + ul, server->gs_note + c, len - (size_t)c + 1);
+				memcpy(server->gs_note + c, utf8, ul);
+				server->gs_caret = c + (int)ul;
+			}
+		}
+		paint_games(server);
+		server_schedule_frames(server);
+		return;
+	}
+	if (sym != XKB_KEY_Escape) {
+		return;
+	}
+	if (server->gs_mode == GS_OPEN && server->gs_case_to > 0.5) {
+		games_case(server, false);
+	} else if (server->gs_mode == GS_START && server->gs_open < 0) {
+		/* waited for long enough: the disc out of the console again (once
+		 * its case is back on its shelf) */
+		wlr_log(WLR_INFO, "games: %s no longer waited for", server->gs_game.name);
+		server->gs_mode = GS_LOOK;
+		server->gs_pid = 0;
+		paint_games(server);
+		server_schedule_frames(server);
+	} else if (server->gs_mode == GS_LOOK || server->gs_mode == GS_OUT) {
+		games_toggle(server);
+	}
+}
+
 static void process_cursor_motion(struct desk_server *server, uint32_t time)
 {
 	/* (the last finger lifted: nothing is under a hand that is not there) */
@@ -29435,6 +39411,10 @@ static void process_cursor_motion(struct desk_server *server, uint32_t time)
 		if (server->pb_t < 0.9995) {
 			return;
 		}
+		if (server->pbr_on) {
+			pbr_hover(server);
+			return;
+		}
 		const struct desk_note *notes = NULL;
 		int n = post_count(&notes);
 		int hv = desk_post_hit(server->desk_w, server->desk_h, n, server->pb_pos,
@@ -29447,6 +39427,12 @@ static void process_cursor_motion(struct desk_server *server, uint32_t time)
 		pbc_track(server);
 		return;
 	}
+	if (games_up(server)) {
+		/* at the wall: nothing behind it is in reach */
+		wlr_seat_pointer_clear_focus(server->seat);
+		games_motion(server);
+		return;
+	}
 	if (console_up(server)) {
 		if (server->cc_grab >= 0) {
 			console_drag(server);
@@ -29455,8 +39441,23 @@ static void process_cursor_motion(struct desk_server *server, uint32_t time)
 		if (server->cc_t < 0.9995) {
 			return;
 		}
+		/* the switchboard's card, out, has the hand first (#71) */
+		if (ccd_motion(server)) {
+			if (server->cc_hover >= 0) {
+				server->cc_hover = -1;
+				paint_console(server);
+				server_schedule_frames(server);
+			}
+			return;
+		}
 		int hv = desk_console_hit_lid(server->desk_w, server->desk_h,
 			server->cursor->x, server->cursor->y, server->cc_guard);
+		if (hv < 0 && desk_console_piece_here(DESK_CC_BOARD)) {
+			/* with a switchboard on the set, the word under a lever or the knob lights the
+			 * control it names, as good as its jack on the board */
+			hv = desk_console_legend_hit(server->desk_w, server->desk_h,
+				server->cursor->x, server->cursor->y);
+		}
 		if (hv != server->cc_hover) {
 			server->cc_hover = hv;
 			paint_console(server);
@@ -29523,6 +39524,21 @@ static void process_cursor_motion(struct desk_server *server, uint32_t time)
 				server_schedule_frames(server);
 			}
 			bnc_track(server);
+			return;
+		}
+		bool gp = desk_games_plate_hit(server->desk_w, server->desk_h, server->cursor->x,
+			server->cursor->y);
+		if (gp != server->gs_plate_hot) {
+			server->gs_plate_hot = gp;
+			if (gp) {
+				/* the hand comes to the board: it swings a little */
+				server->gs_plate_v += 0.6;
+			}
+			paint_shelf(server);
+			server_schedule_frames(server);
+		}
+		if (gp) {
+			hover_set(server, -1);
 			return;
 		}
 		hover_set(server, desk_shelf_hit(server->desk_w, server->desk_h,
@@ -29774,6 +39790,15 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 			paint_console(server);
 			return;
 		}
+		if (event->button == BTN_LEFT && server->ccd_choose_down >= 0) {
+			/* a CHOOSE let up again */
+			server->ccd_choose_down = -1;
+			paint_console(server);
+			return;
+		}
+		if (event->button == BTN_LEFT && ccd_release(server)) {
+			return;   /* and of the tuner's */
+		}
 		if (server->cursor_mode == DESK_CUR_RESIZE && server->grabbed
 			&& server->grabbed->sizing) {
 			/* let go of the edge: the turn of the paper settles */
@@ -29838,7 +39863,16 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 		if (event->button != BTN_LEFT || server->pb_t < 0.9995) {
 			return;
 		}
+		/* a letter being read at the box: the hand is for it and its tags */
+		if (pbr_press(server, event->button)) {
+			return;
+		}
 		if (pbc_press(server)) {
+			return;
+		}
+		/* do not disturb: its card hung on the box's side, or taken down to lie by it (2026-12-16) */
+		if (desk_post_quiet_hit(server->desk_w, server->desk_h, server->cursor->x, server->cursor->y)) {
+			quiet_set(server, !server->quiet_hung);
 			return;
 		}
 		const struct desk_note *notes = NULL;
@@ -29863,11 +39897,20 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 		if (server->cc_t < 0.9995) {
 			return;   /* mid move: let it land first */
 		}
+		/* the switchboard's card, out, has the hand first (#71) */
+		if (ccd_press(server, event->button)) {
+			return;
+		}
 		int which = desk_console_hit_lid(server->desk_w, server->desk_h,
 			server->cursor->x, server->cursor->y, server->cc_guard);
+		/* with a switchboard on the set (2026-12-13: a part a switch's place may hold), the word
+		 * under a lever or the knob is as good as its jack on the board */
+		bool board = desk_console_piece_here(DESK_CC_BOARD);
+		int named = which < 0 && board ? desk_console_legend_hit(server->desk_w, server->desk_h,
+			server->cursor->x, server->cursor->y) : -1;
 		if (event->button == BTN_RIGHT) {
 			/* the other button: what is behind the control, in full */
-			console_open_settings(server, which);
+			console_open_settings(server, which >= 0 ? which : named);
 			return;
 		}
 		if (event->button != BTN_LEFT) {
@@ -29878,9 +39921,31 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 				server->cursor->x, server->cursor->y, server->cc_guard)) {
 			/* the lid, up: back down */
 			console_guard_to(server, server->cc_guard_to > 0.5 ? 0.0 : 1.0);
+		} else if (which == DESK_CC_BOARD) {
+			/* the switchboard's plate: the jack under the hand -- the networks, Bluetooth's
+			 * devices, the sound -- brings its card up, the same again puts it away */
+			double v = 0.5;
+			desk_console_value_at(server->desk_w, server->desk_h, which, server->cursor->x,
+				server->cursor->y, &v);
+			int band = v < 1.0 / 3.0 ? DESK_CC_WIFI : v > 2.0 / 3.0 ? DESK_CC_VOL : DESK_CC_BT;
+			wlr_log(WLR_INFO, "console: the switchboard's %s jack (%.2f across)%s",
+				band == DESK_CC_WIFI ? "network" : band == DESK_CC_BT ? "Bluetooth" : "sound", v,
+				server->ccd_which == band && ccd_out(server) ? ": its card put away" : "");
+			server->ccd_choose_down = band;
+			desk_sound_play(DESK_SND_POWER_PRESS, -0.55, 0.55, 1.4);
+			ccd_open(server, band);
+			paint_console(server);
+			server_schedule_frames(server);
 		} else if (which == DESK_CC_NET) {
-			/* the network's meter: the networks themselves */
-			console_open_settings(server, which);
+			/* the network's meter: the networks themselves -- on the switchboard's card, if there
+			 * is one on the set; else the list the network applet keeps, on the desk */
+			if (board) {
+				ccd_open(server, DESK_CC_WIFI);
+			} else {
+				network_list_open(server);
+			}
+		} else if (named >= 0) {
+			ccd_open(server, named);
 		} else if (which >= 0) {
 			console_press(server, which);
 		} else if (!desk_console_view_hit(server->desk_w, server->desk_h,
@@ -29891,6 +39956,13 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 		return;
 	}
 
+	/* At the wall to the right, only it is in reach. */
+	if (games_up(server)) {
+		if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+			games_press(server, event->button);
+		}
+		return;
+	}
 	/* While you are looking up at the bookcase, the desk is not in reach. */
 	if (shelf_up(server)) {
 		if (memo_up(server)) {
@@ -29991,6 +40063,14 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 			}
 			return;
 		}
+		/* the plate on the lower board: the eye turns to the game space */
+		if (desk_games_plate_hit(server->desk_w, server->desk_h, server->cursor->x,
+				server->cursor->y)) {
+			snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.5);
+			server->gs_plate_v += 1.3;
+			games_toggle(server);
+			return;
+		}
 		int bn = desk_shelf_hit(server->desk_w, server->desk_h,
 			server->cursor->x, server->cursor->y);
 		if (bn >= 0) {
@@ -30007,6 +40087,22 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 		if (desk_shelf_memo_hit(server->desk_w, server->desk_h,
 				server->cursor->x, server->cursor->y)) {
 			memo_open(server);
+			return;
+		}
+		/* A photo frame: a photo chosen to put in it (desk-mat frame), on the desk, where windows
+		 * are -- the eye comes down to it -- and once it is in (frame_photos_poll), back up to
+		 * see it there (2026-12-17) */
+		int frame = desk_shelf_frame_hit(server->desk_w, server->desk_h,
+			server->cursor->x, server->cursor->y);
+		if (frame > 0) {
+			char n[16];
+			snprintf(n, sizeof n, "%d", frame);
+			const char *words[] = { "frame", n, "--lang", desk_lang_code(desk_lang_get()), NULL };
+			snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.4);
+			desk_run_with("desk-mat", words);
+			server->frame_asked = frame;
+			server->frame_asked_at = real_sec();
+			shelf_toggle(server);
 			return;
 		}
 		/* The desk is in the foreground up here, and what is built into
@@ -30101,6 +40197,8 @@ static void server_cursor_button(struct wl_listener *listener, void *data)
 {
 	struct desk_server *server = wl_container_of(listener, server, cursor_button);
 	server->pen_lately = false;
+	server->super_tap_spoilt = server->super_tap_spoilt || server->super_tap_key;
+	kcard_down(server);
 	mouse_back(server);
 	pointer_button(server, data);
 }
@@ -30591,9 +40689,18 @@ static void hand_curl_move(struct desk_server *server, const struct desk_finger 
 	}
 	double rest, open;
 	curl_sizes(view, &rest, &open);
+	server->curl_fx = f->x;
+	server->curl_fy = f->y;
 	double dx = view->scene_tree->node.x + view->outer_w - f->x;
 	double dy = f->y - view->scene_tree->node.y;
-	view->curl_finger = clampf_d((dx + dy) * 0.5, rest, open * 1.3);
+	/* rolled, the tip comes back over the sheet short of where the fold would put it */
+	struct desk_curl_look look;
+	curl_form(view, &look);
+	double want = (dx + dy) * 0.5, s = want;
+	for (int k = 0; k < 4; k++) {
+		s = want + M_PI * M_SQRT1_2 * desk_curl_roll_at(s, open, &look);
+	}
+	view->curl_finger = clampf_d(s, rest, open * 1.3);
 	view->curl_at = monotonic_sec();
 	server_schedule_frames(server);
 }
@@ -30657,7 +40764,7 @@ static struct desk_toplevel *paper_under_finger(struct desk_server *server, doub
 	struct desk_toplevel *view;
 	wl_list_for_each(view, &server->toplevels, link) {
 		if (!view->scene_tree || !view->scene_tree->node.enabled || view->fullscreen
-			|| view->unmanaged || !view_framed(view)) {
+			|| view->unmanaged || !view_framed(view) || !view_here(server, view)) {
 			continue;
 		}
 		const struct desk_thing *thing = view_thing(view);
@@ -30699,8 +40806,7 @@ static struct desk_toplevel *paper_under_finger(struct desk_server *server, doub
 }
 
 /* What is under a finger that has set off. */
-/* The Control Panel's lid on a finger (2026-11-12, the owner: コントロールセンターの蓋を開ける時も
- * 1：1のタッチへの最適化): taken by its edge, with the key home, it comes up as far as the finger
+/* The Control Panel's lid on a finger (2026-11-12): taken by its edge, with the key home, it comes up as far as the finger
  * goes -- its edge stays under the finger -- and let go, it goes the rest of the way up, or back
  * down, as the finger was going. */
 /* (not right at the hinge, where every pixel the finger went would be the lid's whole swing) */
@@ -30710,7 +40816,7 @@ static bool hand_lid_begin(struct desk_server *server, double fx, double fy)
 {
 	int w = server->desk_w, h = server->desk_h;
 	/* Where on the lid the finger is, from the hinge to the free edge, and that place, not the
-	 * edge, on the finger (2026-11-20, the owner: 蓋の感度が悪い -- held half way down, the edge
+	 * edge, on the finger (2026-11-20 -- held half way down, the edge
 	 * went as far as the finger and the place under it half as far). */
 	double hx, hy, ex, ey;
 	if (!desk_console_lid_point(w, h, server->cc_guard, 0.0, &hx, &hy)
@@ -30783,11 +40889,17 @@ static void hand_lid_lift(struct desk_server *server, double vy)
 }
 
 /* Which of the views a thing along the top of the desk is the way to, at a point of the desk: the
- * Control Panel at the back left, the post box at the back right with the letter in its mouth (a
- * little below it), ALL APPS's plate in the corner; -1 none. */
+ * Control Panel, the post box with the letter in its mouth (a little below it) -- at the back left
+ * and the back right as the desk is made, wherever the blueprint has put them -- ALL APPS's plate
+ * in the corner; -1 none. */
 static int top_view_at(struct desk_server *server, double x, double y)
 {
 	int w = server->desk_w, h = server->desk_h;
+	/* (the plate first: between two of them, or before all three -- shell.conf back, 2026-12-22 -- it
+	 * may be where the post box's reach below it goes, and it is nearer the eye) */
+	if (desk_allapps_hit(w, h, x, y)) {
+		return DESK_VIEW_SHELF;
+	}
 	if (desk_console_desk_hit(w, h, x, y, server->drawer_t)) {
 		return DESK_VIEW_CONSOLE;
 	}
@@ -30795,9 +40907,6 @@ static int top_view_at(struct desk_server *server, double x, double y)
 	if (desk_post_desk_hit(w, h, x, y, server->drawer_t)
 		|| desk_post_desk_hit(w, h, x, y - below, server->drawer_t)) {
 		return DESK_VIEW_POST;
-	}
-	if (desk_allapps_hit(w, h, x, y)) {
-		return DESK_VIEW_SHELF;
 	}
 	return -1;
 }
@@ -30826,8 +40935,7 @@ static enum hand_work hand_what_it_does(struct desk_server *server, struct desk_
 		bool on_lid = which == DESK_CC_LID || (server->cc_guard > 0.0005
 			&& desk_console_guard_hit(server->desk_w, server->desk_h, cx, cy, server->cc_guard));
 		/* The four buttons on the lid are the lid too, to a finger pulling it up or down: they
-		 * are most of it, and one set down on them and pulled did nothing (2026-11-20, the owner:
-		 * 蓋の感度が悪い). Tapped, they are still pressed. */
+		 * are most of it, and one set down on them and pulled did nothing (2026-11-20). Tapped, they are still pressed. */
 		double fdx = f->x - server->hand_x0, fdy = f->y - server->hand_y0;
 		bool lid_face = on_lid || (fabs(fdy) > fabs(fdx)
 			&& desk_console_guard_hit(server->desk_w, server->desk_h, cx, cy, server->cc_guard));
@@ -30849,9 +40957,7 @@ static enum hand_work hand_what_it_does(struct desk_server *server, struct desk_
 		hand_drawer_begin(server, f);
 		return HAND_DRAWER;
 	}
-	/* Put down on one of the things along the top of the desk and pulled down (2026-11-12, the
-	 * owner: 項目で上からスライドしても開くように…例：コントロールセンターの部分から上からスライドでも
-	 * 開くように; 右上の紙の部分…も引っ張って出てくるように): a slip under the Control Panel has its
+	/* Put down on one of the things along the top of the desk and pulled down (2026-11-12): a slip under the Control Panel has its
 	 * card come out on the finger; the Control Panel, the post box and the letter in its mouth, and
 	 * ALL APPS's plate, have the look round to them come down on it, one to one, as the drawer
 	 * comes up on it. Anything else they are, as they were: a tap is a click. */
@@ -30873,7 +40979,7 @@ static enum hand_work hand_what_it_does(struct desk_server *server, struct desk_
 	return hand_on_something(server) ? HAND_HOLDS : HAND_SWIPES;
 }
 
-/* A binder's sheets on a finger (2026-11-12, the owner: 本の紙あたりがタッチ感度が変): they hang
+/* A binder's sheets on a finger (2026-11-12): they hang
  * on a ring, and turning one over is swinging it up round the ring and over (binder_angle). So
  * the finger is measured round the ring as well, and the sheet in front goes round as far as
  * the finger has gone round: up and over for the next, and the one gone over comes back down
@@ -30882,7 +40988,7 @@ static enum hand_work hand_what_it_does(struct desk_server *server, struct desk_
  * and a fling of a fifth of a second's worth more: a short stroke turned several.) */
 #define BINDER_TURN_RAD 1.05   /* how far round one sheet goes, turned over (draw.c binder_angle) */
 /* and how much further the sheets go than the finger: one to one asked too much of a hand on a
- * real screen (2026-11-16, the owner: 本棚のタッチ感度が逆にちょっと低すぎる) */
+ * real screen (2026-11-16) */
 #define BINDER_FINGER_GAIN 1.5
 
 /* the way t of a smoothstep goes for y of the way round, back */
@@ -31272,6 +41378,23 @@ static void whole_begins_pick(struct desk_server *server)
 	server->whole_work = WHOLE_PICK;
 }
 
+/* The windows spread out to choose from, and the hand brought back down over them: they go back
+ * as far as it comes (2026-12-17, with the touchpad: the other way is back, as it is for the
+ * looks round). */
+static bool whole_begins_unpick(struct desk_server *server)
+{
+	if (!server->sw_on || !server->sw_shown || server->sw_back || server->sw_held
+		|| locked(server)) {
+		return false;
+	}
+	server->sw_held = true;
+	server->whole_k0 = clampf_d(server->sw_k, 0.0, 1.0);
+	server->sw_hand = server->whole_k0;
+	server->whole_full = server->desk_h * 0.38;
+	server->whole_work = WHOLE_UNPICK;
+	return true;
+}
+
 static void whole_begins_fold(struct desk_server *server, struct desk_toplevel *view)
 {
 	if (view->fullscreen) {
@@ -31337,10 +41460,14 @@ static void whole_begins(struct desk_server *server, const struct desk_touch_sai
 {
 	server->whole_work = WHOLE_NOTHING;
 	server->whole_view = NULL;
+	bool down = fabs(said->dy) > fabs(said->dx);
+	if (said->what == DESK_TOUCH_HAND_SWIPE && down && said->dy > 0.0
+		&& whole_begins_unpick(server)) {
+		return;
+	}
 	if (whole_hand_busy(server)) {
 		return;
 	}
-	bool down = fabs(said->dy) > fabs(said->dx);
 	if (said->what == DESK_TOUCH_HAND_SWIPE && down && said->dy < 0.0) {
 		whole_begins_pick(server);
 		return;
@@ -31349,6 +41476,11 @@ static void whole_begins(struct desk_server *server, const struct desk_touch_sai
 	struct wlr_surface *surface = NULL;
 	struct desk_toplevel *view = view_at(server, said->x, said->y, &surface, &sx, &sy);
 	if (!view || !view->scene_tree || view->unmanaged || view->ua_on) {
+		if (!view && said->what == DESK_TOUCH_HAND_SWIPE && !down && server->conf.desks > 1) {
+			/* the hand across the bare desk: the next pad that way, as a page is turned (the
+			 * paper goes the way the hand does) */
+			desks_go(server, server->desk_now + (said->dx < 0.0 ? 1 : -1), NULL);
+		}
 		return;
 	}
 	server->whole_view = view;
@@ -31403,6 +41535,9 @@ static void whole_moves(struct desk_server *server, const struct desk_touch_said
 		break;
 	case WHOLE_PICK:
 		server->sw_hand = clampf_d(-said->dy / server->whole_full, 0.0, 1.0);
+		break;
+	case WHOLE_UNPICK:
+		server->sw_hand = clampf_d(server->whole_k0 - said->dy / server->whole_full, 0.0, 1.0);
 		break;
 	default:
 		return;
@@ -31526,6 +41661,20 @@ static void whole_lifted(struct desk_server *server, const struct desk_touch_sai
 		}
 		break;
 	}
+	case WHOLE_UNPICK: {
+		double k = clampf_d(server->sw_hand, 0.0, 1.0);
+		server->sw_held = false;
+		server->sw_k = k;
+		if (k - said->vy / server->whole_full * 0.16 < 0.75) {
+			/* back where they lie, from where they have got to */
+			switcher_finish(server, false);
+		} else {
+			/* not far enough: out again */
+			server->sw_at = monotonic_sec() - (1.0 - cbrt(1.0 - k)) * SPREAD_S;
+			server_schedule_frames(server);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -31555,7 +41704,8 @@ static bool finger_on_fold(const struct desk_toplevel *v, double x, double y)
 	double rest, open;
 	curl_sizes(v, &rest, &open);
 	double lx = x - v->scene_tree->node.x, ly = y - v->scene_tree->node.y;
-	double zone = rest * 2.6, dx = v->outer_w - lx, past = curl_past(v);
+	/* (corner_style simple's is curled up already: the corner itself, a little less round it) */
+	double zone = rest * (corner_simple(v) ? 1.9 : 2.6), dx = v->outer_w - lx, past = curl_past(v);
 	return curl_wanted(v) && dx >= -past && dx <= zone && ly >= -past && ly <= zone
 		&& (!v->own_frame || mount_on_fold(v, dx, ly));
 }
@@ -31705,7 +41855,7 @@ static void server_touch_down(struct wl_listener *listener, void *data)
 	}
 	if (said.what == DESK_TOUCH_SIX) {
 		/* six together, both hands down as if on keys: the keyboard on the screen comes up
-		 * (2026-11-11, the owner), not at the door, where the password's own keys come */
+		 * (2026-11-11), not at the door, where the password's own keys come */
 		f->goes = FINGER_WHOLE;
 		for (const struct desk_thing *const *t = desk_things; *t; t++) {
 			if (!strcmp((*t)->name, "keyboard") && (*t)->take_out && !locked(server)
@@ -31782,6 +41932,8 @@ static void hand_sets_off(struct desk_server *server, struct desk_finger *f, uin
 					|| (corner->curl_near && !surface))) {
 				focus_toplevel(corner);
 				server->curl_view = corner;
+				server->curl_fx = server->hand_x0;
+				server->curl_fy = server->hand_y0;
 				server->hand_work = HAND_CURL;
 				return;
 			}
@@ -31903,7 +42055,7 @@ static void server_touch_motion(struct wl_listener *listener, void *data)
 
 /* A finger on one of the Control Panel's buttons that rolled or slid a little as it pressed,
  * further than a tap, into no way of going that does anything there: let go on the same button,
- * not far off, it pressed it, as a finger on a button does (2026-11-20, the owner: タッチ感度が変;
+ * not far off, it pressed it, as a finger on a button does (2026-11-20;
  * the key, upright and narrow, mostly did nothing). The pointer is still where it went down. */
 #define TOUCH_SLID_TAP_PT 24.0
 static bool hand_slid_tap(struct desk_server *server, const struct desk_finger *f)
@@ -32040,6 +42192,289 @@ static void finger_gets_hold(struct desk_toplevel *view)
 		server->hand_edge = false;
 		wlr_cursor_warp_closest(server->cursor, NULL, f->x, f->y);
 		return;
+	}
+}
+
+/* ---- a touchpad's fingers -----------------------------------------------
+ *
+ * (2026-12-17.) A touchpad is not a screen: its
+ * fingers are on nothing, and one of them is the pointer. libinput tells of them only together: so
+ * many going one way, or closing up and opening out (src/pad.c). So the pointer says where the hand
+ * is, and how many fingers there are says what it is:
+ *
+ * three, going the whole hand, over what is under the pointer, as on the screen: up,
+ * the windows are spread out to choose from, and down again, back; down,
+ * the sheet folds; to a side, it is carried with the pointer, and thrown
+ * hard, or let go of well over at a side, it lies on that half; across
+ * the bare desk, the next desk
+ * three or more, closed up, the sheet is screwed up (or put back from opened out, or out
+ * pinching of the whole screen); opened out, it is opened out
+ * four or more, what one finger does over nothing on the screen: up, the drawer comes
+ * going out on them; down, you look up at the bookcase; right, you turn to the
+ * set; left, to the post box; and back the other way
+ * two, pinching the program's, as two fingers on its window are (it zooms, or turns);
+ * and so are fingers held still, and all of it with touchpad_gestures off
+ *
+ * Each as far as the fingers have come, and let go of at the speed they were going. While a hand
+ * is on the screen, the pad does nothing of its own; and at the door, nothing at all.
+ */
+
+/* What the first of them did, for session.log (desk-report shows it); after that nothing, a
+ * touchpad being used all day. */
+static void pad_tell(const struct desk_server *server, const char *what)
+{
+	static int told;
+	if (told < 40) {
+		told++;
+		wlr_log(WLR_INFO, "touchpad: %d fingers, %s%s", server->pad.fingers, what,
+			told == 40 ? " (and no more said)" : "");
+	}
+}
+
+enum pad_goes {
+	PAD_NOWHERE,    /* at the door, the screen just woken, a hand on the screen: nothing */
+	PAD_PROGRAM,    /* told to the program under the pointer, as libinput said it */
+	PAD_WHOLE,      /* the whole hand */
+	PAD_LOOKS,      /* the drawer, and the looks round */
+};
+
+/* Whose fingers that have begun to go somewhere together are. */
+static enum pad_goes pad_whose(struct desk_server *server, uint32_t fingers, bool swipe)
+{
+	server->pen_lately = false;
+	mouse_back(server);
+	if (!input_seen(server, "a touchpad's fingers") || locked(server)) {
+		return PAD_NOWHERE;
+	}
+	if (!server->conf.pad_gestures || fingers < 3) {
+		return PAD_PROGRAM;
+	}
+	if (fingers_on(server) || server->hand_on || server->whole_work != WHOLE_NOTHING
+		|| server->cursor_mode != DESK_CUR_PASSTHROUGH) {
+		return PAD_NOWHERE;
+	}
+	return swipe && fingers >= 4 ? PAD_LOOKS : PAD_WHOLE;
+}
+
+/* Four fingers are what one finger is over nothing on the screen (hand_swipes), wherever the
+ * pointer is: they need no rim to reach the desk past a window opened out over it. As far as
+ * they have come is where the finger would be. */
+static void pad_looks_begin(struct desk_server *server, const struct desk_touch_said *said)
+{
+	struct desk_finger f = { .x = said->x + said->dx, .y = said->y + said->dy };
+	server->hand_work = HAND_DONE;
+	server->hand_x0 = said->x;
+	server->hand_y0 = said->y;
+	server->hand_edge = false;
+	server->look_down = false;
+	if (server->sw_on || server->sw_shown || server->snip_on || card_out(server)
+		|| console_dying(server)) {
+		return;
+	}
+	bool across = fabs(said->dx) > fabs(said->dy);
+	if (server->drawer_t > 0.004) {
+		if (!across) {
+			hand_drawer_begin(server, &f);
+		}
+	} else if (console_up(server)) {
+		if (across && said->dx < 0.0) {
+			hand_look_begin(server, &f, DESK_VIEW_CONSOLE);
+		}
+	} else if (post_up(server)) {
+		if (across && said->dx > 0.0) {
+			hand_look_begin(server, &f, DESK_VIEW_POST);
+		}
+	} else if (shelf_up(server)) {
+		if (!across && said->dy < 0.0) {
+			hand_look_begin(server, &f, DESK_VIEW_SHELF);
+		}
+	} else if (!across && said->dy < 0.0) {
+		hand_drawer_begin(server, &f);
+	} else if (!across) {
+		hand_look_begin(server, &f, DESK_VIEW_SHELF);
+	} else {
+		hand_look_begin(server, &f, said->dx > 0.0 ? DESK_VIEW_CONSOLE : DESK_VIEW_POST);
+	}
+	if (server->hand_work == HAND_DRAWER || server->hand_work == HAND_LOOK) {
+		pad_tell(server, server->hand_work == HAND_DRAWER ? "the drawer"
+			: server->look_held == DESK_VIEW_SHELF + 1 ? "the bookcase"
+			: server->look_held == DESK_VIEW_CONSOLE + 1 ? "the Control Panel" : "the post box");
+	}
+}
+
+static void pad_looks_move(struct desk_server *server, const struct desk_touch_said *said)
+{
+	struct desk_finger f = { .x = said->x + said->dx, .y = said->y + said->dy };
+	if (server->hand_work == HAND_DRAWER) {
+		hand_drawer_move(server, &f);
+	} else if (server->hand_work == HAND_LOOK) {
+		hand_look_move(server, &f);
+	}
+}
+
+/* What the fingers have done, said as a hand: begun, and going on. */
+static void pad_said(struct desk_server *server, const struct desk_touch_said *said)
+{
+	if (said->what == DESK_TOUCH_NOTHING) {
+		return;
+	}
+	if (server->pad_goes == PAD_WHOLE) {
+		if (said->what != DESK_TOUCH_HAND_MOVES) {
+			whole_begins(server, said);
+			static const char *const work[] = { "nothing", "a fold", "opening out", "screwing up",
+				"closing", "carrying", "spreading out", "putting back" };
+			pad_tell(server, work[server->whole_work]);
+		}
+		whole_moves(server, said);
+	} else if (server->pad_goes == PAD_LOOKS) {
+		if (said->what != DESK_TOUCH_HAND_MOVES) {
+			pad_looks_begin(server, said);
+		}
+		pad_looks_move(server, said);
+	}
+}
+
+/* Lifted, or taken for something else: let go of, at the speed they were going. */
+static void pad_lifted(struct desk_server *server, bool cancelled, uint32_t time)
+{
+	struct desk_touch_said said = desk_pad_end(&server->pad, cancelled, hand_sec());
+	enum pad_goes goes = (enum pad_goes)server->pad_goes;
+	server->pad_goes = PAD_NOWHERE;
+	if (said.what != DESK_TOUCH_HAND_LIFTED) {
+		return;
+	}
+	if (goes == PAD_WHOLE) {
+		whole_lifted(server, &said);
+	} else if (goes == PAD_LOOKS) {
+		hand_lifted(server, said.vx, said.vy);
+		server->hand_work = HAND_DONE;
+	}
+	/* what is under the pointer now is told it is */
+	process_cursor_motion(server, time);
+}
+
+/* One begun before that was never said to have ended (a touchpad taken away with fingers on it):
+ * let go of, going nowhere, before anything else begins. */
+static void pad_forget(struct desk_server *server, uint32_t time)
+{
+	if (server->pad_goes == PAD_PROGRAM) {
+		if (server->pad_was == DESK_PAD_PINCH) {
+			wlr_pointer_gestures_v1_send_pinch_end(server->gestures, server->seat, time, true);
+		} else {
+			wlr_pointer_gestures_v1_send_swipe_end(server->gestures, server->seat, time, true);
+		}
+		server->pad_goes = PAD_NOWHERE;
+	} else if (server->pad_goes != PAD_NOWHERE) {
+		pad_lifted(server, true, time);
+	}
+}
+
+static void server_pad_swipe_begin(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_swipe_begin);
+	struct wlr_pointer_swipe_begin_event *e = data;
+	pad_forget(server, e->time_msec);
+	server->pad_dev = &e->pointer->base;
+	server->pad_was = DESK_PAD_SWIPE;
+	server->pad_goes = pad_whose(server, e->fingers, true);
+	if (server->pad_goes == PAD_PROGRAM) {
+		wlr_pointer_gestures_v1_send_swipe_begin(server->gestures, server->seat, e->time_msec,
+			e->fingers);
+	} else if (server->pad_goes != PAD_NOWHERE) {
+		desk_pad_begin(&server->pad, DESK_PAD_SWIPE, (int)e->fingers, server->cursor->x,
+			server->cursor->y, hand_sec());
+	}
+}
+
+static void server_pad_swipe_update(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_swipe_update);
+	struct wlr_pointer_swipe_update_event *e = data;
+	if (server->pad_goes == PAD_PROGRAM) {
+		wlr_pointer_gestures_v1_send_swipe_update(server->gestures, server->seat, e->time_msec,
+			e->dx, e->dy);
+	} else if (server->pad_goes != PAD_NOWHERE) {
+		struct desk_touch_said said = desk_pad_update(&server->pad, e->dx, e->dy, 1.0, hand_sec(),
+			desk_ui_scale());
+		pad_said(server, &said);
+	}
+}
+
+static void server_pad_swipe_end(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_swipe_end);
+	struct wlr_pointer_swipe_end_event *e = data;
+	if (server->pad_goes == PAD_PROGRAM) {
+		wlr_pointer_gestures_v1_send_swipe_end(server->gestures, server->seat, e->time_msec,
+			e->cancelled);
+		server->pad_goes = PAD_NOWHERE;
+	} else {
+		pad_lifted(server, e->cancelled, e->time_msec);
+	}
+}
+
+static void server_pad_pinch_begin(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_pinch_begin);
+	struct wlr_pointer_pinch_begin_event *e = data;
+	pad_forget(server, e->time_msec);
+	server->pad_dev = &e->pointer->base;
+	server->pad_was = DESK_PAD_PINCH;
+	server->pad_goes = pad_whose(server, e->fingers, false);
+	if (server->pad_goes == PAD_PROGRAM) {
+		wlr_pointer_gestures_v1_send_pinch_begin(server->gestures, server->seat, e->time_msec,
+			e->fingers);
+	} else if (server->pad_goes != PAD_NOWHERE) {
+		desk_pad_begin(&server->pad, DESK_PAD_PINCH, (int)e->fingers, server->cursor->x,
+			server->cursor->y, hand_sec());
+	}
+}
+
+static void server_pad_pinch_update(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_pinch_update);
+	struct wlr_pointer_pinch_update_event *e = data;
+	if (server->pad_goes == PAD_PROGRAM) {
+		wlr_pointer_gestures_v1_send_pinch_update(server->gestures, server->seat, e->time_msec,
+			e->dx, e->dy, e->scale, e->rotation);
+	} else if (server->pad_goes != PAD_NOWHERE) {
+		struct desk_touch_said said = desk_pad_update(&server->pad, e->dx, e->dy, e->scale,
+			hand_sec(), desk_ui_scale());
+		pad_said(server, &said);
+	}
+}
+
+static void server_pad_pinch_end(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_pinch_end);
+	struct wlr_pointer_pinch_end_event *e = data;
+	if (server->pad_goes == PAD_PROGRAM) {
+		wlr_pointer_gestures_v1_send_pinch_end(server->gestures, server->seat, e->time_msec,
+			e->cancelled);
+		server->pad_goes = PAD_NOWHERE;
+	} else {
+		pad_lifted(server, e->cancelled, e->time_msec);
+	}
+}
+
+/* Fingers held still on the pad are the program's: it stops what it was scrolling. */
+static void server_pad_hold_begin(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_hold_begin);
+	struct wlr_pointer_hold_begin_event *e = data;
+	if (!locked(server)) {
+		wlr_pointer_gestures_v1_send_hold_begin(server->gestures, server->seat, e->time_msec,
+			e->fingers);
+	}
+}
+
+static void server_pad_hold_end(struct wl_listener *listener, void *data)
+{
+	struct desk_server *server = wl_container_of(listener, server, pad_hold_end);
+	struct wlr_pointer_hold_end_event *e = data;
+	if (!locked(server)) {
+		wlr_pointer_gestures_v1_send_hold_end(server->gestures, server->seat, e->time_msec,
+			e->cancelled);
 	}
 }
 
@@ -32880,6 +43315,11 @@ struct wlr_scene_tree *desk_on_desk(const struct desk_server *server)
 	return server->layer_mat;
 }
 
+struct wlr_scene_tree *desk_tabs_layer(const struct desk_server *server)
+{
+	return server->layer_tabs;
+}
+
 void desk_hand_shape(struct desk_server *server, const char *name)
 {
 	cursor_image(server, name);
@@ -33064,19 +43504,32 @@ static void paper_press(struct desk_server *server, struct wlr_pointer_button_ev
 		double cx = lx - (toplevel->outer_w - toplevel->curl_box);
 		double rest, open;
 		curl_sizes(toplevel, &rest, &open);
-		double zone = rest * 2.6, dx = toplevel->outer_w - lx, past = curl_past(toplevel);
-		bool on_fold = !toplevel->curl_near && dx >= -past && dx <= zone && ly >= -past && ly <= zone
-			&& (!toplevel->own_frame || mount_on_fold(toplevel, dx, ly));
+		/* (corner_style simple's is curled up already: the corner itself, a little less round it) */
+		double zone = rest * (corner_simple(toplevel) ? 1.9 : 2.6), dx = toplevel->outer_w - lx;
+		double past = curl_past(toplevel);
+		bool on_fold = !toplevel->curl_near && dx >= -past && dx <= zone && ly >= -past
+			&& ly <= zone && (!toplevel->own_frame || mount_on_fold(toplevel, dx, ly));
+		/* corner_style simple: the marks printed on the heading, pressed at once -- the corner
+		 * turns the way the mark goes, from where it is */
+		if (!on_fold && !toplevel->curl_near && head_marks_wanted(toplevel, toplevel->outer_w)) {
+			int item = desk_heading_marks_hit(toplevel->outer_w, head_clear(toplevel), lx, ly);
+			if (item >= 0) {
+				if (event->button == BTN_LEFT && toplevel->curl_act < 0 && curl_wanted(toplevel)) {
+					curl_press(toplevel, item);
+				}
+				return;
+			}
+		}
 		if (toplevel->curl && toplevel->curl->node.enabled
 			&& (on_fold || desk_curl_contains(toplevel->curl_box, toplevel->curl_s, cx, ly))) {
-			if (!toplevel->curl_near) {
+			int item = curl_item_under(toplevel, open, cx, ly);
+			if (!toplevel->curl_near && item < 0) {
 				/* down: this click only turns it up */
-				if (event->button == BTN_LEFT) {
+				if (event->button == BTN_LEFT && toplevel->curl_act < 0) {
 					curl_turn_up(toplevel);
 				}
 				return;
 			}
-			int item = desk_curl_hit(toplevel->curl_box, toplevel->curl_s, open, cx, ly);
 			if (item >= 0 && event->button == BTN_LEFT && toplevel->curl_act < 0) {
 				curl_press(toplevel, item);
 			}
@@ -33159,6 +43612,10 @@ static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_eve
 			|| event->orientation != WL_POINTER_AXIS_VERTICAL_SCROLL) {
 			return;
 		}
+		/* (the switchboard's card, out, has the wheel first: along its row) */
+		if (ccd_axis(server, event)) {
+			return;
+		}
 		int which = desk_console_hit_lid(server->desk_w, server->desk_h,
 			server->cursor->x, server->cursor->y, server->cc_guard);
 		if (which != DESK_CC_VOL && which != DESK_CC_BRIGHT
@@ -33224,6 +43681,37 @@ static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_eve
 			}
 			return;
 		}
+		/* over a list in the binder with more in it than shows: the list turned on, a note a notch
+		 * (2026-12-16, #33); a list with nothing more that way, the calendar's page as before */
+		if (agd_up(server) && d != 0.0
+			&& agd_hit_at(server, server->cursor->x, server->cursor->y, &rarg) != DESK_AGENDA_HIT_NONE) {
+			double r[4];
+			agd_rect(server, r);
+			struct desk_agenda_look lk;
+			agd_look(server, &lk);
+			double lx = server->cursor->x - r[0], ly = server->cursor->y - r[1];
+			desk_agenda_unturn(r[2], r[3], &lk, &lx, &ly);
+			struct desk_agenda_look probe = lk;
+			if (desk_agenda_scroll(r[2], r[3], &probe, lx, ly, d > 0.0 ? 1 : -1)) {
+				server->agd_scroll += d;
+				int dir = 0;
+				if (server->agd_scroll >= DESK_NOTCH) {
+					server->agd_scroll = 0.0;
+					dir = 1;
+				} else if (server->agd_scroll <= -DESK_NOTCH) {
+					server->agd_scroll = 0.0;
+					dir = -1;
+				}
+				if (dir && desk_agenda_scroll(r[2], r[3], &lk, lx, ly, dir)) {
+					server->agd_first[0] = lk.first[0];
+					server->agd_first[1] = lk.first[1];
+					desk_sound_play(DESK_SND_PAGE_TURN, agd_pan(server), 0.25, 1.4);
+					paint_agenda(server);
+					server_schedule_frames(server);
+				}
+				return;
+			}
+		}
 		server->cal_scroll += d;
 		while (server->cal_scroll >= DESK_NOTCH) {
 			server->cal_scroll -= DESK_NOTCH;
@@ -33246,7 +43734,7 @@ static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_eve
 		/* A book's leaf is a spread, a whole two pages of the index: a finger (on a touchpad, or
 		 * on the screen, which comes here as one) goes further for one than for a sheet of a
 		 * binder, and turns one a stroke; a wheel, a leaf a notch, three at most at a time
-		 * (owner 2026-11-10: 本の感度が強い). */
+		 * (2026-11-10). */
 		bool book = server->shelf_binder == DESK_SHELF_BOOK;
 		bool finger = event->source == WL_POINTER_AXIS_SOURCE_FINGER
 			|| event->source == WL_POINTER_AXIS_SOURCE_CONTINUOUS;
@@ -33288,6 +43776,24 @@ static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_eve
 		binder_riffle(server, step > 0 ? 1 : -1);
 		return;
 	}
+	if (games_up(server)) {
+		double gd = event->delta;
+		if (gd == 0.0 && event->delta_discrete != 0) {
+			gd = (double)event->delta_discrete / 120.0 * 15.0;
+		}
+		if (server->gs_mode == GS_ADD && event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL && gd != 0.0) {
+			/* the sheet of programs, three rows a notch */
+			int rows = desk_gs_pick_rows(server->desk_w, server->desk_h);
+			int top = server->gs_pick_n - rows > 0 ? server->gs_pick_n - rows : 0;
+			int sc = server->gs_pick_scroll + (gd > 0 ? 3 : -3);
+			server->gs_pick_scroll = sc < 0 ? 0 : sc > top ? top : sc;
+			server->gs_pick_hover = desk_gs_pick_at(server->desk_w, server->desk_h, server->gs_pick_n,
+				server->gs_pick_scroll, server->cursor->x, server->cursor->y);
+			paint_games(server);
+			server_schedule_frames(server);
+		}
+		return;
+	}
 	if (shelf_up(server)) {
 		return;
 	}
@@ -33300,6 +43806,9 @@ static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_eve
 		double d = event->delta;
 		if (d == 0.0 && event->delta_discrete != 0) {
 			d = (double)event->delta_discrete / 120.0 * 15.0;
+		}
+		if (pbr_axis(server, d)) {
+			return;   /* the letter before or after, read in the same place */
 		}
 		server->pb_scroll += d;
 		int step = 0;
@@ -33332,6 +43841,8 @@ static void server_cursor_axis(struct wl_listener *listener, void *data)
 {
 	struct desk_server *server = wl_container_of(listener, server, cursor_axis);
 	server->pen_lately = false;
+	server->super_tap_spoilt = server->super_tap_spoilt || server->super_tap_key;
+	kcard_down(server);
 	mouse_back(server);
 	pointer_axis(server, data);
 }
@@ -33408,7 +43919,7 @@ static void desk_follow(struct desk_server *server)
 	int ddy = dy + lift - server->desk_dy - server->win_dy;
 	struct desk_toplevel *view;
 	wl_list_for_each(view, &server->toplevels, link) {
-		if (view->scene_tree && view->scene_tree->node.parent == server->layer_win
+		if (view->scene_tree && in_win_layer(server, &view->scene_tree->node)
 			&& screen_is_side(server, view_screen(view))) {
 			struct wlr_scene_node *node = &view->scene_tree->node;
 			wlr_scene_node_set_position(node, node->x - ddx, node->y - ddy);
@@ -33453,14 +43964,14 @@ static void desk_follow(struct desk_server *server)
 		}
 	}
 	struct wlr_scene_tree *paper[] = {
-		server->layer_scars, server->layer_folded, server->layer_win, server->layer_xover,
-		server->layer_parked,
+		server->layer_scars, server->layer_xover, server->layer_parked,
 	};
 	for (size_t i = 0; i < sizeof paper / sizeof paper[0]; i++) {
 		if (paper[i]) {
 			wlr_scene_node_set_position(&paper[i]->node, dx, dy + lift);
 		}
 	}
+	desks_place(server);
 }
 
 /* What moves, moved on a frame: the paper and everything else on the
@@ -33474,6 +43985,7 @@ static void output_frame_work(struct desk_server *server)
 		}
 	}
 	switcher_tick(server);
+	desks_tick(server);
 	snip_tick(server);
 	paper_tick(server);
 	curls_tick(server);
@@ -33488,7 +44000,9 @@ static void output_frame_work(struct desk_server *server)
 	looks_tick(server);
 	shelf_tick(server);
 	console_tick(server);
+	ccd_tick(server);
 	post_tick(server);
+	games_tick(server);
 	binder_tick(server);
 	cal_tick(server);
 	memo_tick(server);
@@ -33509,6 +44023,11 @@ static void output_frame_work(struct desk_server *server)
 	desk_follow(server);
 	clock_tick_frame(server);
 	slips_tick_frame(server);
+	kcard_tick(server);
+	quiet_publish(server);
+	pb_tag_tick(server);
+	pbr_tick(server);
+	level_tick(server);
 }
 
 /* A screen's frame gone out: Print's picture of it, if one was asked for
@@ -33524,6 +44043,76 @@ static void output_commit(struct wl_listener *listener, void *data)
 	output->snip_want = false;
 	snip_still_take(output->server, output->wlr_output, ev->state->buffer);
 	snip_still_landed(output->server);
+}
+
+/* ---- what was slow, in the log (2026-12-17) ----
+ *
+ * A frame of the desk's own work longer than the screen's refresh is a
+ * stutter anybody sees. DESK_PROFILE says so frame by frame, but nobody
+ * starts a session from the login screen with it: so for the things found
+ * slow on a laptop -- the door, the calendar, a binder or the book of every
+ * program, the turn to the bookcase -- each stretch of frames of one of them
+ * that was slow is a line in the log (desk-report shows it), thirty a
+ * session at most: how many frames in how long, and a frame's work (the
+ * desk's drawing and the scene put together and handed over) on average
+ * and at the worst. */
+#define SLOW_SAID_MAX 30
+
+static const char *frame_what(const struct desk_server *server)
+{
+	if (locked(server)) {
+		return "the door";
+	}
+	if (cal_up(server) && (server->cal_moving || server->cal_turn
+			|| server->cal_to_view != server->cal_view)) {
+		return "the calendar";
+	}
+	if (server->binder_moving || server->binder_pos_moving) {
+		return server->shelf_binder == DESK_SHELF_BOOK ? "the book of every program" : "a binder";
+	}
+	if (server->shelf_moving) {
+		return "the turn to the bookcase";
+	}
+	return NULL;
+}
+
+static void slow_flush(struct desk_server *server)
+{
+	static const char *const LEVEL[DESK_GFX_COUNT] = { "2D", "Low", "Medium", "High", "Ultra" };
+	double avg = server->slow_n > 0 ? server->slow_sum / server->slow_n : 0.0;
+	if (server->slow_what && server->slow_n >= 8 && server->slow_said < SLOW_SAID_MAX
+		&& (avg > 1000.0 / 60.0 || server->slow_worst > 50.0)) {
+		double span = server->slow_last - server->slow_first;
+		server->slow_said++;
+		wlr_log(WLR_INFO, "slow: %s: %d frames in %.2f s (%.0f a second); a frame's work %.1f ms "
+			"on average, %.1f at the worst, %d over a 30th of a second (graphics %s, the desk's "
+			"screen %dx%d)", server->slow_what, server->slow_n, span,
+			span > 0.0 ? (server->slow_n - 1) / span : 0.0, avg, server->slow_worst,
+			server->slow_over, LEVEL[desk_gfx_level()], server->desk_w, server->desk_h);
+	}
+	server->slow_what = NULL;
+	server->slow_n = server->slow_over = 0;
+	server->slow_sum = server->slow_worst = 0.0;
+}
+
+/* a frame of the desk's screen whose work began at t0 and was done at t1 */
+static void slow_note(struct desk_server *server, double t0, double t1)
+{
+	const char *what = frame_what(server);
+	if (what != server->slow_what || (what && t0 - server->slow_last > 0.25)) {
+		slow_flush(server);
+		server->slow_what = what;
+		server->slow_first = t0;
+	}
+	if (!what) {
+		return;
+	}
+	double ms = (t1 - t0) * 1000.0;
+	server->slow_n++;
+	server->slow_sum += ms;
+	server->slow_worst = fmax(server->slow_worst, ms);
+	server->slow_over += ms > 1000.0 / 30.0;
+	server->slow_last = t0;
 }
 
 static void output_frame(struct wl_listener *listener, void *data)
@@ -33545,14 +44134,33 @@ static void output_frame(struct wl_listener *listener, void *data)
 	double f0 = g_prof.on ? real_sec() : 0.0;
 	double c0 = g_trace.f ? thread_cpu_sec() : 0.0;
 	/* What moves is moved once a frame, on the desk's screen's frames --
-	 * or another's, if the desk's has not had one for most of a frame --
-	 * not once for every screen there is. */
-	double tick_now = monotonic_sec();
-	bool tick = output->wlr_output == first_output(output->server)
-		|| tick_now - output->server->ticked_at > 0.012;
+	 * or, while the desk's has had none for a frame and a half of its own
+	 * (gone dark, turned off), on another's -- not once for every screen
+	 * there is. Counted on the wall clock from when the desk's last frame
+	 * and the last frame's work were done, not when they began: counted
+	 * from the beginning, on the desk's own clock (12 ms of it, which in 2D
+	 * is a tenth of a millisecond), a frame of the desk's that took longer
+	 * than that had the other screen's frame behind it do all of its work
+	 * again -- a second book, calendar or door drawn and never shown, and
+	 * the frame rate halved just where it was already low (2026-12-17: a
+ * ZenBook Duo has two screens). */
+	struct desk_server *srv = output->server;
+	struct wlr_output *desk_out = first_output(srv);
+	bool on_desk = output->wlr_output == desk_out;
+	double tick_now = real_sec();
+	int desk_mhz = desk_out && desk_out->refresh > 0 ? desk_out->refresh : 60000;
+	int own_mhz = output->wlr_output->refresh > 0 ? output->wlr_output->refresh : 60000;
+	bool tick = on_desk || (tick_now - srv->desk_frame_at > 1.5 * 1000.0 / desk_mhz
+		&& tick_now - srv->ticked_at > 0.5 * 1000.0 / own_mhz);
+	double work0 = tick_now;
 	if (tick) {
-		output->server->ticked_at = tick_now;
-		output_frame_work(output->server);
+		/* (under a game, the desk's own rests: play_frame_work) */
+		if (srv->play_rest) {
+			play_frame_work(srv);
+		} else {
+			output_frame_work(srv);
+		}
+		srv->ticked_at = real_sec();
 	}
 	double f1 = g_prof.on ? real_sec() : 0.0;
 	double c1 = g_trace.f ? thread_cpu_sec() : 0.0;
@@ -33560,12 +44168,20 @@ static void output_frame(struct wl_listener *listener, void *data)
 		rec_output_commit(output->server, scene_output);
 	} else if (output->gamma_dirty) {
 		night_commit(output, scene_output);
+	} else if (output->server->playing && output->wlr_output == output->server->play_out) {
+		play_commit(output, scene_output);
 	} else {
 		wlr_scene_output_commit(scene_output, NULL);
 	}
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);
+	if (on_desk) {
+		srv->desk_frame_at = real_sec();
+	}
+	if (tick) {
+		slow_note(srv, work0, real_sec());
+	}
 	if (!output->server->first_frame_logged) {
 		output->server->first_frame_logged = true;
 		wlr_log(WLR_INFO, "the first frame (%.2f s)", real_sec() - g_start_real);
@@ -33871,6 +44487,41 @@ static void nested_name(struct desk_server *server, struct wlr_output *out)
 #endif
 }
 
+/* What a screen tells a display tool it is. wlroots writes that from the
+ * screen's make, model and serial, and writes the ones a screen did not
+ * give as "(null)": a screen without an EDID -- a virtual machine's, an
+ * old projector behind a switch -- came up in the display tool as
+ * "(null) (null) (Virtual-1)". The words that are there, then, and the
+ * connector alone when there are none. What the screen is known by in
+ * displays.conf (disp_name) does not change: it never looked at this. */
+static void output_describe(struct wlr_output *out)
+{
+	const char *d = out->description;
+	if (!d || !strstr(d, "(null)")) {
+		return;
+	}
+	char buf[160];
+	size_t n = 0;
+	for (const char *p = d; *p && n + 1 < sizeof buf;) {
+		if (!strncmp(p, "(null)", 6)) {
+			for (p += 6; *p == ' '; p++) {
+			}
+			continue;
+		}
+		buf[n++] = *p++;
+	}
+	while (n && buf[n - 1] == ' ') {
+		n--;
+	}
+	buf[n] = '\0';
+	/* nothing but the connector in its brackets: the connector */
+	if (n >= 3 && buf[0] == '(' && buf[n - 1] == ')' && !memchr(buf + 1, '(', n - 2)) {
+		memmove(buf, buf + 1, n - 2);
+		buf[n - 2] = '\0';
+	}
+	wlr_output_set_description(out, buf[0] ? buf : out->name);
+}
+
 /* Pixels to a point, the way a Mac has it: 1 on an ordinary screen, 2 on a
  * Retina one. DESK_SCALE says so outright; otherwise it is the screen's
  * density against 96 dots to the inch, in quarters, and 1 below one and a
@@ -33943,6 +44594,7 @@ static void server_new_output(struct wl_listener *listener, void *data)
 		wlr_output_state_finish(&state);
 	}
 	nested_name(server, wlr_output);
+	output_describe(wlr_output);
 
 	struct desk_output *output = calloc(1, sizeof(*output));
 	output->wlr_output = wlr_output;
@@ -34092,6 +44744,23 @@ static void ime_window_place(struct desk_toplevel *view)
 	wlr_scene_node_set_position(&view->scene_tree->node, x - g.x, y - g.y);
 }
 
+/* The last window of its program gone: a program that keeps itself running, out of sight, is put
+ * to rest when it is doing nothing (rest.c; 2026-12-20). */
+static void rest_after_unmap(struct desk_server *server, const struct desk_toplevel *gone)
+{
+	const char *app_id = gone->xdg_toplevel ? gone->xdg_toplevel->app_id : NULL;
+	if (!app_id || !*app_id) {
+		return;
+	}
+	const struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->xdg_toplevel && v->xdg_toplevel->app_id && !strcmp(v->xdg_toplevel->app_id, app_id)) {
+			return;
+		}
+	}
+	desk_rest_went(app_id);
+}
+
 static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 {
 	struct desk_toplevel *toplevel = wl_container_of(listener, toplevel, map);
@@ -34102,14 +44771,25 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 		wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
 		return;
 	}
+	if (!view_here(toplevel->server, toplevel)) {
+		/* made while another pad was on the desk: it comes up on this one */
+		view_to_desk(toplevel, toplevel->server->desk_now);
+	}
 	wl_list_insert(&toplevel->server->toplevels, &toplevel->link);
+	/* (a program put to rest when its window closed stays, now that it has one again) */
+	desk_rest_came(toplevel->xdg_toplevel->app_id);
 	/* onto the sheet taken out of a binder for it, or the next place down */
 	struct desk_base *b = toplevel->xdg_toplevel->parent ? NULL
 		: base_claim(toplevel->server, toplevel);
-	int x, y;
+	int x, y, pw, ph;
+	bool pmax = false, pwhere = false;
+	bool placed = !b && place_for(toplevel, &x, &y, &pw, &ph, &pmax, &pwhere) && pwhere;
 	if (b) {
 		x = b->x;
 		y = b->y;
+	} else if (placed) {
+		/* where its program's window was left (2026-12-16) */
+		wlr_log(WLR_INFO, "places: %s back where it was left, %d,%d", view_title(toplevel), x, y);
 	} else {
 		cascade_next(toplevel->server, &x, &y);
 	}
@@ -34129,13 +44809,14 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 	/* asked to be opened out, or for the whole screen, before it was up --
 	 * a game made on the whole screen: too early to be done then
 	 * (xdg_toplevel_request_*), so now; opened out first, as for X */
-	if (toplevel->xdg_toplevel->requested.maximized) {
+	if (toplevel->xdg_toplevel->requested.maximized || (placed && pmax && !toplevel->maximized)) {
 		view_toggle_max_now(toplevel);
 	}
 	if (toplevel->xdg_toplevel->requested.fullscreen) {
 		view_set_fullscreen(toplevel, true);
 	}
 	view_fit_on_screen(toplevel);
+	games_window_came(toplevel->server, toplevel);
 	wlr_log(WLR_INFO, "a window comes onto the desk: %s (%s) at %d,%d, %dx%d, %s%s",
 		view_title(toplevel), toplevel->xdg_toplevel->app_id ? toplevel->xdg_toplevel->app_id : "-",
 		toplevel->scene_tree->node.x, toplevel->scene_tree->node.y,
@@ -34151,6 +44832,8 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	fingers_forget_view(toplevel);
 	(void)data;
 	struct desk_server *server = toplevel->server;
+	places_note(toplevel);
+	games_window_went(server, toplevel);
 	if (toplevel->ime_popup) {
 		wlr_scene_node_set_enabled(&toplevel->scene_tree->node, false);
 		if (server->seat->keyboard_state.focused_surface == view_surface(toplevel)) {
@@ -34167,12 +44850,19 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 		reset_cursor_mode(server);
 	}
 	switcher_forget(server, toplevel);
+	if (server->desk_carry == toplevel) {
+		server->desk_carry = NULL;
+	}
+	if (server->snip_copy == toplevel) {
+		server->snip_copy = NULL;   /* (the photocopy of it given up: snip_tick) */
+	}
 	termites_forget_view(server, toplevel);
 	sheet_cleanup(toplevel->server, &toplevel->sheet);
 	wl_list_remove(&toplevel->link);
+	rest_after_unmap(server, toplevel);
 	if (toplevel->fullscreen) {
 		toplevel->fullscreen = false;
-		wlr_scene_node_reparent(&toplevel->scene_tree->node, server->layer_win);
+		wlr_scene_node_reparent(&toplevel->scene_tree->node, server->win_desk[toplevel->desk]);
 		fullscreen_layer_order(server);
 	}
 	/* the frame and the shadow are ours, not the client's: they go off
@@ -34222,6 +44912,15 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
 		int ow, oh;
 		const struct desk_thing *thing = thing_coming(toplevel);
 		window_offer(toplevel->server, &ow, &oh, thing);
+		/* or the size its program's window was left at (2026-12-16), as much as there is room for */
+		int px, py, pw, ph;
+		bool pmax, pwhere;
+		if (!thing && place_for(toplevel, &px, &py, &pw, &ph, &pmax, &pwhere)) {
+			int bw, bh;
+			window_room(toplevel->server, &bw, &bh);
+			ow = pw < bw ? pw : bw;
+			oh = ph < bh ? ph : bh;
+		}
 		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, ow, oh);
 		/* and the most there is room for, for a program that sizes itself (xdg_wm_base 4) */
 		if (wl_resource_get_version(toplevel->xdg_toplevel->resource)
@@ -34353,6 +45052,7 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data)
 	toplevel->server = server;
 	view_curl_reset(toplevel);
 	toplevel->xdg_toplevel = xdg_toplevel;
+	toplevel->desk = server->desk_now;
 	toplevel->scene_tree = wlr_scene_tree_create(server->layer_win);
 	toplevel->scene_tree->node.data = toplevel;
 	/* shown at map, when it has somewhere to be */
@@ -34743,9 +45443,16 @@ static void xview_place(struct desk_toplevel *view)
 		y = wa.y + (wa.height - h) / 2;
 	} else {
 		struct desk_base *base = base_claim(server, view);
+		int px, py, pw, ph;
+		bool pmax, pwhere;
 		if (base) {
 			x = base->x;
 			y = base->y;
+		} else if (place_for(view, &px, &py, &pw, &ph, &pmax, &pwhere) && pwhere) {
+			/* where its program's window was left (2026-12-16); its size is its own */
+			x = px;
+			y = py;
+			wlr_log(WLR_INFO, "places: %s back where it was left, %d,%d", xs->class ? xs->class : "-", x, y);
 		} else {
 			cascade_next(server, &x, &y);
 		}
@@ -34799,6 +45506,7 @@ static void xview_map(struct wl_listener *listener, void *data)
 		return;
 	}
 	view_frame_init(view);
+	view->desk = server->desk_now;
 	view->scene_tree = wlr_scene_tree_create(server->layer_win);
 	view->scene_tree->node.data = view;
 	view->surface_tree = wlr_scene_subsurface_tree_create(view->scene_tree, xs->surface);
@@ -34821,6 +45529,7 @@ static void xview_map(struct wl_listener *listener, void *data)
 		focus_toplevel(view);
 	}
 	base_after_map(server, view);
+	games_window_came(server, view);
 	wlr_log(WLR_INFO, "an X11 window comes onto the desk: %s (%s) at %d,%d, %dx%d%s",
 		view_title(view), xs->class ? xs->class : "-",
 		view->scene_tree->node.x, view->scene_tree->node.y, view->outer_w, view->outer_h,
@@ -34836,6 +45545,8 @@ static void xview_unmap_now(struct desk_toplevel *view)
 	if (!view->scene_tree) {
 		return;
 	}
+	places_note(view);
+	games_window_went(server, view);
 	struct wlr_surface *s = view->xsurface->surface;
 	bool had_keys = s && server->seat->keyboard_state.focused_surface == s;
 	if (!view->unmanaged) {
@@ -34847,6 +45558,12 @@ static void xview_unmap_now(struct desk_toplevel *view)
 			reset_cursor_mode(server);
 		}
 		switcher_forget(server, view);
+		if (server->desk_carry == view) {
+			server->desk_carry = NULL;
+		}
+		if (server->snip_copy == view) {
+			server->snip_copy = NULL;   /* (the photocopy of it given up: snip_tick) */
+		}
 		termites_forget_view(server, view);
 		sheet_cleanup(view->server, &view->sheet);
 		wl_list_remove(&view->link);
@@ -34855,6 +45572,12 @@ static void xview_unmap_now(struct desk_toplevel *view)
 	view->scene_tree = NULL;
 	view->surface_tree = NULL;
 	view->chrome = NULL;
+	/* (its paperweight went with it, and is not on it when it comes back; nor the flag, which was
+	 * its node too) */
+	view->weight = NULL;
+	view->pinned = false;
+	view->flag = NULL;
+	view->flag_at = 0.0;
 	view_curl_reset(view);
 	memset(&view->shadow, 0, sizeof view->shadow);
 	view->chrome_key = 0;
@@ -35412,7 +46135,9 @@ static void usage(const char *argv0)
 		"  Super+F         whole screen / back\n"
 		"  Super+Left/Right  left / right half of the screen, again: back\n"
 		"  Super+D         open / close drawer\n"
-		"  Super+M         fold / unfold paper\n", argv0);
+		"  Super+M         fold / unfold paper\n"
+		"  Super (alone)   the bookcase, as Super+A\n"
+		"  (shell.conf's shortcut.<action> moves them: docs/CONFIGURATION.md)\n", argv0);
 }
 
 /* Only one of us.
@@ -35622,6 +46347,7 @@ int main(int argc, char **argv)
 	server.clk.pressed = -1;
 	server.clk.media_hot = -1;
 	server.clk.media_down = -1;
+	server.clk.timer_set = server.clk.timer_left = 5 * 60;
 	server.slp.hot_entry = -1;
 	/* The desk starts as a desk, with the drawer pushed in.
 	 *
@@ -35753,7 +46479,7 @@ int main(int argc, char **argv)
 	wlr_data_control_manager_v1_create(server.wl_display);
 	/* so grim, and anything else that screenshots, can see the output --
 	 * xdg-output as well, or the capture comes out zero sized */
-	wlr_screencopy_manager_v1_create(server.wl_display);
+	server.screencopy = wlr_screencopy_manager_v1_create(server.wl_display);
 	/* what the programs a desktop comes with take for granted: a program
 	 * asking for its window to come to the front (a link opened from mail,
 	 * a second start of a program that is already running), video scaled
@@ -35795,6 +46521,9 @@ int main(int argc, char **argv)
 		wl_signal_add(&inhibit->events.new_inhibitor, &server.new_idle_hold);
 	}
 	server.idle_notifier = wlr_idle_notifier_v1_create(server.wl_display);
+	/* a game may ask for its frames to go up at once, torn rather than late
+	 * (play_commit; Shell Settings' games_tearing) */
+	server.tearing = wlr_tearing_control_manager_v1_create(server.wl_display, 1);
 
 	wl_list_init(&server.outputs);
 	server.new_output.notify = server_new_output;
@@ -35804,12 +46533,29 @@ int main(int argc, char **argv)
 	server.scene_layout = wlr_scene_attach_output_layout(server.scene, server.output_layout);
 	server.layer_side = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_bg = wlr_scene_tree_create(&server.scene->tree);
+	/* the row of desks going by, while it does (desks_tick): over the room, under what stands
+	 * along the back and over the desk */
+	server.layer_slide = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_desk = wlr_scene_tree_create(&server.scene->tree);
 	/* termites' marks in the wood: on the desk, under the paper on it */
 	server.layer_scars = wlr_scene_tree_create(&server.scene->tree);
-	server.layer_folded = wlr_scene_tree_create(&server.scene->tree);
-	server.layer_win = wlr_scene_tree_create(&server.scene->tree);
-	server.layer_full = wlr_scene_tree_create(&server.scene->tree);
+	server.layer_folded_all = wlr_scene_tree_create(&server.scene->tree);
+	server.layer_tabs = wlr_scene_tree_create(&server.scene->tree);
+	server.layer_win_all = wlr_scene_tree_create(&server.scene->tree);
+	server.layer_full_all = wlr_scene_tree_create(&server.scene->tree);
+	/* a tree for each desk in each, the first in front of you (desks_*) */
+	for (int k = 0; k < DESKS_MAX; k++) {
+		server.folded_desk[k] = wlr_scene_tree_create(server.layer_folded_all);
+		server.win_desk[k] = wlr_scene_tree_create(server.layer_win_all);
+		server.full_desk[k] = wlr_scene_tree_create(server.layer_full_all);
+		wlr_scene_node_set_enabled(&server.folded_desk[k]->node, k == 0);
+		wlr_scene_node_set_enabled(&server.win_desk[k]->node, k == 0);
+		wlr_scene_node_set_enabled(&server.full_desk[k]->node, k == 0);
+	}
+	server.win_sticky = wlr_scene_tree_create(server.layer_win_all);
+	server.layer_folded = server.folded_desk[0];
+	server.layer_win = server.win_desk[0];
+	server.layer_full = server.full_desk[0];
 	server.layer_xover = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_drawer = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_parked = wlr_scene_tree_create(&server.scene->tree);
@@ -35825,12 +46571,20 @@ int main(int argc, char **argv)
 	/* and the same again for the set at the back left */
 	server.layer_console = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_post = wlr_scene_tree_create(&server.scene->tree);
+	/* and the wall to the right of the bookcase, over that */
+	server.layer_games = wlr_scene_tree_create(&server.scene->tree);
+	wlr_scene_node_set_enabled(&server.layer_games->node, false);
+	server.gs_hover = -1;
+	server.gs_open = -1;
 	server.pb_hover = -1;
 	server.pbc_idx = -1;
 	server.pbc_hot = -1;
 	server.pbc_act = -1;
 	server.cc_hover = -1;
 	server.cc_grab = -1;
+	server.ccd_which = -1;
+	server.ccd_hot = -1;
+	server.ccd_choose_down = -1;
 	/* where the machine has actually left its radios, so the levers do not
 	 * start out telling a story of their own */
 	struct desk_meters m0;
@@ -35838,6 +46592,8 @@ int main(int argc, char **argv)
 	server.cc_wifi = m0.have_radio ? !m0.wifi_blocked : 1;
 	server.cc_ant = server.cc_ant_to = server.cc_wifi ? 1.0 : 0.0;
 	server.cc_bt = m0.have_radio ? !m0.bt_blocked : 0;
+	server.awake_fd = -1;   /* (KEEP AWAKE off: keep_awake_set) */
+	server.cc_perf = 1;
 	server.cc_vol = 0.62;
 	server.cc_bright = 1.0;
 	server.cc_screen = 1.0;
@@ -35845,6 +46601,7 @@ int main(int argc, char **argv)
 	server.cc_pressed = -1;
 	server.cc_push = -1;
 	server.cc_then = -1;
+	server.cc_after_sc = -1;
 	{
 		/* the night's warm screen, if it was left on */
 		char path[600];
@@ -35852,6 +46609,9 @@ int main(int argc, char **argv)
 	}
 	server.layer_top = wlr_scene_tree_create(&server.scene->tree);
 	server.layer_drag = wlr_scene_tree_create(&server.scene->tree);
+	/* over a game that has the screen: the slips of letters, the phone with
+	 * a chat program in it, the other screens' black if they are to be dark */
+	server.layer_play = wlr_scene_tree_create(&server.scene->tree);
 	/* Alt+Tab's windows spread out: over the desk and all that comes up
 	 * in front of it, under the door */
 	server.layer_switcher = wlr_scene_tree_create(&server.scene->tree);
@@ -35955,6 +46715,8 @@ int main(int argc, char **argv)
 	}
 	/* the self-timer's count, over that */
 	server.layer_count = wlr_scene_tree_create(&server.scene->tree);
+	/* the key card, while Super is held (2026-12-16): over all that, under the door */
+	server.layer_card = wlr_scene_tree_create(&server.scene->tree);
 	/* and over all of it, the front door when the screen is locked */
 	server.layer_lock = wlr_scene_tree_create(&server.scene->tree);
 	wlr_scene_node_set_enabled(&server.layer_lock->node, false);
@@ -36029,6 +46791,22 @@ int main(int argc, char **argv)
 	wl_signal_add(&server.cursor->events.touch_cancel, &server.touch_cancel);
 	server.touch_frame.notify = server_touch_frame;
 	wl_signal_add(&server.cursor->events.touch_frame, &server.touch_frame);
+	server.pad_swipe_begin.notify = server_pad_swipe_begin;
+	wl_signal_add(&server.cursor->events.swipe_begin, &server.pad_swipe_begin);
+	server.pad_swipe_update.notify = server_pad_swipe_update;
+	wl_signal_add(&server.cursor->events.swipe_update, &server.pad_swipe_update);
+	server.pad_swipe_end.notify = server_pad_swipe_end;
+	wl_signal_add(&server.cursor->events.swipe_end, &server.pad_swipe_end);
+	server.pad_pinch_begin.notify = server_pad_pinch_begin;
+	wl_signal_add(&server.cursor->events.pinch_begin, &server.pad_pinch_begin);
+	server.pad_pinch_update.notify = server_pad_pinch_update;
+	wl_signal_add(&server.cursor->events.pinch_update, &server.pad_pinch_update);
+	server.pad_pinch_end.notify = server_pad_pinch_end;
+	wl_signal_add(&server.cursor->events.pinch_end, &server.pad_pinch_end);
+	server.pad_hold_begin.notify = server_pad_hold_begin;
+	wl_signal_add(&server.cursor->events.hold_begin, &server.pad_hold_begin);
+	server.pad_hold_end.notify = server_pad_hold_end;
+	wl_signal_add(&server.cursor->events.hold_end, &server.pad_hold_end);
 
 	wl_list_init(&server.keyboards);
 	wl_list_init(&server.pointers);
@@ -36036,6 +46814,7 @@ int main(int argc, char **argv)
 	wl_signal_add(&server.backend->events.new_input, &server.new_input);
 	server.seat = wlr_seat_create(server.wl_display, "seat0");
 	server.relative_pointer_manager = wlr_relative_pointer_manager_v1_create(server.wl_display);
+	server.gestures = wlr_pointer_gestures_v1_create(server.wl_display);
 	server.tablet_mgr = wlr_tablet_v2_create(server.wl_display);
 	server.pointer_constraints = wlr_pointer_constraints_v1_create(server.wl_display);
 	if (server.pointer_constraints) {
@@ -36111,6 +46890,9 @@ int main(int argc, char **argv)
 
 	setenv("WAYLAND_DISPLAY", socket, true);
 	render_publish(&server, socket);
+	/* (the screens came with the backend, before their file had a name) */
+	screens_place(socket);
+	om_publish(&server);
 	setenv("XDG_CURRENT_DESKTOP", "DEsk", true);
 	setenv("XDG_SESSION_DESKTOP", "DEsk", true);
 	setenv("XDG_SESSION_TYPE", "wayland", true);
@@ -36125,10 +46907,12 @@ int main(int argc, char **argv)
 	desk_session_start(loop);
 	/* and logind's say over the screen lock */
 	desk_lock_watch(loop, lock_cb, unlock_cb, &server);
+	/* and the programs that stay out of sight once their window is closed, put to rest */
+	desk_rest_init(loop);
 	/* and the way the machine is held, for a tablet's screen (orient_said) */
 	server.orient_want = -1;
 	if (!desk_orient_watch(loop, orient_said, &server) && getenv("DESK_ORIENT_FAKE")) {
-		/* (the lab: no accelerometer, a way of holding it said in seconds from now) */
+		/* (for trying it: no accelerometer, a way of holding it said in seconds from now) */
 		server.orient_fake = wl_event_loop_add_timer(loop, orient_fake_cb, &server);
 		const char *at = getenv("DESK_ORIENT_FAKE_AT");
 		wl_event_source_timer_update(server.orient_fake, at ? (int)(atof(at) * 1000) : 2000);
@@ -36138,11 +46922,25 @@ int main(int argc, char **argv)
 	}
 
 	server.tick = wl_event_loop_add_timer(loop, tick_cb, &server);
+	/* controllers: the middle button is the game space's key (pads.c) */
+	desk_pads_init(loop, pads_home, &server);
 	server.clk.timer = wl_event_loop_add_timer(loop, clock_timer_cb, &server);
+	server.clk.tmr = wl_event_loop_add_timer(loop, kitchen_timer_cb, &server);
+	alarm_load(&server);
+	server.clk.alm = wl_event_loop_add_timer(loop, alarm_timer_cb, &server);
+	server.kcard.timer = wl_event_loop_add_timer(loop, kcard_timer_cb, &server);
+	{
+		/* do not disturb, as it was left (2026-12-16) */
+		char qp[600];
+		server.quiet_hung = quiet_path(qp, sizeof qp, false) && access(qp, F_OK) == 0;
+		server.quiet_shown = -1;
+	}
 	/* the lamps on the clock that say a camera or a microphone is on */
 	desk_camera_watch(loop, clock_changed_cb, &server);
 	/* what day it is, where the house is, the weather out there */
 	desk_occasion_init(loop, occasion_changed_cb, &server);
+	/* a newer DEsk, looked for once a day (update.c) */
+	desk_update_init(loop, DESK_VERSION, update_found_cb, update_answer_cb, &server);
 	server.cc_timer = wl_event_loop_add_timer(loop, console_live_cb, &server);
 	server.slide_timer = wl_event_loop_add_timer(loop, slide_timer_cb, &server);
 	server.slide_of = -1;
@@ -36179,7 +46977,7 @@ int main(int argc, char **argv)
 	desk_media_init(loop, media_changed, &server);
 	/* and programs asking for the screen to stay lit that don't ask the
 	 * Wayland way */
-	if (desk_saver_init(loop, saver_changed, saver_awake, &server)) {
+	if (desk_saver_init(loop, saver_changed, saver_awake, saver_lock, &server)) {
 		wlr_log(WLR_INFO, "screen: org.freedesktop.ScreenSaver is the desk's: programs on the "
 			"bus can keep it lit");
 	} else {
@@ -36228,6 +47026,7 @@ int main(int argc, char **argv)
 	/* and the room is not left being traced into exit() */
 	desk_room_stop();
 	render_unpublish();
+	screens_unpublish();
 #ifdef DESK_HAVE_XWAYLAND
 	xwayland_stop(&server);
 #endif
@@ -36244,6 +47043,7 @@ int main(int argc, char **argv)
 	desk_sound_shutdown();
 #ifdef DESK_HAVE_POST
 	desk_post_finish();
+	desk_pads_finish();
 	desk_tray_finish();
 	desk_ime_finish();
 	desk_media_finish();

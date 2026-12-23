@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <systemd/sd-bus.h>
 #include <wayland-server-core.h>
 
@@ -32,7 +33,11 @@ static int g_n;
 static uint32_t g_next = 1;
 static void (*g_changed)(void *);
 static void (*g_awake)(void *);
+static void (*g_lock)(void *);
 static void *g_user;
+/* (2026-12-16) the front door shut -- the screen locked -- and since when (CLOCK_MONOTONIC seconds) */
+static bool g_active;
+static double g_active_since;
 
 static void changed(void)
 {
@@ -140,13 +145,91 @@ static int on_simulate(sd_bus_message *m, void *user, sd_bus_error *err)
 	return sd_bus_reply_method_return(m, "");
 }
 
+/* ---- the door: locked, and told so (2026-12-16) ----
+ *
+ * The front door shut is what this interface calls the screen saver active. Programs that keep secrets
+ * -- a password manager, a browser's -- watch for ActiveChanged to lock themselves as the screen is
+ * locked; Lock (xdg-screensaver lock, a program's own "lock the screen") and SetActive(true) shut the
+ * door, as Super+L does. Nothing on the bus opens it: SetActive(false) is answered false while it is
+ * shut -- only a hand at the door, with the password, lets anybody in. */
+static double mono_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int on_lock(sd_bus_message *m, void *user, sd_bus_error *err)
+{
+	(void)user;
+	(void)err;
+	if (g_lock && !g_active) {
+		g_lock(g_user);
+	}
+	return sd_bus_reply_method_return(m, "");
+}
+
+static int on_get_active(sd_bus_message *m, void *user, sd_bus_error *err)
+{
+	(void)user;
+	(void)err;
+	return sd_bus_reply_method_return(m, "b", (int)g_active);
+}
+
+static int on_set_active(sd_bus_message *m, void *user, sd_bus_error *err)
+{
+	(void)user;
+	(void)err;
+	int want = 0;
+	int r = sd_bus_message_read(m, "b", &want);
+	if (r < 0) {
+		return r;
+	}
+	if (want && !g_active && g_lock) {
+		g_lock(g_user);
+		return sd_bus_reply_method_return(m, "b", 1);
+	}
+	/* already so -- or, shut, it is not opened from here */
+	return sd_bus_reply_method_return(m, "b", (int)(!!want == g_active));
+}
+
+static int on_get_active_time(sd_bus_message *m, void *user, sd_bus_error *err)
+{
+	(void)user;
+	(void)err;
+	uint32_t s = g_active ? (uint32_t)(mono_now() - g_active_since) : 0;
+	return sd_bus_reply_method_return(m, "u", s);
+}
+
 static const sd_bus_vtable SAVER_VTABLE[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("Inhibit", "ss", "u", on_inhibit, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_METHOD("UnInhibit", "u", "", on_uninhibit, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_METHOD("SimulateUserActivity", "", "", on_simulate, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Lock", "", "", on_lock, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("GetActive", "", "b", on_get_active, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("SetActive", "b", "b", on_set_active, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("GetActiveTime", "", "u", on_get_active_time, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_SIGNAL("ActiveChanged", "b", 0),
 	SD_BUS_VTABLE_END,
 };
+
+void desk_saver_set_active(bool active)
+{
+	if (active == g_active) {
+		return;
+	}
+	g_active = active;
+	g_active_since = mono_now();
+	if (!g_bus) {
+		return;
+	}
+	static const char *const PATHS[2] = { "/org/freedesktop/ScreenSaver", "/ScreenSaver" };
+	for (int i = 0; i < 2; i++) {
+		sd_bus_emit_signal(g_bus, PATHS[i], "org.freedesktop.ScreenSaver", "ActiveChanged", "b", (int)active);
+	}
+	sd_bus_flush(g_bus);
+}
 
 static int bus_ready(int fd, uint32_t mask, void *data)
 {
@@ -167,13 +250,14 @@ static int bus_ready(int fd, uint32_t mask, void *data)
 }
 
 bool desk_saver_init(struct wl_event_loop *loop, void (*changed_cb)(void *user),
-	void (*awake)(void *user), void *user)
+	void (*awake)(void *user), void (*lock)(void *user), void *user)
 {
 	if (g_bus) {
 		return true;
 	}
 	g_changed = changed_cb;
 	g_awake = awake;
+	g_lock = lock;
 	g_user = user;
 	if (sd_bus_open_user(&g_bus) < 0) {
 		g_bus = NULL;

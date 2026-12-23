@@ -421,7 +421,7 @@ void desk_calc_art_paint_figures(cairo_t *cr, const char *shown, bool memory, do
 		cairo_set_font_size(cr, 15.0);
 		cairo_set_source_rgba(cr, 1.0, 0.24, 0.13, lit);
 		cairo_move_to(cr, CALC_FIG_X - 2.0, CALC_FIG_Y - CALC_FIG_RISE - 7.0);
-		cairo_show_text(cr, "M");
+		desk_text_show(cr, "M");
 	}
 	cairo_restore(cr);
 }
@@ -536,7 +536,7 @@ static void dots_big(unsigned char lit[DOTS_H][DOTS_W], const char *shown, int r
 	double size = rows * 1.30;
 	cairo_set_font_size(cr, size);
 	cairo_text_extents_t te;
-	cairo_text_extents(cr, shown, &te);
+	desk_text_extents(cr, shown, &te);
 	/* (narrower, if it is long, before it is cut) */
 	double squeeze = te.x_advance > right ? right / te.x_advance : 1.0;
 	cairo_font_extents_t fe;
@@ -544,7 +544,7 @@ static void dots_big(unsigned char lit[DOTS_H][DOTS_W], const char *shown, int r
 	cairo_translate(cr, right - te.x_advance * squeeze, rows - 1);
 	cairo_scale(cr, squeeze, 1.0);
 	cairo_move_to(cr, 0, 0);
-	cairo_show_text(cr, shown);
+	desk_text_show(cr, shown);
 	cairo_destroy(cr);
 	cairo_surface_flush(s);
 	const unsigned char *px = cairo_image_surface_get_data(s);

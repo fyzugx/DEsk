@@ -29,7 +29,7 @@ enum desk_shelf {
  * book of every program, to look one up in. On the shelf it is the thing
  * after the binders. And at the other end of the row, before the first of
  * them, a slim binder of the user's favourites: the programs whose sheets
- * have a flag stuck on them (owner 2026-11-10). It is the thing after the
+ * have a flag stuck on them (2026-11-10). It is the thing after the
  * book, so the book keeps its number. */
 #define DESK_SHELF_BOOK DESK_SHELF_COUNT
 #define DESK_SHELF_FAV (DESK_SHELF_COUNT + 1)
@@ -185,6 +185,10 @@ int desk_app_build_argv(const struct desk_app *app, char **argv, int argv_max,
  * the way an app is started. */
 int desk_exec_argv(const char *exec, char **argv, int argv_max, char *pool, size_t pool_size);
 pid_t desk_exec_launch(char **argv, const char *workdir);
+/* argv run in the standard terminal's window (as a Terminal=true program
+ * is), or xterm's when there is none: for what has to ask something there,
+ * a password. */
+pid_t desk_terminal_launch(char **argv);
 /* Start it, detached: fork twice, setsid, exec. Returns the session it was
  * started in (its processes' getsid()) once it is on its way, or -1. */
 pid_t desk_app_launch(const struct desk_app *app);

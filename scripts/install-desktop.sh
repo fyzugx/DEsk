@@ -22,11 +22,11 @@
 # apt (Debian, Ubuntu), dnf (Fedora), pacman (Arch) and zypper (openSUSE):
 # each thing below is a list of names it goes by; one of them installed
 # already will do, else the first one the package manager knows is the one
-# installed. Nothing is removed. The Debian, Ubuntu, Arch and Fedora names
-# are the ones scripts/install_debian.sh, install_ubuntu.sh, install_arch.sh
-# and install_fedora.sh install, and were tried there; the openSUSE ones are
-# what that distribution is known to call them, and were not. On Debian 13,
-# Ubuntu, Arch and Fedora, the same programs come with DEsk itself from
+# installed. Nothing is removed. The names are the ones
+# scripts/install_debian.sh, install_ubuntu.sh, install_arch.sh,
+# install_fedora.sh and install_opensuse.sh install, and were tried there
+# (openSUSE's looked up on Tumbleweed). On Debian 13, Ubuntu, Arch, Fedora
+# and openSUSE, the same programs come with DEsk itself from
 # scripts/install_session.sh.
 set -eu
 
@@ -60,7 +60,7 @@ core|archives (Engrampa)|engrampa
 core|archives: zip|zip
 core|archives: unzip|unzip
 core|music and video (Parole)|parole
-core|web browser (Firefox)|firefox-esr firefox MozillaFirefox
+core|web browser (Firefox)|MozillaFirefox firefox-esr firefox
 core|asking for passwords (MATE polkit agent)|mate-polkit
 core|keeping passwords (keyring, or KWallet)|gnome-keyring kwallet kwallet6 libkf5wallet-bin kf6-kwallet kf5-kwallet kwalletd6 kwalletd5
 core|keyring: unlocked at login|libpam-gnome-keyring gnome-keyring-pam|apt dnf zypper
@@ -79,20 +79,21 @@ core|sound: devices and levels|pavucontrol
 core|printers|system-config-printer
 core|printing service|cups
 core|disks (GNOME Disks)|gnome-disk-utility
-core|disk usage (QDirStat)|qdirstat baobab
+core|disk usage (Disk Usage Analyzer)|baobab qdirstat
 core|colour profiles: the service|colord
 core|date, time and users (from LXQt)|lxqt-admin
+core|date, time and users: in your language|lxqt-admin-l10n|apt
 core|your name and picture (Mugshot)|mugshot
 core|passwords and keys (Seahorse)|seahorse
-core|adding and removing programs|gnome-packagekit
-core|backups (Back In Time)|backintime-qt deja-dup
-core|full-colour icons (Back In Time wants them)|adwaita-icon-theme-legacy yaru-theme-icon
+core|adding and removing programs (Software)|gnome-software gnome-packagekit
+core|backups (Deja Dup)|deja-dup backintime-qt
+core|full-colour icons (for the rows and older programs)|adwaita-icon-theme-legacy yaru-theme-icon
 core|what the computer is doing|xfce4-taskmanager
-core|about this computer|hardinfo2 cpu-x
+core|about this computer (CPU-X)|cpu-x hardinfo2
 core|about this computer: the graphics part|mesa-utils glx-utils Mesa-demo-x
 core|Qt 6 programs on Wayland|qt6-wayland qt6-qtwayland libQt6WaylandClient6
 core|Qt 5 programs on Wayland|qtwayland5 qt5-wayland qt5-qtwayland libqt5-qtwayland
-core|displays (wdisplays)|wdisplays
+core|displays (Xfce Display settings, or wdisplays)|xfce4-settings wdisplays
 core|default programs (Xfce MIME settings)|xfce4-settings
 core|theme, icons and cursor (nwg-look; GNOME Tweaks on Fedora)|nwg-look gnome-tweaks
 core|Qt 6 programs dressed as the GTK ones|qt6-gtk-platformtheme qt6-qtbase-gui qt6-platformtheme-gtk3|apt dnf zypper
@@ -102,7 +103,7 @@ core|portals: screenshots and screen sharing|xdg-desktop-portal-wlr
 core|portals: GTK file chooser|xdg-desktop-portal-gtk
 core|fonts: Latin and more (Noto)|fonts-noto-core google-noto-sans-fonts noto-fonts noto-sans-fonts
 core|fonts: Chinese, Japanese, Korean (Noto CJK)|fonts-noto-cjk google-noto-sans-cjk-fonts noto-fonts-cjk noto-sans-cjk-fonts
-core|fonts: emoji|fonts-noto-color-emoji google-noto-color-emoji-fonts noto-fonts-emoji noto-coloremoji-fonts
+core|fonts: emoji|fonts-noto-color-emoji google-noto-color-emoji-fonts noto-fonts-emoji google-noto-coloremoji-fonts noto-coloremoji-fonts
 core|fonts: for the desk itself (URW base 35)|fonts-urw-base35 urw-base35-fonts gsfonts
 core|fonts: handwriting on the memo pad (Klee One)|fonts-klee|apt
 core|home folders (Documents, Pictures...)|xdg-user-dirs

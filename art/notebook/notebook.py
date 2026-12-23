@@ -12,16 +12,16 @@ writes on it with nothing of its own under the letters.
 What it renders, in OUTDIR, all through one eye, one pixel of the picture to one
 pixel of the screen:
 
-    nb-page.png   the notebook at the size of a B5 page, without its wire: DEsk
+    nb-page.png the notebook at the size of a page, without its wire: DEsk
                   keeps the corners and stretches the rest to the window's size,
                   which only smooth light and long straight edges have to bear
-    nb-rings.png  one turn of the wire down the left side, with its shadows and
+    nb-rings.png one turn of the wire down the left side, with its shadows and
                   the hole it goes through, to be laid again and again
-    nb-grain.png  the paper's tooth and fibres, repeating, to multiply by
-    nb-shut.png   the notebook shut, with a blank label: folding a window shuts it
-    nb-top.png    the same with a pencil on it, as it lies in the drawer
-    nb-note.png   a sticky note, for finding things
-    desk-notepad-icon.png   the program's mark (session/desk-notepad.png)
+    nb-grain.png the paper's tooth and fibres, repeating, to multiply by
+    nb-shut.png the notebook shut, with a blank label: folding a window shuts it
+    nb-top.png the same with a pencil on it, as it lies in the drawer
+    nb-note.png a sticky note, for finding things
+    desk-notepad-icon.png the program's mark (session/desk-notepad.png)
 
 The sizes are in centimetres; x to the right, y away from the eye, z up, the
 desk at z = 0. The notebook is original: nothing on it is a make's.

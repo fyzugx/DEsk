@@ -2,7 +2,7 @@
 
 # DEsk の設計（アーキテクチャ）
 
-DEsk v0.1 (BETA) の技術的な全体像です。どんなプログラムがあるか、コンポジタがどう組まれているか、部屋をどう描くか、どのスレッドが何を受け持つか、何がどこに保存されるかをまとめています。コードを読む人・変える人向けです。見た目と使い方は [README](../README.ja.md)、よくある変更の手順は [MODDING.ja.md](MODDING.ja.md)、設定とファイルの一覧は [CONFIGURATION.md](CONFIGURATION.md)（英語）、開発の記録は [design.md](design.md) にあります。
+DEsk の技術的な全体像です（v0.1 (BETA) の時に書いた物で、組み立ての地図は今も同じです）。どんなプログラムがあるか、コンポジタがどう組まれているか、部屋をどう描くか、どのスレッドが何を受け持つか、何がどこに保存されるかをまとめています。コードを読む人・変える人向けです。見た目と使い方は [README](../README.ja.md)、よくある変更の手順は [MODDING.ja.md](MODDING.ja.md)、設定とファイルの一覧は [CONFIGURATION.md](CONFIGURATION.md)（英語）にあります。
 
 ## 1. 原則
 
@@ -92,7 +92,7 @@ DEsk v0.1 (BETA) の技術的な全体像です。どんなプログラムがあ
 | `art/phone/`、`art/notebook/`、`art/calc/` | | 物ごとの台本と絵。 |
 | `art/console/` | | 机の左奥の Control Panel（しまった状態。机の焼きでは抜いてある）：`console.py` が机から見える所（台座と銘板の棚、くるみの頬板、パネルの下とパイロットランプ、終わりのボタンの組）をトレーサと同じ寸法に組み、`case.py` で画面の形 12 通り × 机の幅 3 通りぶん焼く（`console-case.bin`、`console-case.h`）。銘板と灯ったランプは、今まで通り上に描く。 |
 | `session/` | | セッションのエントリ、PAM のファイル、autostart、既定のアプリの一覧、ポータルの設定。 |
-| `themes/` | | DEsk のアイコンテーマ（`themes/make-icons.py` で生成）と GTK テーマ。 |
+| `themes/` | | DEsk のアイコンテーマ（`themes/make-icons.py` で生成。32 px からは `art/icons/icons.py` が Blender で作る絵）と GTK テーマ。 |
 | `packaging/` | | おすすめのプログラム一式のための Debian の equivs ファイル。 |
 | `docs/` | | この文書群と開発の記録。 |
 
@@ -269,4 +269,4 @@ v0.1 では次を行いました。
 
 ## 10. 何が安定か
 
-v0.1 には **プラグインの API はありません**。`include/` のものはすべて内部用で、リリースの間に変わることがあります。安定しているのは DEsk が実装している標準のインターフェースです：Wayland のプロトコル（§4.7）、freedesktop.org の通知、StatusNotifierItem、MPRIS、XDG の autostart と `.desktop` ファイル、そして §7 のファイル（v0.1 はそのキーを読み続けることを約束します）。DEsk そのものを変えるにはソースを変えます。その方法は [MODDING.ja.md](MODDING.ja.md) にあります。
+DEsk には **プラグインの API はありません**（v0.3 も同じ）。`include/` のものはすべて内部用で、リリースの間に変わることがあります。安定しているのは DEsk が実装している標準のインターフェースです：Wayland のプロトコル（§4.7）、freedesktop.org の通知、StatusNotifierItem、MPRIS、XDG の autostart と `.desktop` ファイル、そして §7 のファイル（v0.1 はそのキーを読み続けることを約束します）。DEsk そのものを変えるにはソースを変えます。その方法は [MODDING.ja.md](MODDING.ja.md) にあります。

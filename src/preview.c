@@ -1,5 +1,6 @@
 #include "compat.h"
 #include "i18n.h"
+#include "fonts.h"
 #include "desk.h"
 #include "lock.h"
 #include "agenda.h"
@@ -148,7 +149,7 @@ static int write_calendar(const char *path, int w, int h)
 		cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
 		cairo_set_font_size(cr, 18);
 		cairo_move_to(cr, 12, h - 14);
-		cairo_show_text(cr, what[i]);
+		desk_text_show(cr, what[i]);
 		cairo_restore(cr);
 	}
 	cairo_destroy(cr);
@@ -407,6 +408,35 @@ static int write_book_anim(const char *path, int w, int h, int shelf, const char
 		clock_gettime(CLOCK_MONOTONIC, &t1);
 		printf("u %.3f: %.1f ms\n", u[i],
 			(t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+		if (getenv("DESK_PREVIEW_EXTENT")) {
+			/* what was drawn, against the box it is given while it moves */
+			double bx[4];
+			if (shelf < 0) {
+				desk_book_box(w, h, &lk, bx);
+			} else {
+				desk_binder_box(w, h, shelf, 0.0, u[i], bx);
+			}
+			cairo_surface_flush(one);
+			const unsigned char *px = cairo_image_surface_get_data(one);
+			int st = cairo_image_surface_get_stride(one);
+			int ax0 = w, ay0 = h, ax1 = -1, ay1 = -1;
+			for (int y = 0; y < h; y++) {
+				const uint32_t *row = (const uint32_t *)(const void *)(px + (size_t)y * st);
+				for (int x = 0; x < w; x++) {
+					if (row[x] >> 24) {
+						ax0 = x < ax0 ? x : ax0;
+						ax1 = x > ax1 ? x : ax1;
+						ay0 = y < ay0 ? y : ay0;
+						ay1 = y;
+					}
+				}
+			}
+			bool inside = ax1 < 0 || (ax0 >= bx[0] && ay0 >= bx[1] && ax1 < bx[0] + bx[2]
+				&& ay1 < bx[1] + bx[3]);
+			printf("  drawn %d,%d..%d,%d  box %.0f,%.0f..%.0f,%.0f  %s  (box %.0f%% of the screen)\n",
+				ax0, ay0, ax1, ay1, bx[0], bx[1], bx[0] + bx[2] - 1, bx[1] + bx[3] - 1,
+				inside ? "inside" : "OUTSIDE", 100.0 * bx[2] * bx[3] / ((double)w * h));
+		}
 		cairo_destroy(c1);
 		cairo_set_source_surface(cr, one, 0, 0);
 		cairo_paint(cr);
@@ -484,13 +514,94 @@ static int write_memo(const char *path, int w, int h)
 		cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
 		cairo_set_font_size(cr, 18);
 		cairo_move_to(cr, 12, h - 14);
-		cairo_show_text(cr, what[i]);
+		desk_text_show(cr, what[i]);
 		cairo_restore(cr);
 	}
 	cairo_destroy(cr);
 	cairo_surface_write_to_png(surf, path);
 	cairo_surface_destroy(surf);
 	printf("wrote %s\n", path);
+	return 0;
+}
+
+/* The computer's start (2026-12-21): the pictures data/plymouth/desk is put together from, scale pixels to
+ * the case's unit, into dir -- the clock unlit (clock.png), the words it says (word-*.png), the figures
+ * (digit-0..9.png), a block (block.png), the sign for per cent (percent.png) and its glow (glow.png) -- and
+ * layout.txt: where each goes on clock.png, in its pixels, for desk.script. Made with nothing of anyone's
+ * shell.conf (run it with an empty XDG_CONFIG_HOME): the clock as it was made, its keys in English. */
+static int boot_part_png(const char *dir, const char *name, int part, const char *word, int digit, double scale,
+	double out[4])
+{
+	double box[4];
+	desk_boot_part_box(part, 0, box);
+	int w = (int)ceil(box[2] * scale), h = (int)ceil(box[3] * scale);
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *cr = cairo_create(s);
+	cairo_scale(cr, scale, scale);
+	cairo_translate(cr, -box[0], -box[1]);
+	desk_draw_boot_part(cr, part, word, digit);
+	cairo_destroy(cr);
+	char path[1024];
+	snprintf(path, sizeof path, "%s/%s", dir, name);
+	cairo_status_t st = cairo_surface_write_to_png(s, path);
+	cairo_surface_destroy(s);
+	if (st != CAIRO_STATUS_SUCCESS) {
+		fprintf(stderr, "desk-preview: %s: %s\n", path, cairo_status_to_string(st));
+		return -1;
+	}
+	if (out) {
+		memcpy(out, box, sizeof box);
+	}
+	return 0;
+}
+
+static int write_plymouth(const char *dir, double scale)
+{
+	static const char *const WORDS[][2] = { { "start", "START" }, { "update", "UPDATE" }, { "off", "OFF" },
+		{ "restart", "RESTART" }, { "locked", "LOCKED" } };
+	double body[4] = { 0 }, b[4] = { 0 };   /* (body is the clock's box once clock.png is made; nothing is written if it is not) */
+	int bad = boot_part_png(dir, "clock.png", DESK_BOOT_BODY, NULL, 0, scale, body);
+	bad |= boot_part_png(dir, "glow.png", DESK_BOOT_GLOW, NULL, 0, scale, NULL);
+	for (size_t i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++) {
+		char name[64];
+		snprintf(name, sizeof name, "word-%s.png", WORDS[i][0]);
+		bad |= boot_part_png(dir, name, DESK_BOOT_WORD, WORDS[i][1], 0, scale, NULL);
+	}
+	for (int d = 0; d < 10; d++) {
+		char name[32];
+		snprintf(name, sizeof name, "digit-%d.png", d);
+		bad |= boot_part_png(dir, name, DESK_BOOT_DIGIT, NULL, d, scale, NULL);
+	}
+	bad |= boot_part_png(dir, "block.png", DESK_BOOT_BLOCK, NULL, 0, scale, NULL);
+	bad |= boot_part_png(dir, "percent.png", DESK_BOOT_PERCENT, NULL, 0, scale, NULL);
+	if (bad) {
+		return 1;
+	}
+	/* where each goes, on clock.png, in its pixels: the left and top of each picture's own box */
+	char path[1024];
+	snprintf(path, sizeof path, "%s/layout.txt", dir);
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		perror(path);
+		return 1;
+	}
+#define AT(name, part, i) do { desk_boot_part_box(part, i, b); \
+	fprintf(f, "%s %.2f %.2f\n", name, (b[0] - body[0]) * scale, (b[1] - body[1]) * scale); } while (0)
+	fprintf(f, "# desk-preview --plymouth %.2f: where each picture goes on clock.png, in its pixels\n", scale);
+	AT("glow", DESK_BOOT_GLOW, 0);
+	AT("word", DESK_BOOT_WORD, 0);
+	for (int i = 0; i < 3; i++) {
+		char n[16];
+		snprintf(n, sizeof n, "digit%d", i);
+		AT(n, DESK_BOOT_DIGIT, i);
+	}
+	AT("percent", DESK_BOOT_PERCENT, 0);
+	AT("block0", DESK_BOOT_BLOCK, 0);
+	AT("block1", DESK_BOOT_BLOCK, 1);
+	AT("block23", DESK_BOOT_BLOCK, DESK_BOOT_BLOCKS - 1);
+#undef AT
+	fclose(f);
+	printf("wrote %s: the boot screen's pictures and layout.txt\n", dir);
 	return 0;
 }
 
@@ -550,7 +661,7 @@ static int write_boot(const char *path, int w, int h, const char *list)
 		char lab[64];
 		snprintf(lab, sizeof lab, "%.0f%%  light %.2f", u[i] * 100.0, light);
 		cairo_move_to(sc, (i % cols) * tw + 10, (i / cols) * th + th - 12);
-		cairo_show_text(sc, lab);
+		desk_text_show(sc, lab);
 		cairo_surface_destroy(f);
 	}
 	cairo_destroy(sc);
@@ -558,6 +669,28 @@ static int write_boot(const char *path, int w, int h, const char *list)
 	cairo_surface_destroy(sheet);
 	printf("wrote %s\n", path);
 	return 0;
+}
+
+/* "door,colour,wall" (any of them left out: as made) as DESK_DOOR_LOOK has it */
+static unsigned preview_door(const char *s)
+{
+	char buf[128];
+	snprintf(buf, sizeof buf, "%s", s);
+	int v[3] = { 0, 0, 0 };
+	char *t = buf;
+	for (int k = 0; k < 3 && t; k++) {
+		/* (an empty part keeps its place: ",green," is the door as made, green, in brick) */
+		char *comma = strchr(t, ',');
+		if (comma) {
+			*comma = '\0';
+		}
+		if (*t && !desk_door_parse(k, t, &v[k])) {
+			fprintf(stderr, "desk-preview: no door's %s is \"%s\"\n",
+				k == 0 ? "shape" : k == 1 ? "colour" : "wall", t);
+		}
+		t = comma ? comma + 1 : NULL;
+	}
+	return DESK_DOOR_LOOK(v[0], v[1], v[2]);
 }
 
 /* The screen lock, as a contact sheet: walking up to it, waiting, letters
@@ -576,6 +709,22 @@ static int write_lock(const char *path, int w, int h)
 	char login[64], name[128];
 	desk_lock_user(login, sizeof login, name, sizeof name);
 	cairo_surface_t *pic = desk_lock_picture();
+	/* DESK_PREVIEW_GFX=ultra (or medium, high): the door as that level draws it */
+	if (getenv("DESK_PREVIEW_GFX")) {
+		const char *gfx = getenv("DESK_PREVIEW_GFX");
+		desk_set_gfx(!strcmp(gfx, "ultra") ? DESK_GFX_ULTRA : !strcmp(gfx, "medium")
+			? DESK_GFX_MEDIUM : DESK_GFX_HIGH);
+	}
+	/* DESK_LOCK_NAME (empty is fine) and DESK_LOCK_NOPIC=1: the board with another name or none,
+	 * and no picture -- the doors for a login screen that writes the name over the board
+	 * itself */
+	if (getenv("DESK_LOCK_NAME")) {
+		snprintf(name, sizeof name, "%s", getenv("DESK_LOCK_NAME"));
+	}
+	if (getenv("DESK_LOCK_NOPIC") && pic) {
+		cairo_surface_destroy(pic);
+		pic = NULL;
+	}
 	enum { N = 12 };
 	struct desk_lock_look looks[N];
 	memset(looks, 0, sizeof looks);
@@ -640,7 +789,7 @@ static int write_lock(const char *path, int w, int h)
 			cairo_t *c2 = cairo_create(inside);
 			struct desk_console_state cs = { .wifi_on = true, .volume = 0.5,
 				.brightness = 0.80, .screen = 1.0, .warm = 1.0, .clock = 12.0, .pressed = -1,
-				.antenna = 1.0 };
+				.antenna = 1.0, .choose_down = -1, .choose_open = -1 };
 			desk_draw_console(c2, w, h, &cs, -1);
 			cairo_destroy(c2);
 		}
@@ -699,6 +848,131 @@ static int write_lock(const char *path, int w, int h)
 			what[i] = M[i].what;
 		}
 	}
+	if (getenv("DESK_DOOR")) {
+		/* every frame at the front door as chosen: DESK_DOOR=door,colour,wall in shell.conf's
+		 * words (desk_door_parse) */
+		unsigned d = preview_door(getenv("DESK_DOOR"));
+		for (int i = 0; i < N; i++) {
+			looks[i].mood.door = d;
+		}
+	}
+	if (getenv("DESK_LOCK_NOCARET")) {
+		/* no caret in the slot either: the login screen draws its own */
+		for (int i = 0; i < N; i++) {
+			looks[i].caret = false;
+		}
+	}
+	if (getenv("DESK_LOCK_SUN")) {
+		/* DESK_LOCK_SUN=elevation[,azimuth]: every frame in that light, clear */
+		double el = atof(getenv("DESK_LOCK_SUN")), az = 150.0;
+		const char *c = strchr(getenv("DESK_LOCK_SUN"), ',');
+		if (c) {
+			az = atof(c + 1);
+		}
+		for (int i = 0; i < N; i++) {
+			looks[i].mood.set = true;
+			looks[i].mood.sun_el = el;
+			looks[i].mood.sun_az = az;
+			looks[i].mood.weather = DESK_WX_CLEAR;
+			looks[i].mood.moon = 0.8;
+			looks[i].mood.year = 2027;
+		}
+	}
+	if (getenv("DESK_LOCK_TYPED")) {
+		for (int i = 0; i < N; i++) {
+			looks[i].typed = atoi(getenv("DESK_LOCK_TYPED"));
+		}
+	}
+	static char door_lbl[N][64];
+	if (getenv("DESK_LOCK_DOORS")) {
+		/* the door waiting, as twelve doors as chosen: DESK_LOCK_DOORS=door,colour,wall;... */
+		char list[1024];
+		snprintf(list, sizeof list, "%s", getenv("DESK_LOCK_DOORS"));
+		char *save = NULL, *one = strtok_r(list, ";", &save);
+		for (int i = 0; i < N; i++) {
+			memset(&looks[i], 0, sizeof looks[i]);
+			looks[i].name = name;
+			looks[i].picture = pic;
+			looks[i].inside = inside;
+			looks[i].now_s = 3.3;
+			looks[i].caret = !getenv("DESK_LOCK_NOCARET");
+			looks[i].typed = getenv("DESK_LOCK_TYPED") ? atoi(getenv("DESK_LOCK_TYPED")) : 0;
+			looks[i].back = 0.6;
+			looks[i].mood.set = true;
+			looks[i].mood.sun_el = -30.0;
+			looks[i].mood.moon = 0.8;
+			looks[i].mood.year = 2027;
+			if (getenv("DESK_LOCK_DAY")) {
+				looks[i].mood.sun_el = 38.0;
+				looks[i].mood.sun_az = 150.0;
+			}
+			looks[i].mood.door = one ? preview_door(one) : 0;
+			snprintf(door_lbl[i], sizeof door_lbl[i], "%s", one ? one : "as made");
+			what[i] = door_lbl[i];
+			one = one ? strtok_r(NULL, ";", &save) : NULL;
+		}
+	}
+	if (getenv("DESK_LOCK_SEQ")) {
+		/* DESK_LOCK_SEQ=<file>: one picture a line, "OUT.png key=value ...", the door waiting
+		 * (as the rest of the environment has it) but for back, away, lean, turn, open, push,
+		 * glow, typed and inside=1 (the room behind the door; without it, nothing, or glow's
+		 * light); each traced finely, as the door is once the eye has stopped -- the frames
+		 * a login screen walks away from the door and opens it with */
+		FILE *in = fopen(getenv("DESK_LOCK_SEQ"), "r");
+		if (!in) {
+			perror(getenv("DESK_LOCK_SEQ"));
+			return 1;
+		}
+		char line[1024];
+		int made = 0;
+		while (fgets(line, sizeof line, in)) {
+			char *save = NULL, *out = strtok_r(line, " \t\r\n", &save);
+			if (!out || *out == '#') {
+				continue;
+			}
+			struct desk_lock_look lk = looks[1];
+			lk.inside = NULL;
+			lk.steady = 1.0;
+			for (char *kv = strtok_r(NULL, " \t\r\n", &save); kv; kv = strtok_r(NULL, " \t\r\n", &save)) {
+				char *eq = strchr(kv, '=');
+				if (!eq) {
+					continue;
+				}
+				*eq = '\0';
+				double v = atof(eq + 1);
+				if (!strcmp(kv, "back")) lk.back = v;
+				else if (!strcmp(kv, "away")) lk.away = v;
+				else if (!strcmp(kv, "lean")) lk.lean = v;
+				else if (!strcmp(kv, "turn")) lk.turn = v;
+				else if (!strcmp(kv, "open")) lk.open = v;
+				else if (!strcmp(kv, "push")) lk.push = v;
+				else if (!strcmp(kv, "glow")) lk.glow = v;
+				else if (!strcmp(kv, "typed")) lk.typed = (int)v;
+				else if (!strcmp(kv, "inside")) lk.inside = v > 0.0 ? inside : NULL;
+				else fprintf(stderr, "desk-preview: DESK_LOCK_SEQ: no \"%s\"\n", kv);
+			}
+			cairo_surface_t *f = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+			cairo_t *cr = cairo_create(f);
+			/* drawn three times the same, a fine one is begun on the side; waited for */
+			for (int k = 0; k < 3; k++) {
+				desk_draw_lock(cr, w, h, &lk);
+			}
+			desk_lock_settle();
+			desk_draw_lock(cr, w, h, &lk);
+			desk_draw_lock_fx(cr, w, h, &lk);
+			cairo_destroy(cr);
+			cairo_surface_write_to_png(f, out);
+			cairo_surface_destroy(f);
+			made++;
+		}
+		fclose(in);
+		printf("wrote %d pictures\n", made);
+		cairo_surface_destroy(inside);
+		if (pic) {
+			cairo_surface_destroy(pic);
+		}
+		return 0;
+	}
 	const char *only = getenv("DESK_LOCK_FRAME");
 	int cols = 4, rows = 3, tw = w / 2, th = h / 2;
 	cairo_surface_t *sheet = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw * cols, th * rows);
@@ -742,7 +1016,7 @@ static int write_lock(const char *path, int w, int h)
 		cairo_select_font_face(sc, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
 		cairo_set_font_size(sc, 15);
 		cairo_move_to(sc, (i % cols) * tw + 10, (i / cols) * th + th - 12);
-		cairo_show_text(sc, what[i]);
+		desk_text_show(sc, what[i]);
 		cairo_surface_destroy(f);
 	}
 	cairo_destroy(sc);
@@ -889,7 +1163,7 @@ static int write_lock_film(const char *path, int w, int h)
 		all |= 1u << m;
 	}
 	double t0 = lf_now();
-	desk_lock_films(w, h, &base, all);
+	desk_lock_films(w, h, &base, all, false);
 	desk_lock_films_settle();
 	printf("filmed ahead in %.2f s\n", lf_now() - t0);
 	static const struct { int move; const char *name; double len; } MV[] = {
@@ -1026,7 +1300,7 @@ static int write_lock_film(const char *path, int w, int h)
 			base.mood.weather = MO[i].wx;
 			base.mood.heavy = 0.5;
 			double a = lf_now();
-			desk_lock_films(w, h, &base, all);
+			desk_lock_films(w, h, &base, all, false);
 			desk_lock_films_settle();
 			double made = lf_now() - a;
 			/* and a frame of the walk up, as the door is now */
@@ -1046,7 +1320,7 @@ static int write_lock_film(const char *path, int w, int h)
 				MO[i].what, made, drawn * 1e3);
 		}
 	}
-	desk_lock_films(w, h, NULL, 0);
+	desk_lock_films(w, h, NULL, 0, false);
 	cairo_surface_destroy(inside);
 	if (pic) {
 		cairo_surface_destroy(pic);
@@ -1098,7 +1372,7 @@ static int write_camera(const char *path, double s)
 
 #define PREVIEW_USAGE "usage: desk-preview [-o file.png] [-s 1600x1000] [--no-window] " \
 	"[--closed] [--apps] [--shelf] [--console] [--post] [--sounds DIR] [--calendar] " \
-	"[--memo] [--lock] [--lock-film] [--boot[=u,u,...]] [--agenda] [--book] [--book-anim[=u,u,...]] " \
+	"[--memo] [--lock] [--lock-film] [--boot[=u,u,...]] [--plymouth DIR [--plymouth-scale S]] [--agenda] [--book] [--book-anim[=u,u,...]] " \
 	"[--lang en|ja|zh|ko|es|fr|de] [--binder-anim=N[:u,u,...]] [--camera[=SCALE]]\n"
 
 /* DESK_MAT (a preset, #rrggbb, photo or clear), DESK_MAT_PHOTO, DESK_MAT_SIZE
@@ -1159,6 +1433,13 @@ int main(int argc, char **argv)
 	desk_compat();
 	preview_wood();
 	preview_mat();
+	/* DESK_CONSOLE_STYLE=classic: the Control Panel as v0.1 had it (shell.conf console_style) */
+	if (getenv("DESK_CONSOLE_STYLE") && !strcmp(getenv("DESK_CONSOLE_STYLE"), "classic")) {
+		struct desk_console_layout l;
+		desk_console_layout_made(&l);
+		l.classic = 1;
+		desk_set_console(&l);
+	}
 	/* DESK_LOCK_DECOR=halloween: the bookcase dressed too (--shelf, and
 	 * the room through the door) */
 	if (getenv("DESK_LOCK_DECOR") && !strcmp(getenv("DESK_LOCK_DECOR"), "halloween")) {
@@ -1172,6 +1453,8 @@ int main(int argc, char **argv)
 	bool post = false;
 	bool calendar = false, memo = false;
 	const char *boot = NULL;
+	const char *plymouth = NULL;
+	double plymouth_scale = 2.5;
 	bool lock = false, lock_film = false;
 	bool agenda = false;
 	bool book = false, book_anim = false;
@@ -1212,6 +1495,10 @@ int main(int argc, char **argv)
 		} else if (strncmp(argv[i], "--boot", 6) == 0
 			&& (argv[i][6] == '\0' || argv[i][6] == '=')) {
 			boot = argv[i][6] == '=' ? argv[i] + 7 : "";
+		} else if (strcmp(argv[i], "--plymouth") == 0 && i + 1 < argc) {
+			plymouth = argv[++i];
+		} else if (strcmp(argv[i], "--plymouth-scale") == 0 && i + 1 < argc) {
+			plymouth_scale = strtod(argv[++i], NULL);
 		} else if (strcmp(argv[i], "--agenda") == 0) {
 			agenda = true;
 		} else if (strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
@@ -1265,6 +1552,9 @@ int main(int argc, char **argv)
 	if (memo) {
 		return write_memo(path, w, h);
 	}
+	if (plymouth) {
+		return write_plymouth(plymouth, plymouth_scale > 0.5 ? plymouth_scale : 2.5);
+	}
 	if (boot) {
 		return write_boot(path, w, h, boot);
 	}
@@ -1308,7 +1598,8 @@ int main(int argc, char **argv)
 	} else if (console) {
 		struct desk_console_state st = { .wifi_on = true, .volume = 0.62,
 			.brightness = 0.80, .screen = 1.0, .warm = 1.0, .clock = 12.0, .pressed = -1,
-			.antenna = getenv("DESK_AERIAL") ? atof(getenv("DESK_AERIAL")) : 1.0 };
+			.antenna = getenv("DESK_AERIAL") ? atof(getenv("DESK_AERIAL")) : 1.0,
+			.choose_down = -1, .choose_open = -1 };
 		/* the guarded set has four states worth photographing, and no way
 		 * to click one up from here */
 		const char *e;

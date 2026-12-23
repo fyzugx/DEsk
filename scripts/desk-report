@@ -132,6 +132,15 @@ report() {
 	grep -h 'once-a-second round took' "$state/session.log" 2>/dev/null | head -n 3
 	# which screen each touch screen and each pen went to, and whether the machine says it is folded back
 	grep -h 'touch: \|tablet mode: \|pen: ' "$state/session.log" 2>/dev/null | head -n 16
+	# the mice and touchpads (whether a touchpad tells of its fingers together), and what the
+	# first three and four fingers on one did
+	grep -h 'pointer: \|touchpad: ' "$state/session.log" 2>/dev/null | head -n 16
+	# what drew the screen and traced the room (and whether the GPU passed its trial), the
+	# level the desk drew at, and what was slow to move (said in session.log near its start,
+	# which the end of it below can leave out)
+	grep -h 'the screen is drawn \|its trial\|tracing on \|traces the room\|graphics: ' \
+		"$state/session.log" 2>/dev/null | head -n 12
+	grep -h 'slow: ' "$state/session.log" 2>/dev/null | head -n 30
 	pkg_version xdg-desktop-portal-wlr
 
 	section "Settings"

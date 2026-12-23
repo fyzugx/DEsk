@@ -2,7 +2,7 @@
 
 # DEsk を変える
 
-DEsk v0.1 にプラグインの API はありません。MOD はソースへの変更で、DEsk 本体と同じようにビルドしてインストールします。ここでは、その準備、守ってほしい決まり、よくある変更の手順を説明します。先に [ARCHITECTURE.ja.md](ARCHITECTURE.ja.md) でコードの地図を見ておいてください。
+DEsk v0.3 にプラグインの API はありません。MOD はソースへの変更で、DEsk 本体と同じようにビルドしてインストールします。ここでは、その準備、守ってほしい決まり、よくある変更の手順を説明します。先に [ARCHITECTURE.ja.md](ARCHITECTURE.ja.md) でコードの地図を見ておいてください。
 
 DEsk は MIT ライセンスです。配るときは `LICENSE` を同梱し、README に何を変えたかを書いてください。
 
@@ -87,11 +87,11 @@ DEsk が知らないキーは記録に書かれ、ファイルにはそのまま
 
 各行は、その仕事をするプログラムを開きます。`src/settings.c` で：
 
-1. その仕事ができるプログラムの `struct prog` の一覧（好ましい順。`P_DISPLAYS` など）と、最初のプログラムを入れるパッケージを、今の Debian/Ubuntu、Debian 13 / Ubuntu 26.04 より前、Arch、Fedora について言う `struct opens`（`O_DISPLAYS`。そこで何のパッケージもしないなら `""`）。そのプログラムが Wayland のグローバルなしで動かないなら `needs` にその名前を。
+1. その仕事ができるプログラムの `struct prog` の一覧（好ましい順。`P_DISPLAYS` など）と、最初のプログラムを入れるパッケージを、今の Debian/Ubuntu、Debian 13 / Ubuntu 26.04 より前、Arch、Fedora、openSUSE について言う `struct opens`（`O_DISPLAYS`。そこで何のパッケージもしないなら `""`）。そのプログラムが Wayland のグローバルなしで動かないなら `needs` にその名前を。
 2. `SETTINGS` にラベルと説明の付いた `S_ACTION` の行。
-3. インストーラが入れるように、`scripts/install_debian.sh`・`install_ubuntu.sh`・`install_arch.sh`・`install_fedora.sh`・`install-desktop.sh` にパッケージを。Fedora では、そのプログラムが本体とは別のパッケージに分かれていて、本体が「おすすめ」しかしていないことがあります（`ibus-setup` など）。Fedora のインストーラは弱い依存を入れないので、確かめてください。
+3. インストーラが入れるように、`scripts/install_debian.sh`・`install_ubuntu.sh`・`install_arch.sh`・`install_fedora.sh`・`install_opensuse.sh`・`install-desktop.sh` にパッケージを。Fedora では、そのプログラムが本体とは別のパッケージに分かれていて、本体が「おすすめ」しかしていないことがあります（`ibus-setup` など）。Fedora のインストーラは弱い依存を入れないので、確かめてください。
 
-行にはプログラムの名前が添えられ（「ディスプレイ（wdisplays）」）、入っている最初のものを開き、どれも無ければ入れるべきパッケージを示します。
+行にはプログラムの名前が添えられ（「ディスクの使用量（baobab）」）、入っている最初のものを開き、どれも無ければ入れるべきパッケージを示します。
 
 ### 標準のプログラム
 
@@ -141,7 +141,7 @@ org.kde.kate.desktop = Development
 
 ## 9. アイコンとテーマ
 
-- DEsk のアイコンテーマは生成物です：`python3 themes/make-icons.py` が `themes/icons/DEsk` を書きます。形と光はグラデーション、質感は SVG のフィルタで、フィルタなしでも同じ物に見えなければなりません（Qt はフィルタを描きません）。`themes/contact-sheet.py` で一覧の画像を作って見られます。
+- DEsk のアイコンテーマは生成物です。32 px からは Blender で作って光を当てた物です：`python3 art/icons/pages.py PAGES` が紙やラベルに書かれた字を刷り（pycairo と PangoCairo）、`blender -b --factory-startup -P art/icons/icons.py -- DIR --pages PAGES` が一つずつ `DIR/NAME.png`（512 px）に焼き、`python3 themes/make-icons.py --from DIR` が `themes/icons/DEsk` に 32〜256 px で並べます。16〜31 px は `make-icons.py` が描く SVG の絵です。名前が二つ以上あるアイコンは一枚の絵で、ほかの名前はそこへのリンクです。`--from` なしで走らせると（小さい絵を直した後など）、テーマにある 256 px の絵から並べ直します。`themes/contact-sheet.py` で、GTK が探すとおりの一覧の画像を作って見られます。
 - GTK テーマは Adwaita の上に重ねた `themes/gtk/DEsk/gtk-3.0/gtk.css` です。
 - どちらも DEsk 専用の dconf の層に入るので、ほかのデスクトップの見た目は変えません。
 
@@ -156,4 +156,4 @@ meson setup b-asan -Dbuildtype=debug -Db_sanitize=address,undefined
 meson setup b-tsan -Dbuildtype=debug -Db_sanitize=thread
 ```
 
-それぞれビルドし（`meson compile -C b-...`）、サニタイザの版を入れ子で動かして変えた所を通し、Ultra と 2D、長い言語と CJK の言語でプレビューを見て、記録に `[ERROR]` の行が無いか確かめます。これまでの変更をどう確かめてきたかは開発の記録（[design.md](design.md)）にあります。
+それぞれビルドし（`meson compile -C b-...`）、サニタイザの版を入れ子で動かして変えた所を通し、Ultra と 2D、長い言語と CJK の言語でプレビューを見て、記録に `[ERROR]` の行が無いか確かめます。

@@ -1,8 +1,8 @@
-**English** | [日本語](README.ja.md)
+**English** | [日本語](README.ja.md) | [中文](README.zh.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
 # DEsk
 
-**v0.2.2 (BETA)** -- fixes for v0.2.1: logging out that could leave the login closing, Super+Q and the clipboard, gnome-keyring beside KWallet, the Nix package, a short stand-still every few minutes, DISPLAY and Super+P waiting five seconds before they switch the screens, and without a GPU, a crash on logging out and words gone too fast to read. v0.2 brought new things to the desk: a calculator, one notebook to type and write in, Print as a camera that also films, and picture-in-picture as an old phone; touch, an on-screen typewriter, a pen and handwriting, and a screen that turns with the machine; the Control Panel redesigned in four; woods, stains and desk mats; favourites, a clipboard and looks for the drawer. See [RELEASE-NOTES.md](RELEASE-NOTES.md).
+**v0.3 (BETA)** -- the desk made your own, and a place to play: a game space beside the bookcase, where your games stand like boxed games under a TV; more than one desk; a blueprint to rearrange what stands at the back and to put the Control Panel, the clock and the bookcase together your way, with a choice of lamp, desk and front door; more on a window's corner; Shell Settings starting from a contents page; and a letter in the post box when there is a newer DEsk. v0.2 brought a calculator, a notebook, Print as a camera, picture-in-picture as an old phone, touch and a pen, and the Control Panel in four. See [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
 Homepage: https://fyzugx.github.io/DEsk/ -- the highlights, a desk you can try in your browser, the install steps and an FAQ.
 
@@ -62,6 +62,12 @@ sudo sh scripts/install_arch.sh
 sudo sh scripts/install_fedora.sh
 ```
 
+**openSUSE Tumbleweed** (and Slowroll)
+
+```sh
+sudo sh scripts/install_opensuse.sh
+```
+
 Then log out and choose **DEsk** on the login screen.
 
 **NixOS**: a flake kept by the community is in `packaging/nix`; its README
@@ -73,6 +79,13 @@ says how to add it to your system.
   without one. After that it starts at once.
 - To update, get the new release and run the same line again. Your settings
   are kept.
+  A DEsk put in by its installer also gets a letter in the post box when a
+  newer release is out: **Update**, on the back of its corner, opens a terminal
+  that fetches it from DEsk's releases on GitHub, checks its SHA-256 (that it
+  came whole), and runs its installer with the options you used (the password
+  is asked for there). Shell Settings has **Look for a newer DEsk now** and
+  **Update** too, and its "Tell me when there is a newer DEsk" turns the daily
+  look off; only the list of releases is read from github.com.
 - Something went wrong? See [Reporting a problem](#reporting-a-problem).
 
 ### Uninstall
@@ -109,6 +122,13 @@ there -- its material, the light on it, its shadow and the wear of use.
   is), **Unfold / Refold** (maximize and restore), and **Discard** (close:
   crumpled into a ball and tossed).
   Dragging an edge pulls more paper out from behind the sheet.
+  Under those on the back of the corner: **Paperweight** (the sheet stays
+  over the others), **Tracing paper** (see through it), **Favorite** (into
+  the bookshelf's favourites) and **Photocopy** (what is on it, saved and on
+  the clipboard). Shell Settings' Window corners chooses how the corner
+  goes: rolled back over the sheet, as made; simple, the marks on the
+  sheet's heading; or classic, as in v0.1. A program's first window comes up
+  where its last one was closed.
 - **The drawer is the dock.** Pull the brass handle (or press `Super+D`).
   A window down over the handle? Click its bottom edge and it lifts off
   the handle; click again to lay it back down.
@@ -121,9 +141,24 @@ there -- its material, the light on it, its shadow and the wear of use.
   opens on it. At the end of the row stands an **ALL APPS index book**:
   every program from A to Z, with thumb tabs and a line at the top of the
   page to type into (input methods via IBus work).
+- **The game space** is on the wall to the right of the bookshelf (the GAMES
+  plate under the clock, or `Super+G`): a TV, and under it a low shelf where
+  your games stand like boxed games -- those of the game launchers you have,
+  and any program you put there. Take a case out and it opens like a book
+  (how long you have played, a note of your own); take its disc to the
+  console and you go into the TV, the game on the whole screen, while the
+  desk behind it rests. The Super key alone steps back out, and a click on
+  the TV goes back in. Shell Settings' GAMES sets the TV, the other screens,
+  tearing and variable refresh, and a push-to-talk key.
 - **The post box is the notification centre** (`Super+N`). Letters show the
   sender and subject, and a letter taken out lies on the desk, where you
   can carry it anywhere, or click it to put it away.
+  On a letter's corner, READ opens it out in front of the box and, with two
+  or more, Discard all throws them all away; hang the DO NOT DISTURB card on
+  the box and letters come in without a sound. When there is a newer DEsk, a
+  letter says so, and its Update runs the installer for you (once a day DEsk
+  reads the list of its releases from github.com and sends nothing; Shell
+  Settings turns it off).
 - **The Control Panel** (`Super+C`) is a valve-era machine built into the
   back of the desk: real meters, a volume knob, network and Bluetooth
   levers, a fader for the room's lamp and one for the screen's own
@@ -136,6 +171,8 @@ there -- its material, the light on it, its shadow and the wear of use.
   on (IBus works there too); its sheets turn over the wire. The clock
   shows the seconds small beside the minutes, under two lamps that light
   only while a camera or a microphone is in use.
+  Among the pages the clock's keys can show is an ALARM, and a day in the
+  calendar's notebook can hold more than five things to do.
 - **The front door is out in the real world.** The lock screen's door has
   the hour's light -- the sun worked out from your time zone's city, the
   porch lamp coming on at dusk -- and, if you let it ask open-meteo.com for
@@ -160,6 +197,26 @@ there -- its material, the light on it, its shadow and the wear of use.
   screen does -- the drawer, turning to the bookshelf -- moves what lies on
   the others or takes it out of reach. A screen taken away puts its
   windows on one that is left.
+- **More than one desk**, when you want them (Shell Settings' Desks): up to
+  four, side by side, a leather tab for each at the left edge of the screen.
+  A tab, `Super+1` to `4`, or three fingers across the bare desk slide the
+  row along with all its paper, while what stands at the back stays where it
+  is.
+- **The touchpad is a hand.** Three fingers do to the window under the
+  pointer what a hand does on a touch screen -- thrown to a side it lies on
+  that half, down it folds, up the windows spread out, closed together it is
+  thrown away -- and four turn to the drawer, the bookshelf, the Control
+  Panel and the post box. Pinches reach programs, to zoom.
+- **Make it your own.** Shell Settings' LAYOUT opens the blueprint: the desk
+  drawn on sheets of blueprint paper laid over it. Carry the Control Panel,
+  the clock or the post box to another's place; put the Control Panel
+  together (its lid, switches, parts and sizes, and buttons of your own),
+  and the clock (its case, display and keys); order and colour the binders,
+  and choose what stands on the bookshelf's lower shelf, photo frames with
+  your own photos among them; make the drawer longer or deeper. Sign the
+  title block and the desk is built that way. Shell Settings also moves the
+  lamp (near right, near left or the middle), makes the desk of wood, metal,
+  plastic or stone, and chooses the front door.
 - **X11 apps** run through Xwayland, and windows that draw their own frames
   sit on paper too.
 - **The screen lock is the front door** (`Super+L`, or logind): you walk
@@ -221,9 +278,8 @@ browser, a file manager and a text editor. The drawer's things and
   settings, borrowed programs, sounds, the room, things on the desk.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) -- every setting, file and
   environment variable.
-- [RELEASE-NOTES.md](RELEASE-NOTES.md) -- what is in v0.2.2, v0.2.1 and v0.2,
+- [RELEASE-NOTES.md](RELEASE-NOTES.md) -- what is in v0.3 and the versions before it,
   and what is known not to work yet.
-- [docs/design.md](docs/design.md) -- the full development log (in Japanese).
 
 ## As a desktop
 
@@ -247,7 +303,7 @@ appearance dialogs (which need xfsettingsd, and xfsettingsd overwrites
 GSettings with Xfce's defaults as it starts) are not used.
 
 ```sh
-sudo sh scripts/install_debian.sh     # DEsk and the whole set (install_ubuntu.sh, install_arch.sh, install_fedora.sh)
+sudo sh scripts/install_debian.sh     # DEsk and the whole set (install_ubuntu.sh, install_arch.sh, install_fedora.sh, install_opensuse.sh)
 sh scripts/install-desktop.sh         # only the programs (shows them, then asks for sudo)
 sh scripts/install-desktop.sh --extras   # and the office suite, mail...
 ```
@@ -263,14 +319,14 @@ Ubuntu the same set is also one package:
 | pictures, documents, music and video | Ristretto, Atril, Parole |
 | tools | Engrampa, GNOME Disks |
 | networks, Bluetooth, sound | NetworkManager with its applet and editor, Blueman, PipeWire, pavucontrol |
-| displays, looks, defaults | wdisplays, nwg-look (GNOME Tweaks on Ubuntu 24.04 and Fedora), Xfce's MIME settings |
+| displays, looks, defaults | Xfce's Display settings (xfce4-display-settings, opened through DEsk's `desk-display-settings`; else wdisplays), nwg-look (GNOME Tweaks on Ubuntu 24.04 and Fedora), Xfce's MIME settings |
 | printing | system-config-printer, CUPS |
-| notices | udiskie (memory sticks mounted, with a letter), poweralertd (low battery; batsignal on Arch; none on Fedora), package-update-indicator (updates; Debian and Ubuntu) |
-| looking after the machine | QDirStat (disk usage), LXQt's date and time and users, Mugshot (your name and picture), Seahorse (passwords and keys; where KWallet is installed, it keeps the passwords, gnome-keyring is not added, and Debian and Ubuntu get KWallet Manager in Seahorse's place), gnome-packagekit (adding and removing programs), Back In Time (backups), Xfce Task Manager, hardinfo2 (about this computer); baobab and Deja Dup on Arch; no Mugshot on Fedora |
+| notices | udiskie (memory sticks mounted, with a letter), poweralertd (low battery; batsignal on Arch; none on Fedora or openSUSE), package-update-indicator (updates; Debian and Ubuntu) |
+| looking after the machine | the Disk Usage Analyzer (baobab), LXQt's date and time and users (with its translations, lxqt-admin-l10n, on Debian and Ubuntu; not on openSUSE), Mugshot (your name and picture), Seahorse (passwords and keys; where KWallet is installed, it keeps the passwords, gnome-keyring is not added, and Debian and Ubuntu get KWallet Manager in Seahorse's place), GNOME's Software (adding and removing programs), Déjà Dup (backups), Xfce Task Manager, CPU-X (about this computer) -- each in the seven languages; where one is not installed, the one used before (QDirStat, gnome-packagekit, Back In Time, hardinfo2) opens instead; no Mugshot on Fedora |
 | passwords | MATE's polkit agent, GNOME Keyring |
 | plumbing | xdg-desktop-portal (wlr, gtk), Xwayland, xdg-user-dirs, xdg-utils, wl-clipboard, grim, ffmpeg, curl |
 | looks | Qt's GTK platform theme, so Qt programs match the GTK ones |
-| typing and fonts | IBus (and Mozc for Japanese), Noto (CJK, emoji), the URW base 35, Klee One (not on Arch or Fedora) |
+| typing and fonts | IBus (and Mozc for Japanese), Noto (CJK, emoji), the URW base 35, Klee One (not on Arch, Fedora or openSUSE) |
 | `--extras` | LibreOffice (drawn with GTK), Thunderbird, Galculator, Xfce Task Manager, Simple Scan |
 
 The classic GTK programs of Xfce and MATE come first because they are the
@@ -398,7 +454,8 @@ disk, each 1.0-9.9, on brass-rimmed meters; the base score is the lowest.
 The simplest way is the installer for your distribution (below), which
 brings everything. To build it yourself:
 
-- wlroots 0.18 (Debian 13 has it, and Fedora 43 and later as `wlroots0.18`;
+- wlroots 0.18 (Debian 13 has it, Fedora 43 and later as `wlroots0.18`, openSUSE
+  Tumbleweed as `wlroots-0_18`;
   Ubuntu 24.04 has 0.17, Ubuntu 26.04 only 0.19 and Arch only 0.20, so the
   installers build 0.18.3 from its release into `/opt/desk-wlroots`, used by
   DEsk alone through its run path)
@@ -429,8 +486,8 @@ advance (then it is cached).
 | memory | 4 GB (DEsk itself about 370 MB without a GPU, 530-700 MB with one, up to about 900 MB at Ultra on 1920x1080) | 8 GB or more |
 | GPU | none needed (a long first login) | OpenGL ES 3.0 with GBM (Mesa Intel, AMD, Nouveau; VMware's SVGA3D) |
 | screen | 800x600 (the whole room shrinks; small labels get very small) | 1366x768 or more (1440x900 is the size it was designed at) |
-| disk | about 1 GB (`--bare`; `--no-apps` adds what Shell Settings opens) | 2-2.7 GB with the whole set |
-| system | Debian 13, Ubuntu 24.04 / 26.04 LTS, Arch Linux, Fedora 43 / 44 | the same |
+| disk | about 1.5 GB (`--bare`; `--no-apps` adds what Shell Settings opens) | 2.5-3 GB with the whole set |
+| system | Debian 13, Ubuntu 24.04 / 26.04 LTS, Arch Linux, Fedora 43 / 44, openSUSE Tumbleweed | the same |
 
 The memory is what DEsk itself held after 10-40 minutes of use (nested, the
 screen put together on the CPU; 2026-12-02). It levels off within a few
@@ -453,20 +510,25 @@ Inside your current session, as a window:
 
 As a session of its own, picked from the login screen (GDM, SDDM, LightDM,
 Plasma Login Manager), use the installer for your system
-([Install](#install)). All four take the same options:
+([Install](#install)). All five take the same options:
 
 ```sh
-sudo sh scripts/install_debian.sh              # or install_ubuntu.sh, install_arch.sh, install_fedora.sh
+sudo sh scripts/install_debian.sh              # or install_ubuntu.sh, install_arch.sh, install_fedora.sh, install_opensuse.sh
 sudo sh scripts/install_debian.sh --no-apps    # DEsk, what it needs and what Shell Settings opens
 sudo sh scripts/install_debian.sh --bare       # DEsk and what it needs, no programs (containers)
 sudo sh scripts/install_debian.sh --prefix /opt/desk
+sudo sh scripts/install_debian.sh --no-boot-screen   # leave the computer's start as it is
 ```
 
 `sh scripts/install_session.sh` picks the right one by itself and keeps what
 it says in `~/.local/state/desk/install.log`. Each installer does the same
 (derivatives such as Mint, Pop!_OS, EndeavourOS, Manjaro, CachyOS and Nobara are recognised):
 packages, a release build in `build-install`, the PAM file, the login entry,
-and the removal of what the old name, DeskWM, left behind (after asking).
+DEsk's boot screen, and the removal of what the old name, DeskWM, left behind
+(after asking). The boot screen is a Plymouth theme, `desk-clock`: the desk's
+clock counting in the dark as the computer starts. Where Plymouth already shows
+the start, it is switched to the first time (`--no-boot-screen` only puts it
+there).
 Every program Shell Settings' System tab opens is installed, `--no-apps` or
 not, and at the end `desk-settings --check` lists what each row opens (or
 which package would bring it).
@@ -509,8 +571,11 @@ GPU's to trace.
 | `Super+M` | fold / unfold the focused sheet |
 | `Super+D` | open / close the drawer |
 | `Super+A` | look up at the bookshelf |
+| `Super` (alone) | the same as `Super+A`, when it is pressed and let go with no other key, click or wheel in between (not held longer than a second and a half, not while a window has asked for every key, at the front door, or while something on the desk is being typed into). Shell Settings, Keyboard and pointer, turns it off |
+| `Super` held a moment | the key card: the desk's keys as shell.conf has them, your own too, printed on a card; let go and it goes down |
 | `Super+C` | the Control Panel |
 | `Super+N` | the post box |
+| `Super+G` | the game space; in a game, out to the wall, and the same again back in (a controller's home button too) |
 | `Super+F` | the focused window on the whole screen, and back (games) |
 | `Super+Left` / `Super+Right` | the focused window on the left / right half of its screen; the same key again puts it back (or let go of a window at the left or right edge of the screen) |
 | `Alt+Tab` (Alt held) | every window spread out over the desk, the folded ones too, each labelled with its program's icon and name; `Tab` and `Shift+Tab` go round them last used first, the arrows go to the next one that way, or point at one. Let go of Alt (or `Enter`, or click) to go there, `Esc` (or click the desk) to put them back. A quick `Alt+Tab` goes back to the window before, without spreading them |
@@ -523,7 +588,18 @@ GPU's to trace.
 | `Ctrl+Print` / `Alt+Print` | screenshot of the whole screen / of the window in front. While a film is being made, any Print stops it |
 | `Super+Shift+S` | the same as `Print`: the camera put up to your eye (the key other desktops use for a part of the screen) |
 | `Super+L` | lock the screen: the front door; type the password, Enter (or click the key) |
+| `Super+1` ... `Super+4`, `Super+Ctrl+Left` / `Right` | another desk: the row of desks slides along with all their paper, while the Control Panel, the clock, the post box and the ALL APPS plate stay where they are (or click its leather tab on the screen's left edge, or sweep three fingers across the bare desk) |
+| `Super+Shift+Ctrl+Left` / `Right` | the window in front carried to the desk before or after, and you with it: it stays where it is as the desks go by under it (or let go of a window on a tab: it goes there, and you stay) |
 | `Super+Esc` / `Alt+Esc` | log out (asking the windows to close first) |
+
+The desk's keys can be moved in `shell.conf`: `shortcut.<action> = <keys>`,
+as `shortcut.terminal = Ctrl+Alt+t` (`none` for no key). The actions and how
+keys are written are in docs/CONFIGURATION.md, under "The desk's keys". A
+shortcut's key reaches no window, going down or coming up (its modifiers do).
+
+Keys of your own start programs: `launch.<keys> = <program>` in `shell.conf`,
+a desktop file id or a command line (docs/CONFIGURATION.md, "Your own keys
+for programs").
 
 ### What Ctrl does
 

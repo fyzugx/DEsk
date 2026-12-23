@@ -824,9 +824,7 @@ static void pad_view_rules(GtkTextView *tv, cairo_t *cr, const GdkRectangle *vis
 }
 
 /* And, down in the corner the page is lifted by, as somebody would pencil it on a new notebook's
- * first page: what the corner is for, and an arrow to it (2026-11-12, the owner: ノートがわかりにくい
- * ので、何も書き込んでないときは右下をクリックして詳細を表示みたいな文字を書いておく（手書き風の
- * フォント、矢印込）). Gone with the first thing typed or written, as the hint above is. */
+ * first page: what the corner is for, and an arrow to it (2026-11-12). Gone with the first thing typed or written, as the hint above is. */
 static void pad_view_corner_hint(GtkTextView *tv, cairo_t *cr)
 {
 	GdkRectangle vis;
@@ -3941,8 +3939,7 @@ static void turn_hand_lets_go(struct pad *p, gint64 t_us)
 		p->turn.by_corner = false;
 		if (p->turn.dir > 0) {
 			/* the foot's corner tapped: up only as far as what can be done shows; over to the
-			 * next page (or a new one) only taken across by hand, or by a key (2026-11-11, the
-			 * owner: a click shows the items, no more) */
+			 * next page (or a new one) only taken across by hand, or by a key (2026-11-11: a click shows the items, no more) */
 			p->turn.propped = true;
 			p->turn.prop = prop_angle(p);
 			p->turn.w = 4.0;

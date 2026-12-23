@@ -33,6 +33,7 @@ struct desk_occasion_conf {
 	int bday_month, bday_day;    /* 0: none set */
 	bool celebrations;           /* the door dressed, and the shows */
 	bool weather;                /* ask for the weather */
+	unsigned door;               /* the front door as chosen: DESK_DOOR_LOOK */
 };
 
 /* changed(data) on the compositor's loop when the weather comes in */

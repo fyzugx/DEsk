@@ -14,6 +14,8 @@
 #                  opens, not the other recommended programs
 #   --bare         only DEsk and what it needs: no programs (for a container)
 #   --prefix DIR   where DEsk goes (default /usr/local)
+#   --no-boot-screen  leave the computer's start as it is (DEsk's boot screen
+#                  is put in, not switched to)
 #   --help         this
 #
 # DEsk is built on wlroots 0.18, which Debian has from 13 on, so all of
@@ -24,12 +26,13 @@
 # screen.
 set -eu
 
-yes=0 apps=1 sets=1 prefix=/usr/local
+yes=0 apps=1 sets=1 boot=1 prefix=/usr/local
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--yes|-y) yes=1 ;;
 	--no-apps) apps=0 ;;
 	--bare) apps=0 sets=0 ;;
+	--no-boot-screen) boot=0 ;;
 	--prefix)
 		[ $# -ge 2 ] || { echo "install_debian.sh: --prefix wants a folder" >&2; exit 2; }
 		prefix=$2
@@ -234,20 +237,21 @@ set|sound: devices and levels|pavucontrol
 set|printers|system-config-printer
 set|printing service|cups
 set|disks (GNOME Disks)|gnome-disk-utility
-set|disk usage (QDirStat)|qdirstat baobab
+set|disk usage (Disk Usage Analyzer)|baobab qdirstat
 set|colour profiles: the service|colord
 set|date, time and users (from LXQt)|lxqt-admin
+set|date, time and users: in your language|lxqt-admin-l10n
 set|your name and picture (Mugshot)|mugshot
 set|passwords and keys (Seahorse)|seahorse
-set|adding and removing programs|gnome-packagekit
-set|backups (Back In Time)|backintime-qt deja-dup
-set|full-colour icons (Back In Time wants them)|adwaita-icon-theme-legacy yaru-theme-icon
+set|adding and removing programs (Software)|gnome-software gnome-packagekit
+set|backups (Deja Dup)|deja-dup backintime-qt
+set|full-colour icons (for the rows and older programs)|adwaita-icon-theme-legacy yaru-theme-icon
 set|what the computer is doing|xfce4-taskmanager
-set|about this computer|hardinfo2 cpu-x
+set|about this computer (CPU-X)|cpu-x hardinfo2
 set|about this computer: the graphics part|mesa-utils
 set|Qt 6 programs on Wayland|qt6-wayland
 set|Qt 5 programs on Wayland|qtwayland5
-set|displays (wdisplays)|wdisplays
+set|displays (Xfce Display settings, or wdisplays)|xfce4-settings wdisplays
 set|default programs (Xfce MIME settings)|xfce4-settings
 set|theme, icons and cursor (nwg-look)|nwg-look gnome-tweaks
 set|Qt 6 programs dressed as the GTK ones|qt6-gtk-platformtheme
@@ -438,6 +442,18 @@ for f in "$prefix/bin/desk" "$prefix/bin/desk-session" /etc/pam.d/desk; do
 	[ -e "$f" ] || die "$f is not there after installing"
 done
 say "  $prefix/bin/desk and the programs that go with it (desk-session, desk-settings...)"
+# A note of how DEsk was put in, for desk-update (a newer release, offered by a letter, is put
+# in with the same installer and options): the installer, its options, the version, the day.
+inst_opts=""
+[ "$sets" = 0 ] && inst_opts="--bare"
+[ "$sets" = 1 ] && [ "$apps" = 0 ] && inst_opts="--no-apps"
+[ "$boot" = 0 ] && inst_opts="${inst_opts:+$inst_opts }--no-boot-screen"
+[ "$prefix" = /usr/local ] || inst_opts="${inst_opts:+$inst_opts }--prefix=$prefix"
+inst_ver=$(sed -n "s/^  version: '\([^']*\)',.*/\1/p" "$root/meson.build" | head -n 1)
+printf 'installer=%s\noptions=%s\nversion=%s\ndate=%s\n' "$(basename "$0")" "$inst_opts" \
+	"$inst_ver" "$(date +%Y-%m-%d)" > "$tmp/installed"
+as_root install -D -m 644 "$tmp/installed" "$data/desk/installed" \
+	|| say "Note: $data/desk/installed could not be written (desk-update will not offer updates)."
 say "  /etc/pam.d/desk (the screen lock checks the password as login does)"
 
 # The login screen. GDM, SDDM and LightDM all read /usr/share/wayland-sessions,
@@ -503,6 +519,18 @@ case "$prefix" in
 	say "        XDG_DATA_DIRS=$prefix/share:/usr/local/share:/usr/share"
 	;;
 esac
+
+# -- the boot screen (2026-12-22) ----------------------------------------------
+# DEsk's boot screen -- the desk's clock alone in the dark room, counting the start -- is put where Plymouth
+# looks; where Plymouth already shows this computer's start, it is made the one it shows, the initramfs made
+# again (install_boot_screen.sh: only the first time; --no-boot-screen, or --bare, only puts it there).
+step "The boot screen"
+if [ "$boot" = 1 ] && [ "$sets" = 1 ]; then
+	as_root sh "$root/scripts/install_boot_screen.sh" "$data/desk/plymouth" \
+		|| say "Note: the boot screen was not switched to (above); DEsk itself is installed."
+else
+	as_root sh "$root/scripts/install_boot_screen.sh" "$data/desk/plymouth" --place-only || true
+fi
 
 # -- 4. the old name --------------------------------------------------------
 # DEsk was DeskWM: deskwm, deskwm-session... The old installer put it in

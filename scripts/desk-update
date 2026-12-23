@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+# desk-update -- a newer DEsk from GitHub, looked for and, asked to, put in.
+#
+# desk-update check VERSION VERSION is this DEsk's (0.3.0). Says, as key=value lines, the
+# newest release that is newer: its version, tag, name, page, the
+# start of its notes, and whether it can be put in from here (install).
+# 0: there is one; 1: none newer; 2: could not find out;
+# 3: this DEsk was not put in by its installer (nothing to do).
+# desk-update install TAG In a terminal: the release fetched, its SHA-256 checked, unpacked,
+# and its installer run as the first time
+# (sudo asks for the password here). Used from the next login.
+#
+# DEsk runs "check" once a day (Shell Settings: update_check), and when Shell Settings' Look now
+# asks it to, and posts a letter when there is one; the letter's Update button, and Shell
+# Settings', open a terminal on "install". Only a request for the list of releases is sent, with
+# no name in it.
+#
+# What is fetched comes from DEsk's releases on GitHub, over https only, and is checked against
+# the release's own SHA-256 -- that it came whole. That is as safe as fetching it from the
+# release's page by hand, and no safer: no key is kept to sign the releases with.
+# Nothing is put in until the installer is started here, and the password typed for it.
+#
+# For trying it (never for real use): DESK_UPDATE_API (the list's address; http only to this
+# machine), DESK_UPDATE_INSTALLED (the installer's note), DESK_UPDATE_CACHE,
+# DESK_UPDATE_DRY=1 (stop before the installer), DESK_UPDATE_SUDO (instead of sudo; empty: none).
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.parse
+import urllib.request
+
+API = 'https://api.github.com/repos/fyzugx/DEsk/releases'
+
+
+def share_dir():
+    """where the installer put the desk's own files: <prefix>/share/desk, beside <prefix>/bin"""
+    here = os.path.dirname(os.path.realpath(__file__))
+    return os.path.join(os.path.dirname(here), 'share', 'desk')
+
+
+def env_path(name, default):
+    v = os.environ.get(name)
+    return v if v else default
+
+
+def version_of(tag):
+    """'v0.2.2', 'v0.2' -> (0, 2, 2), (0, 2, 0); None for anything else"""
+    m = re.fullmatch(r'v?(\d+)\.(\d+)(?:\.(\d+))?', tag.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def allowed_url(url):
+    """https anywhere; http only to this machine, for trying it"""
+    u = urllib.parse.urlparse(url)
+    if u.scheme == 'https':
+        return True
+    return u.scheme == 'http' and u.hostname in ('127.0.0.1', 'localhost', '::1')
+
+
+def fetch(url, timeout=20):
+    if not allowed_url(url):
+        raise OSError('refusing ' + url)
+    req = urllib.request.Request(url, headers={
+        'User-Agent': 'DEsk',
+        'Accept': 'application/vnd.github+json',
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def releases():
+    data = json.loads(fetch(env_path('DESK_UPDATE_API', API)).decode('utf-8'))
+    if not isinstance(data, list):
+        raise ValueError('not a list of releases')
+    out = []
+    for r in data:
+        if not isinstance(r, dict) or r.get('draft'):
+            continue
+        v = version_of(str(r.get('tag_name', '')))
+        if v:
+            out.append((v, r))
+    return out
+
+
+def asset(rel, suffix):
+    for a in rel.get('assets') or []:
+        name = str(a.get('name', ''))
+        if name.startswith('DEsk-') and name.endswith(suffix):
+            url = str(a.get('browser_download_url', ''))
+            if allowed_url(url):
+                return name, url
+    return None, None
+
+
+def installed_note():
+    """what the installer noted when it put DEsk in: {'installer': ..., 'options': ...}"""
+    path = env_path('DESK_UPDATE_INSTALLED', os.path.join(share_dir(), 'installed'))
+    note = {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                k, sep, v = line.rstrip('\n').partition('=')
+                if sep:
+                    note[k.strip()] = v.strip()
+    except OSError:
+        return None
+    return note if note.get('installer') else None
+
+
+def one_line(text, n=400):
+    """the start of the notes, one paragraph on one line, without Markdown's marks"""
+    text = (text or '').replace('\r', '')
+    para = text.strip().split('\n\n')[0] if text.strip() else ''
+    para = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', para)
+    para = re.sub(r'[*_`#>]', '', para)
+    para = ' '.join(para.split())
+    return para if len(para) <= n else para[:n - 1].rstrip() + '…'
+
+
+def check(version):
+    if installed_note() is None:
+        print('installer=no')
+        return 3
+    mine = version_of(version)
+    if not mine:
+        print('error=not a version: ' + version, file=sys.stderr)
+        return 2
+    try:
+        found = releases()
+    except (OSError, ValueError) as e:
+        print('error=' + str(e), file=sys.stderr)
+        return 2
+    newer = [x for x in found if x[0] > mine]
+    if not newer:
+        return 1
+    v, r = max(newer, key=lambda x: x[0])
+    tar, _ = asset(r, '.tar.gz')
+    sha, _ = asset(r, '.tar.gz.sha256')
+    can = bool(tar and sha)
+    print('version=%d.%d.%d' % v)
+    print('tag=' + one_line(str(r.get('tag_name', '')), 40))
+    print('name=' + one_line(str(r.get('name') or r.get('tag_name', '')), 90))
+    page = str(r.get('html_url', ''))
+    print('page=' + (page if allowed_url(page) else ''))
+    print('install=' + ('yes' if can else 'no'))
+    print('notes=' + one_line(str(r.get('body', ''))))
+    return 0
+
+
+# -- install -----------------------------------------------------------------------
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def wait_enter(prompt):
+    try:
+        input(prompt)
+    except EOFError:
+        pass
+
+
+def download(url, path):
+    if not allowed_url(url):
+        raise OSError('refusing ' + url)
+    req = urllib.request.Request(url, headers={'User-Agent': 'DEsk'})
+    with urllib.request.urlopen(req, timeout=60) as r, open(path + '.part', 'wb') as f:
+        total = int(r.headers.get('Content-Length') or 0)
+        got = 0
+        while True:
+            b = r.read(1 << 16)
+            if not b:
+                break
+            f.write(b)
+            got += len(b)
+            if total:
+                print('\r  %s  %d%%' % (os.path.basename(path), got * 100 // total), end='', flush=True)
+    os.replace(path + '.part', path)
+    print('\r  %s  done%s' % (os.path.basename(path), ' ' * 8), flush=True)
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def unpack(tar_path, into):
+    with tarfile.open(tar_path, 'r:gz') as t:
+        if hasattr(tarfile, 'data_filter'):
+            t.extractall(into, filter='data')
+            return
+        root = os.path.realpath(into)
+        for m in t.getmembers():
+            p = os.path.realpath(os.path.join(into, m.name))
+            if not (p == root or p.startswith(root + os.sep)) or m.issym() or m.islnk() or m.isdev():
+                raise OSError('a path out of place in the archive: ' + m.name)
+        t.extractall(into)
+
+
+# the release folder whose installer is running now (for what Ctrl+C says), '' while none is
+INSTALLER_AT = ''
+
+
+def installer_for(note):
+    """the installer the note names, if it is one of ours; else the one for this system"""
+    known = ('install_debian.sh', 'install_ubuntu.sh', 'install_arch.sh', 'install_fedora.sh',
+             'install_opensuse.sh')
+    if note.get('installer') in known:
+        return note['installer']
+    ids = []
+    try:
+        with open('/etc/os-release', encoding='utf-8') as f:
+            for line in f:
+                k, _, v = line.strip().partition('=')
+                if k in ('ID', 'ID_LIKE'):
+                    ids += v.strip('"').split()
+    except OSError:
+        pass
+    for i in ids:
+        if i in ('ubuntu', 'linuxmint', 'pop'):
+            return 'install_ubuntu.sh'
+        if i == 'debian':
+            return 'install_debian.sh'
+        if i in ('arch', 'endeavouros', 'manjaro', 'cachyos'):
+            return 'install_arch.sh'
+        if i in ('fedora', 'nobara'):
+            return 'install_fedora.sh'
+        if i in ('opensuse', 'suse') or i.startswith('opensuse-'):
+            return 'install_opensuse.sh'
+    return None
+
+
+def install(tag):
+    say('DEsk update: %s' % tag)
+    say('')
+    note = installed_note()
+    if note is None:
+        say('This DEsk was not put in by its installer, so there is nothing here to update it with.')
+        wait_enter('Press Enter to close. ')
+        return 3
+    page = ''
+    try:
+        found = [r for v, r in releases() if str(r.get('tag_name', '')) == tag]
+    except (OSError, ValueError) as e:
+        say('Could not read the list of releases: %s' % e)
+        wait_enter('Press Enter to close. ')
+        return 2
+    if not found:
+        say('There is no release %s.' % tag)
+        wait_enter('Press Enter to close. ')
+        return 2
+    rel = found[0]
+    page = str(rel.get('html_url', ''))
+    tar_name, tar_url = asset(rel, '.tar.gz')
+    sha_name, sha_url = asset(rel, '.tar.gz.sha256')
+    if not (tar_url and sha_url):
+        say('This release has no archive with its SHA-256 to put in from here, so nothing is put in.')
+        if page:
+            say('It can be had from its page: ' + page)
+        wait_enter('Press Enter to close. ')
+        return 2
+    cache = env_path('DESK_UPDATE_CACHE', os.path.join(
+        os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'desk', 'update'))
+    where = os.path.join(cache, re.sub(r'[^A-Za-z0-9._-]', '_', tag))
+    os.makedirs(where, exist_ok=True)
+    try:
+        say('Fetching:')
+        tar_path = os.path.join(where, tar_name)
+        sha_path = os.path.join(where, sha_name)
+        download(sha_url, sha_path)
+        download(tar_url, tar_path)
+        say('Checking:')
+        with open(sha_path, encoding='utf-8') as f:
+            want = f.read().split()
+        if not want or sha256_of(tar_path) != want[0].lower():
+            say('  SHA-256 does not match: nothing is put in.')
+            wait_enter('Press Enter to close. ')
+            return 2
+        say('  SHA-256  good (it came whole)')
+        work = tempfile.mkdtemp(prefix='unpacked-', dir=where)
+        unpack(tar_path, work)
+        tops = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
+        if len(tops) != 1:
+            say('The archive is not laid out as a release is.')
+            wait_enter('Press Enter to close. ')
+            return 2
+        src = os.path.join(work, tops[0])
+    except (OSError, tarfile.TarError, ValueError) as e:
+        say('Could not fetch or unpack it: %s' % e)
+        say('Nothing was put in.')
+        wait_enter('Press Enter to close. ')
+        return 2
+    inst = installer_for(note)
+    if not inst or not os.path.isfile(os.path.join(src, 'scripts', inst)):
+        say('There is no installer here for this system.')
+        wait_enter('Press Enter to close. ')
+        return 2
+    opts = shlex.split(note.get('options', ''))
+    opts = [o for o in opts if o in ('--no-apps', '--bare', '--no-boot-screen') or o.startswith('--prefix=')]
+    sudo = os.environ.get('DESK_UPDATE_SUDO', 'sudo')
+    cmd = ([sudo] if sudo else []) + ['sh', os.path.join('scripts', inst)] + opts
+    say('')
+    say('The installer, as the first time:')
+    say('  ' + ' '.join(shlex.quote(c) for c in cmd))
+    say('  (in %s)' % src)
+    if os.environ.get('DESK_UPDATE_DRY') == '1':
+        say('(DESK_UPDATE_DRY: not run)')
+        wait_enter('Press Enter to close. ')
+        return 0
+    wait_enter('Press Enter to put it in (Ctrl+C to stop). ')
+    global INSTALLER_AT
+    INSTALLER_AT = src
+    r = subprocess.run(cmd, cwd=src)
+    INSTALLER_AT = ''
+    say('')
+    if r.returncode == 0:
+        # (the archive is not needed again; the folder is: uninstall.sh is run from the folder DEsk was put
+        # in from, which keeps the record of what was installed -- 2026-12-23)
+        try:
+            os.remove(tar_path)
+        except OSError:
+            pass
+        say('Done. The new DEsk is used from the next login.')
+        say('It was put in from %s (scripts/uninstall.sh there takes it out again).' % src)
+    else:
+        # (what it did before it stopped stays done: it is run again to finish, not undone)
+        say('The installer stopped (above). It can be run again from %s:' % src)
+        say('  ' + ' '.join(shlex.quote(c) for c in cmd))
+    wait_enter('Press Enter to close. ')
+    return 0 if r.returncode == 0 else 2
+
+
+def main(argv):
+    if len(argv) == 3 and argv[1] == 'check':
+        return check(argv[2])
+    if len(argv) == 3 and argv[1] == 'install':
+        try:
+            return install(argv[2])
+        except KeyboardInterrupt:
+            if INSTALLER_AT:
+                print('\nStopped while the installer was running: what it had done stays done. It can be run '
+                      'again from ' + INSTALLER_AT + '.')
+            else:
+                print('\nStopped: nothing was put in.')
+            return 2
+    print('usage: desk-update check VERSION | install TAG', file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

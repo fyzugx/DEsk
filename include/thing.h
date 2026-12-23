@@ -275,6 +275,22 @@ void desk_keys_room(struct desk_server *server, int top);
 void desk_run(const char *program);
 void desk_run_with(const char *program, const char *const *words);
 
+/* The desk mat as its case in the drawer shows it: out on the desk (true), or rolled up in
+ * it, and its cloth's colour. And the case pressed: the mat rolled up into it, or out of
+ * it onto the desk (a green one if none has been chosen), and kept so (desk_mat_out). */
+bool desk_mat_case_state(float cloth[3]);
+void desk_mat_case_press(struct desk_server *server);
+/* More than one desk (wm.c, desks_*): how many desks the paper can lie on (1: just the desk, as
+ * it always was), the one in front of you now (0 the first), and another gone to. */
+int desk_pads(const struct desk_server *server);
+int desk_pad_now(const struct desk_server *server);
+void desk_pad_go(struct desk_server *server, int k);
+/* (and what the desk asks of the desks' tabs, thing-desks.c: the tab at x, y on the screen,
+ * whatever lies over it, or -1) */
+int desk_tab_at(double x, double y);
+/* (the tabs' own layer: over what lies folded on the desk, under the windows; it goes up with
+ * the desk when the drawer comes out, and stays where it is as the desks slide by) */
+struct wlr_scene_tree *desk_tabs_layer(const struct desk_server *server);
 /* ---- for what lies on the desk itself, under the windows ---- */
 
 /* Is the desk out of the hand's reach: covered (desk_covered), or the drawer out, the windows

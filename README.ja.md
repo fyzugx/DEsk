@@ -1,4 +1,4 @@
-[English](README.md) | **日本語**
+[English](README.md) | **日本語** | [中文](README.zh.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
 # DEsk
 
@@ -14,7 +14,7 @@ iOS 6 のころのように画面の中の物を本物そっくりに描く考�
 部屋はレイトレースで描かれ、一つの電気スタンドがそのすべてを照らします。
 フラットな懐古スキンではなく、ウォルナットの木目・引き出しのフェルト・紙の繊維・レザーのステッチをピクセル単位で組んでいます。
 
-**v0.2.2 (BETA)** — v0.2.1 の直しの版です（ログアウトでログインが closing のまま残る件、Super+Q とクリップボード、KWallet のある機械の gnome-keyring、Nix のパッケージ、数分ごとの一瞬の止まり、DISPLAY と Super+P は 5 秒待ってから切り替える、GPU が無い時のログアウトでの落ちと、すぐ消える言葉）。v0.2 は机の道具が増えた版です（電卓、打つのも書くのもできるノート、録画もできる Print のカメラ、古い電話になった動画の小窓）。タッチ・画面のタイプライター・ペンと手書き・画面の自動回転、四つの区画に作り直した Control Panel、木とステインと机のマット、お気に入り・クリップボード・引き出しの見た目も。直したこと・中身・分かっている制限は [RELEASE-NOTES.ja.md](RELEASE-NOTES.ja.md) に。
+**v0.3 (BETA)** — 机を自分の物にして、遊べるようにした版です。本棚の横のゲームスペース（TV の下の棚にゲームがパッケージのように立ちます）、何枚もの机、奥に置く物を入れ替え Control Panel・時計・本棚を好きに組める設計図（ランプ・机の素材・玄関の戸も選べます）、窓の角に増えた操作、目次から始まる Shell Settings、新しい DEsk が出たらポストに届く手紙。v0.2 は電卓・ノート・カメラになった Print・古い電話になった動画の小窓・タッチとペン・四つの区画の Control Panel の版でした。変わったこと・中身・分かっている制限は [RELEASE-NOTES.ja.md](RELEASE-NOTES.ja.md) に。
 
 ホームページ： https://fyzugx.github.io/DEsk/ （ハイライト、ブラウザで触れる机、インストールの手順、よくある質問）
 
@@ -54,6 +54,12 @@ sudo sh scripts/install_arch.sh
 sudo sh scripts/install_fedora.sh
 ```
 
+**openSUSE Tumbleweed**（Slowroll も）
+
+```sh
+sudo sh scripts/install_opensuse.sh
+```
+
 終わったらログアウトして、ログイン画面で **DEsk** を選びます。
 
 **NixOS**：コミュニティが保守する flake が `packaging/nix` にあります。システムへの加え方はその README に。
@@ -61,6 +67,11 @@ sudo sh scripts/install_fedora.sh
 - 入れるものを見せて、先に聞きます。`--yes` で、すすめる答えのまま進みます。`--no-apps` なら、おすすめのプログラムは入れず DEsk だけにします。
 - 最初のログインで一度だけ部屋を描きます。GPU なら数秒、無ければもう少しかかります。次からはすぐに始まります。
 - 更新は、新しい版を落として同じ行をもう一度実行するだけです。設定は残ります。
+  インストーラで入れた DEsk には、新しい版が出るとポストに手紙が届き、角の裏の
+  **Update** で端末が開いて、GitHub の DEsk のリリースから落とす・壊れずに届いたかを
+  SHA-256 で確かめる・前と同じオプションでインストーラを流す、までをします（パスワード
+  はそこで）。Shell Settings の「Look for a newer DEsk now」と「Update」からもでき、
+  「Tell me when there is a newer DEsk」で毎日の確認を切れます。
 - 消すときは、DEsk からログアウトしてほかのデスクトップで `sudo sh scripts/uninstall.sh`（下の「インストール（Wayland セッション）」に詳しく）。
 - うまくいかないときは、下の「困ったとき」と「不具合を知らせるとき」へ。
 
@@ -73,7 +84,6 @@ sudo sh scripts/install_fedora.sh
 - [docs/THINGS.ja.md](docs/THINGS.ja.md) — 紙ではない窓の作り方：電話、ノート、電卓のような物
 - [docs/LOOKS.ja.md](docs/LOOKS.ja.md) — 引き出しの見た目（ルック）の作り方：画像から、模型から（Blender）、人に渡す
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — すべての設定・ファイル・環境変数（英語）
-- [docs/design.md](docs/design.md) — 開発の記録のすべて
 - 画面写真は [docs/screenshots/](docs/screenshots/) に
 
 この README は長いので、まずは上の「インストール」、それから「キー」「困ったとき」から読むのがおすすめです。
@@ -85,7 +95,7 @@ sudo sh scripts/install_fedora.sh
 
 - **机**：オイル仕上げのウォルナットの天板。年輪・節・導管に、ニスに映る電気スタンドの光
 - **時計**：机の上に置いた、赤い LED のデジタル時計
-- **窓**：クリーム色の紙。繊維と裁ち落としの厚みがあり、右上の折れた角の裏に Fold / Unfold / Discard
+- **窓**：クリーム色の紙。繊維と裁ち落としの厚みがあり、右上の折れた角の裏に Fold / Unfold / Paperweight / Tracing paper / Favorite / Photocopy / Discard
 - **最小化**：封筒のように縦、横と折りたたみ、紙束として机の上に置く
 - **ドック**：机の引き出し。フェルトの内張りと真鍮のカップ取っ手。取っ手か Super+D で開け閉め
 - **引き出しの中**：入れたものが横一列に並ぶ。最初は机の引き出しにありそうな小物
@@ -99,25 +109,28 @@ sudo sh scripts/install_fedora.sh
 
 DEsk のセッションでは、ほかのアプリも机に合わせた見た目になります。
 
-- **アイコン「DEsk」**（`themes/icons/DEsk`、`themes/make-icons.py` で描いた SVG）：
-  iOS 6 のころのように、**本物がそのまま置かれたような**絵です。紙・厚紙・木・
-  ヘアラインの金属の地肌、縁に当たる光、型押しのくぼみ、机に落ちる影まで描いています。
-  - 場所：中に書類の入ったマニラの厚紙フォルダ（ドキュメント・ダウンロード・音楽・
-    写真・動画・テンプレート・公開・リモート・最近は表に型押しの印）、家（ホーム）、
+- **アイコン「DEsk」**（`themes/icons/DEsk`）：iOS 6 のころのように、**本物がそのまま
+  置かれたような**絵です。32 px からは、物を一つずつ Blender で作って机の灯りと同じ光で
+  焼いた絵（`art/icons/icons.py`、`themes/make-icons.py --from` でテーマに）：厚紙や紙の
+  繊維、木目、ヘアラインの金属、縁に当たる光、机に落ちる柔らかい影まで本物の陰影です。
+  - 場所：中に書類の入ったマニラの厚紙フォルダ（前に中身の物がもたせ掛けてある：
+    ドキュメントはクリップで留めた書類、ダウンロードは小包、音楽はシングル盤、写真は
+    インスタント写真、動画はビデオテープ、テンプレートは三角定規、公開は木の人形、
+    リモートは地球儀、最近は目覚まし時計）、家（ホーム）、
     胡桃材の机に紙と鉛筆（デスクトップ）、向こう側まで透ける金網のくずかご（いっぱい
     だと丸めた紙）、真鍮の台の地球儀（ネットワーク）、胡桃材の箱に緑の画面
     （コンピュータ）、アルミのドライブ、胡桃材の USB メモリ、虹色に光るディスク、
     フロッピー、メモリカード。
-  - ファイル：角の折れた紙にタイプした文字（テキスト）、レターヘッドと青インクの
-    署名の手紙（文書）、緑の罫の帳簿（表）、マウントに入ったスライド（プレゼン）、
-    赤い判子の押された紙（PDF）、緑の縞の連続用紙に打ち出したプログラム（スクリプト）、
-    印刷したウェブページ（HTML）、インスタント写真（画像）、ジャケットから出かけた
-    レコード（音楽）、カチンコ（動画）、テープで封をした段ボール箱（圧縮ファイル）、
-    パンチカードの束（実行ファイル）、インクの付いた木活字の A（フォント）。
-  16〜31 px 用には、地肌や細かい印刷を省いて縁を太くした版を別に持っています。
-  形と光はグラデーションで描き、地肌や影は SVG のフィルタで足しているので、フィルタを
-  描かない Qt のアプリでも同じ物に見えます。無いもの（ツールバーの矢印など）は Adwaita
-  から。
+  - ファイル：角の折れた紙にタイプライターで打ったメモ（テキスト）、ペンで書いて赤い
+    封蝋を押した手紙（文書）、見出しの行が緑の帳簿（表）、イーゼルに立てた棒グラフの板
+    （プレゼン）、赤い判子の押された紙（PDF）、緑の縞の連続用紙に打ち出したプログラム
+    （スクリプト）、挿絵入りのウェブページ（HTML）。どれも本物の字が書かれていて、紙は
+    少し反っています。ほかに、インスタント写真（画像）、ジャケットから出かけたレコード
+    （音楽）、カチンコ（動画）、テープで封をした段ボール箱（圧縮ファイル）、パンチ
+    カードの束（実行ファイル）、インクの付いた木活字の A（フォント）。
+  16〜31 px（横の欄や一覧）は、`themes/make-icons.py` が SVG で描いた、地肌や細かい印刷を
+  省いて縁を太くした絵です（小さいと、描いた線の方が読みやすい）。32 px からは PNG なので、
+  Qt のアプリでも同じ物に見えます。無いもの（ツールバーの矢印など）は Adwaita から。
 - **GTK テーマ「DEsk」**（`themes/gtk/DEsk`）：Adwaita の上に、窓は紙の色、リストや
   文字欄は白い紙、文字はインク、選んだものは真鍮、メニューバーとツールバーはマニラの色。
   Qt のアプリも GTK に合わせて着替えます（qt6-gtk-platformtheme）。
@@ -203,6 +216,13 @@ DEsk のセッションでは、ほかのアプリも机に合わせた見た目
 あったものです。机は作業面で、これらは横目で見るものではなく**見上げるもの**なので、
 棚に上がりました。机に残したのは奥の時計だけで、これはシステム
 トレイの扱いです。
+
+下の段の 6 つの置き場には、植木鉢・砂時計・**写真立て（3 つまで）**も置けます（設計図の
+本棚の頁、または shell.conf の `shelf_things`）。**写真立てをクリックすると写真を選べます**：
+机に戻って写真を選ぶ窓が開き、「入れる」で写真立てに入り、本棚に戻って見せます。写真が
+入っている写真立てでは、同じ窓の「写真を出す」で元の夕焼けの写真に戻ります。写真は
+`~/.local/share/desk/frames/frame-<番号>.png` に小さく写して入れるので、元の写真を動かしても
+消えません。端末からは `desk-mat frame 2 ~/Pictures/旅.jpg`（`--none` で出す）。
 
 上の板の下には**小さな真鍮の灯りが二つ**、棚ごとに一つずつ付いています。部屋の灯りは
 机の上にあって本棚のずっと手前なので、そこに立っているものは目の寛容さだけで読めて
@@ -363,6 +383,54 @@ menu spec の規則どおりに — 近いディレクトリが id を勝ち取�
 
 ウィンドウは机の上に置かれるので、これらの上に重なります。
 
+## ゲームスペース — 本棚の右の壁
+
+本棚（すべてのアプリ）の時計の下の板に真鍮の札「ゲーム →」。押すと右の壁へ向き直り、その正面まで歩きます。TV、ゲームがパッケージのように立つ低い本棚（台は選んだ TV に合う奥行き。ケースと上の帯は出どころの色〔ストアやランチャーごとの色、自分の物は DEsk の色〕、背に題、表にはストアの表紙の絵（あれば）、棚に余裕があれば何本かは表紙を見せて斜めに）、TV の横に立つ白い細身のゲーム機、壁の時計。ゲームは出どころの棚か、自分で名付けた棚に（ケースのカードで名付け）、「＋ ゲームを足す」でどのプログラムも置けます。ケースを取り出すと表紙をこちらに向け、本のように手前に開いて、遊んだ時間・最後と最初に遊んだ日・自分のメモ。ディスクを取り出すとゲーム機に近づいて口に差し込み、ケースは閉じて棚に戻り、TV にゲームが映って、TV の中へ入って全画面に。終われば戻ります。遊んでいる途中で Super キーだけを押すと、ゲームを止めずに TV から抜け（TV には抜けた時の絵が暗く映り、ゲームのロゴ）、TV をクリックでまた入ります。並ぶのは、入れてあるゲームのランチャーのゲームと、ゲームに分類されたプログラムです。TV は Shell Settings で選べます（薄型・ブラウン管・木の箱）。
+
+ゲームが画面にある間、後ろの机は休みます（下で描いたり先に作ったりせず、画面は暗くならず、GameMode があればゲームを優先するよう頼みます）。ゲームの絵はそのまま画面へ、ゲームが望めばすぐに（ティアリング）、画面が対応していればリフレッシュをゲームに合わせて（VRR）。ほかの画面は机のまま（暗くもできます）、ポインタをゲームの画面に留めることもできます。手紙は音を立てず隅に紙片で、Super+G でチャットのプログラムをゲームの隅の電話に映し、Wayland のゲームの前でも Xwayland のボイスチャットに「押して話す」キーを渡せます。Shell Settings の「ゲーム」で設定できます。
+
+すべてのアプリへ戻る札は TV の横の壁に吊るした看板に、本棚からゲームスペースへ行く札も看板になり、手が来ると釘を軸に揺れます。「ゲームを足す」は、最後のゲームの後ろに立てかけた板です。Super+G（またはコントローラーのホームボタン）がゲームスペースのホームに：どこからでもゲームスペースへ、遊んでいる途中なら壁へ出て、もう一度でゲームへ戻ります。
+
+この一角は本物の部屋のように作りました：TV のガラスに部屋の窓が映り、壁の時計には数字、台の上にはリモコンとコントローラー、台の端からコードが壁の低いコンセントへ。胡桃の台は角がすれ、少しほこりも。ケースは本物のゲームのケースのように開きます（半分ずつの縁、カードを押さえる留め具、透明なディスクの真ん中から見えるハブ、鏡の輪）。暗い色のプラスチックにもつやが残り、ゲーム機へ運ぶディスクもそのディスクです。列の最後のケースは横の面も見え、棚で表紙を見せて斜めに立つケースも棚の灯りと影の中に立ちます。
+
+Shell Settings の「ゲーム」の頁（`shell.conf` の `games_*`、[docs/CONFIGURATION.md](docs/CONFIGURATION.md)）で、TV・ほかの画面・ポインタ・ティアリングと VRR・押して話すキーなどを選べます。
+
+## 設計図 — 机を自分の物に
+
+部屋と机の上の物は、設計図と Shell Settings で自分の形にできます。`shell.conf` のキーは [docs/CONFIGURATION.md](docs/CONFIGURATION.md) に。
+
+- **設計図。** Shell Settings の「配置」から設計図を開くと、机を描いた青焼きの紙が机の上に置かれます（奥・机の上・ゲームスペースの壁）。部品から TV、マットとその大きさ、机の数を選ぶと赤鉛筆で印が付き、表題欄に署名すると机がそのとおりになります（署名は、あなたの名前が鉛筆で書かれていきます）。Esc で何も変えずに片付けます。
+
+  引き出しは両端や手前の縁を掴んで、長く・短く・深く・浅くできます。「本棚」の頁では、バインダーを好きな順に運んで並べ替え、表紙をオックスブラッド・緑・からし・紺・黒・タン・灰・プラム・青・赤から選べます。下の段は、メモ帳・カレンダー・置き時計を並べ替えたり、代わりに植木鉢・写真立て・砂時計を置いたりできます。
+- **奥に何をどこに置くか。** 設計図で Control Panel・時計・ポストのどれかを掴み、ほかの物の置き場へ運ぶと入れ替わります。署名すると、部屋がその並びで描き直されます（shell.conf の `back = console clock post`）。本棚の下の段の小物は、ポストをよけて並び直します。
+- **Control Panel を好きなように組む。** 設計図の「CONTROL PANEL」の頁で：蓋の位置を左・右で選ぶと、全体がその向きで組まれます。くるみの蓋（鍵と錠ごと）は盤に沿ってどこへでも運べ、行き先にある物は蓋の反対側へよけます。スイッチ・ロック・スリープも盤の上のどこへでも。蓋の上や下のボタンは運んで好きな順に。二つのスイッチの場所には、無線のレバー・Bluetooth・KEEP AWAKE・PERFORMANCE のレバー・交換台・何も無しから選べます。大きさは小さめ・ふつう・大きめ、ケースの塗装は黒・緑・紺・灰・オックスブラッド、側板と蓋はくるみか机と同じ木。署名すると部屋がそのとおりに描き直されます。
+
+  上の段（塔）のブラウン管・二つの計器・音量のつまみ・二本のフェーダーは、好きな位置へ運べます（置けない所は赤く表示）。真ん中の真鍮の仕切りは、上に何か来るとどきます。盤の上で立っている物は、しまった時に机から見える手前の列か、机の縁の奥のどちらかに置かれます（縁を跨いで半分に切れて見えることはありません）。
+
+  **大きさ。** Control Panel の大きさ「大」は、部品を置ける場所が縦横 2 倍になりました（部品の大きさはほかと揃ったまま）。机の上にしまった時は、ふつうの大きさと同じ場所に収まります。設計図で部品の角を引くと、その部品の大きさが変わります：ブラウン管・計器・つまみ・フェーダー・スイッチ・ロック・スリープ、蓋の上と下のボタン一つずつ（蓋の奥の段は、大きいボタンに合わせて下がり、1.5 倍まで）。ブラウン管・計器・つまみ・フェーダーは、下の盤へ運んで置くこともできます。
+
+  **部品の引き出しと、自分のボタン。** 頁の右の縁の引き出しを引くと、スイッチの部品とボタンがフェルトの上で待っています。運んでセットの場所に置けば取り付け（あった物は引き出しへ）、セットから引き出しへ運べば外れます。蓋の上と下の八つの場所には、どのボタンでも置けます（シャットダウン・再起動・ログアウトは蓋の下だけ）。ボタン 4 つとスイッチ 2 つは自分のもの：押して荷札に書くと、縁に刻む字・キャップの印・ガラスの色（乳白・琥珀・緑・青・赤）・押した時にすること（本棚・カメラ・端末・次の机など机のキー、またはコマンド）を決められます。スイッチは入れた時と切った時にそれぞれのコマンド。Control Panel の上で右クリックすると、その荷札が開きます。
+
+  **KEEP AWAKE**（#35）：入れると、画面が消えず、誰も触らない間に機械が眠りません（そのセッションの間）。**PERFORMANCE**（#45）：省電力・バランス・パフォーマンスの 3 段のレバー（power-profiles-daemon）。**交換台**（#71、DaeTheDruid さんの PR から）：板の三つのジャック NET・BT・SOUND を押すと、セットの上の縁の溝からカードが立ち上がり、ネットワーク・Bluetooth の機器・スピーカーとマイクがジャックで並びます。使っている物に差してあるプラグを別のジャックに差すと、そちらに切り替わります。DaeTheDruid さんと、頼んでくれた皆さんに感謝します。
+- **時計を好きなように組む。** 設計図の 4 枚目の紙は「CLOCK」です（机の時計を右クリックでも開きます）。筐体はベークライト（今まで通り）・オイル仕上げのチーク・ヘアラインのアルミ・少し黄ばんだアイボリーから選べ、どれも部屋の灯りで焼いた絵です。表示の光は赤・琥珀・緑・青の LED か、網目の奥で青緑に光る蛍光表示管。秒を出すかどうか、コロンを点滅させるか点けたままか、12 時間制か 24 時間制か。キーは運んで好きな並びにでき、キーを選んで中身を変えられます：CLOCK・DAY・MEDIA・PC と、新しい二つ。
+
+  **WORLD** は好きな三つの町の時刻です（最初はニューヨーク・ロンドン・東京。世界の 40 の町か、システムの時間帯から）。町ごとに、昼か夜かの太陽と月、その町の曜日、ここから何時間先かを出します。**TIMER** はキッチンタイマーです。上でホイールを回すと分が変わり、押すと動き、もう一度で止まります。鳴ると時計のブザーが鳴って TIMER の頁が出ます（時計のどこを押しても止まります）。ほかの頁を見ている間は、TIMER のキーのランプが点滅します。
+- **本棚の下の段を全部。** 置き場は 6 つ（左右に 3 つずつ）。本棚を見上げる間、ポストと Control Panel は机の奥へ引っ込みます（`shelf_front = forward` ならポストが少し手前へ）。上の段のお気に入りとすべてのプログラムの本も、バインダーと同じように列のどこへでも運べます。GAMES の札は本棚の右の壁に、その壁の明るさで掛かり、ゲームスペースの ALL APPS の札はテレビの左・左下・右下から選べます。
+
+  **紙らしい設計図。** 紙ごとに角の折り返し、机から浮いた角、小さな裂け目があり、小さく折りたたまれていた跡が残っています（面ごとに灯りへの向きが少し違い、折り目は山や谷になり、折り目に沿って青がすれています）。字はすべて手書き（製図の手書きの大文字で、同じ字も一つずつ少し違います。日本語も手書き）で、印刷されているのは表題欄の名前・署名の欄・判だけです。図には寸法線と引出線。部品表は「PARTS」のつまみで引き出す別の紙になりました。頁は、置いたまま少しずつずれ、傾いて重なった紙で、それぞれの上の縁から頁の名前の札が立っています（どの札も束の上に見えます）。札を押すと、その紙が束の下から引き出され、持ち上げられてたわみながら上へ運ばれて置かれます（毎回違う置かれ方です）。開くと紙が一枚ずつ机に置かれ、閉じるとトントンとそろえて（きっちりとはそろいません）、図面をしまう時のように手前へ巻いて持ち上げられます（筒の外は紙の裏で、図がうっすら透けます）。
+- **ALL APPS の札を好きな所に。** 設計図の上から見た机で、Control Panel・時計・ポストと同じように、札を机の奥の縁に沿って運べます。左の隅や、物と物の間にも置けます。札の右にある物は札の分だけ右へ詰めて場所を空けるので、何かが何かに重なることはありません。3 つのどれかを運ぶ時も、ほかの物が同じように寄って場所を空けます。札はいつも奥の縁の POST の札の高さにあり、手前の机には降りません。WHERE IT WAS MADE で右の隅（元の場所）へ戻ります（shell.conf の `back` に `all_apps` を並べて書きます）。
+- **ランプを右手前・左手前・真ん中に。** Shell Settings に Lamp の行。選ぶと、その場所からの光で部屋を焼き直し、時計・ポスト・Control Panel もその光で作った絵になります（shell.conf の `lamp = right | left | middle`）。新しい 2 か所の絵で配る物が約 106 MB 大きくなります。机が持つのは今のランプの絵だけで、これは前と同じです。
+- **机を金属・プラスチック・石で。** 5 つの木のほかに、金属（長さ方向にヘアラインのスチール、真鍮、銅、黒鉄、亜鉛）、プラスチック（白、からし色、テラコッタ、黒、灰）、石（白大理石、トラバーチン、茶大理石、黒大理石、コンクリート）から選べます。どれも継ぎ目の無い一枚の板で、Shell Settings の「素材」の注文書の見本から選ぶと、木と同じように部屋に焼き込みます。木でない机にはシロアリが来ません。
+- **写真立てに自分の写真を。** 本棚の下の段の写真立てをクリックして写真を選ぶと、写真立てに入り、本棚に戻ってそれを見せます。写真立ては下の段に 3 つまで置けます（設計図の本棚の頁、または `shelf_things` の `frame2`・`frame3`）。それぞれに別の写真を。写真の無い写真立ては元の夕焼けのままです。端末からは `desk-mat frame N 写真`（`--none` で出す）。
+- **玄関の戸を選べるように。** Shell Settings に新しい紙「FRONT DOOR」。鍵をかけた時の戸を、今までのガラス入り・パネル・鉄の帯を渡した板張り・細いガラスのフラットから、色をウォルナット・オーク・6 つの塗りから、まわりの壁をれんが・白いれんが・石・しっくい・下見板・コンクリートから選べます。どれも見本の扇から選び、次に鍵をかけた時からその姿になります。どれでも玄関の重さは変わりません（shell.conf の `door`・`door_colour`・`door_wall`）。
+- **Control Panel を DEsk v0.1 の頃の物に戻せる**（Shell Settings の Control Panel、`console_style = classic`）。塔にブラウン管と計器が二つ、板にスイッチ・音量・フェーダー、下の列に LOCK と、ガラスの蓋の下のセッションを終える三つ、鍵。v0.1 と同じ形で描きます。
+
+## 机を何枚も
+
+窓を最大 4 枚の机に分けて置ける。机は横一列に並び、画面の左の縁に机ごとの革の耳。耳をクリック、`Super+1`〜`4`、`Super+Ctrl+←/→`、窓の無い所を 3 本指で横に払う、のどれかで、机の列が紙を載せたまま横に滑る。奥の物（Control Panel・時計・ポスト・ALL APPS の札）はそのまま。奥は別の板で、机はその足元の鋼のスライドの上を走る。`Super+Shift+Ctrl+←/→` で手前の窓を持って隣の机へ（机が下を通る間、窓はその場に）、窓を耳の上で離すとその机へ送る。引き出し・本棚・Control Panel・ポスト・時計・マットはどの机でも同じ、動画の小窓は今の机に付いてくる。数は Shell Settings の Desks で選びます（選ぶまでは今までどおり 1 枚）。
+
+キーは下の「キー」の表に。3 本指でも隣の机へ行けます（タッチとタッチパッド）。
+
 ## Control Panel — 机の左奥に組み込まれた機械
 
 設定画面ではありません。**机の左奥の縁に組み込まれている一台の機械**です。真鍮の
@@ -388,6 +456,11 @@ menu spec の規則どおりに — 近いディレクトリが id を勝ち取�
 これが無いと、しまった機械は机の裏の虚空に浮き、壁を突き抜けます。真上からは両方とも
 見えませんが、カメラが傾き始めた瞬間に見えます。遠端で切ってあるので、機械がするのは
 **机の背の縁から出てくる**ことになります。
+
+Shell Settings の **Control Panel**（`console_style`）を **Classic (v0.1)** にすると、DEsk v0.1 の頃の
+Control Panel になります。塔にブラウン管と計器が二つ、板にスイッチ・音量・フェーダー、下の列に
+LOCK と、**ガラスの蓋**の下の SHUT DOWN・RESTART・LOG OUT。鍵を回すと三つが灯り、押すとガラスが
+上がります（設計図での組み替えは今の形のためのものです）。
 
 プレートかパネルの縁をクリックすると、ポップアップはしません。**機械が先に出てきて、
 それからカメラが向き直ります**（スライドは移動の 46% で出切る）。順番が逆だと、
@@ -834,7 +907,7 @@ CG」の主成分**です。
 いちばん簡単なのは、配布ごとのインストーラです（下の「インストール」）。依存の
 パッケージも、おすすめのプログラムも一緒に入れます。自分でビルドするときに要るもの:
 
-- wlroots 0.18（Debian 13 と、Fedora 43 以降の `wlroots0.18` にはあります。Ubuntu 24.04 は
+- wlroots 0.18（Debian 13 と、Fedora 43 以降の `wlroots0.18`、openSUSE Tumbleweed の `wlroots-0_18` にはあります。Ubuntu 24.04 は
   0.17、Ubuntu 26.04 は 0.19、Arch は 0.20 しか持っていないので、インストーラが 0.18.3 を
   公式のリリースから `/opt/desk-wlroots` にビルドし、DEsk だけがそれを使います）
 - wayland、wayland-protocols、xkbcommon、cairo、pixman、fontconfig、libdrm、PAM
@@ -876,8 +949,8 @@ sudo apt install gcc libc6-dev meson ninja-build pkg-config python3 \
 | メモリ | 4 GB（DEsk 自身は GPU なしで約 370 MB、GPU ありで 530〜700 MB。1920×1080 の Ultra は最大 900 MB ほど。下の「メモリ」） | 8 GB 以上（ブラウザなどのため） |
 | GPU | 無くても動きます（初回の部屋の焼き上げが長くなります） | OpenGL ES 3.0 と GBM の使えるもの（Mesa の Intel・AMD・Nouveau、VM の SVGA3D でも） |
 | 画面 | 800×600（部屋ごと縮み、札の小さな字はとても小さくなります。下の「狭い画面」） | 1366×768 以上（設計の基準は 1440×900） |
-| ディスク | 約 1 GB（`--bare`。`--no-apps` は Shell Settings が開くプログラムの分さらに） | 約 2〜2.7 GB（おすすめのプログラムも全部） |
-| OS | Debian 13、Ubuntu 24.04 / 26.04 LTS、Arch Linux、Fedora 43 / 44 | 同じ |
+| ディスク | 約 1.5 GB（`--bare`。`--no-apps` は Shell Settings が開くプログラムの分さらに） | 約 2.5〜3 GB（おすすめのプログラムも全部） |
+| OS | Debian 13、Ubuntu 24.04 / 26.04 LTS、Arch Linux、Fedora 43 / 44、openSUSE Tumbleweed | 同じ |
 
 測った値（2026-10-09、Ryzen 7 7800X3D の VM。`systemd-run` の CPUQuota・
 MemoryMax と `taskset` で絞る）:
@@ -1043,16 +1116,10 @@ DEsk は机を描きます。机の上でする仕事のほうは、**すでに�
 開きます（下の「Shell Settings」）。入っていないプログラムの行は薄く印刷され、その
 配布での名前で「入っていません — 例：nm-connection-editor」と書いてあります。
 
-まだ誰も受け持っていない仕事と、それを埋める候補（DEsk が作るか、借りるか）は
-`docs/design.md` の「線引き」にまとめてあります。主なもの：夜間の色温度
-（wlr-gamma-control を足せば wlsunset・gammastep を借りられる）、サスペンドのボタン
-（logind）、範囲のスクリーンショット、二つ目の画面の部屋（いまは机の続きの板だけ。
-下の「画面が二つ以上のとき」）。
-
 ### 一式を入れる
 
 ```sh
-sudo sh scripts/install_debian.sh     # DEsk と一式（install_ubuntu.sh、install_arch.sh、install_fedora.sh も同じ）
+sudo sh scripts/install_debian.sh     # DEsk と一式（install_ubuntu.sh、install_arch.sh、install_fedora.sh、install_opensuse.sh も同じ）
 sh scripts/install-desktop.sh         # プログラムだけ（入れるものを見せて、聞いてから sudo）
 sh scripts/install-desktop.sh --extras   # オフィス・メールなども
 sh scripts/install-desktop.sh --dry-run  # 見せるだけ
@@ -1075,11 +1142,11 @@ sudo apt install ./desk-desktop_*_all.deb
 | 見る・聴く | Ristretto（画像）、Atril（PDF など）、Parole（音楽・動画） |
 | 道具 | Engrampa（圧縮ファイル）、GNOME ディスク |
 | ネットワーク・Bluetooth・音 | NetworkManager とアプレット・接続エディタ、Blueman、PipeWire、pavucontrol |
-| 画面・見た目・既定のプログラム | wdisplays、nwg-look（Ubuntu 24.04 と Fedora では GNOME Tweaks）、Xfce の MIME の設定（xfce4-settings） |
+| 画面・見た目・既定のプログラム | Xfce のディスプレイの設定（xfce4-display-settings。DEsk の `desk-display-settings` が開く。無ければ wdisplays）、nwg-look（Ubuntu 24.04 と Fedora では GNOME Tweaks）、Xfce の MIME の設定（xfce4-settings） |
 | 印刷 | system-config-printer、CUPS |
-| 知らせ | udiskie（メモリスティック）、poweralertd（電池。Arch は batsignal、Fedora には無い）、package-update-indicator（更新。Debian・Ubuntu） |
-| 管理 | QDirStat（ディスクの使用量）、LXQt の日付と時刻・ユーザー、mugshot（名前と写真）、seahorse（パスワードと鍵。KWallet がある機械ではパスワードは KWallet が持ち、gnome-keyring は入れない。Debian・Ubuntu では seahorse の代わりに KWallet Manager）、gnome-packagekit（プログラムの追加と削除）、Back In Time（バックアップ）、Xfce タスクマネージャ、hardinfo2（このコンピュータについて）。Arch では QDirStat と Back In Time が AUR なので baobab と Déjà Dup。Fedora には mugshot が無い |
-| 足回り（見えないもの） | colord（色）、mesa-utils（hardinfo2 が使う）、Qt の Wayland プラグイン（qt6-wayland・qtwayland5）、昔ながらの色付きアイコン（adwaita-icon-theme-legacy。Ubuntu 24.04 は Yaru。Back In Time が要る） |
+| 知らせ | udiskie（メモリスティック）、poweralertd（電池。Arch は batsignal、Fedora・openSUSE には無い）、package-update-indicator（更新。Debian・Ubuntu） |
+| 管理 | ディスク使用量アナライザー（baobab）、LXQt の日付と時刻・ユーザー（Debian・Ubuntu は訳の lxqt-admin-l10n も。openSUSE には無い）、mugshot（名前と写真）、seahorse（パスワードと鍵。KWallet がある機械ではパスワードは KWallet が持ち、gnome-keyring は入れない。Debian・Ubuntu では seahorse の代わりに KWallet Manager）、GNOME ソフトウェア（プログラムの追加と削除）、Déjà Dup（バックアップ）、Xfce タスクマネージャ、CPU-X（このコンピュータについて）。どれも 7 か国語に訳がある。入っていれば前のもの（QDirStat・gnome-packagekit・Back In Time・hardinfo2）も開く。Fedora には mugshot が無い |
+| 足回り（見えないもの） | colord（色）、mesa-utils（グラフィックの情報。hardinfo2 のとき使う）、Qt の Wayland プラグイン（qt6-wayland・qtwayland5）、昔ながらの色付きアイコン（adwaita-icon-theme-legacy。Ubuntu 24.04 は Yaru。設定の行と古いプログラムのアイコン） |
 | パスワード | MATE の認証エージェント、GNOME キーリング |
 | 足回り | xdg-desktop-portal（wlr・gtk）、Xwayland、xdg-user-dirs、xdg-utils、wl-clipboard、grim、ffmpeg、curl |
 | 見た目 | Qt の GTK プラットフォームテーマ（Qt のソフトが周りの GTK のソフトに合わせる） |
@@ -1174,9 +1241,12 @@ Xfce と MATE の昔ながらの GTK のソフトが中心なのは、メニュ�
   シャッターで囲んだ所・窓・画面を、スピーカーに出ている音ごと録ります。録画中は時計が
   経過時間を出し、もう一度 Print を押すか時計の表示を押すと止まります。`ビデオ/Screencasts`
   に mp4 が入り、ポストに手紙が届きます（`desk-record`。映像にするのは ffmpeg）。
-- **Control Panel** のネットワークのメーターをクリックするとネットワークの接続
-  （nm-connection-editor）。WIRELESS・BLUETOOTH・VOLUME を**右クリック**すると、
-  それぞれネットワーク・Bluetooth の機器（blueman-manager）・音の機器
+- **Control Panel** のネットワークのメーター（WIRED・WI-FI・回線なし）をクリックすると、
+  机に向き直って、近くのネットワークの一覧（机の奥のネットワークの紙片のカード、nm-applet の
+  一覧）が出ます。押せばつながり、パスワードが要る時はその場で聞かれます。紙片が無い時は
+  交換台のカード、それも無ければネットワークの接続（nm-connection-editor）。
+  WIRELESS・BLUETOOTH・VOLUME を**右クリック**すると、それぞれネットワークの接続
+  （nm-connection-editor）・Bluetooth の機器（blueman-manager）・音の機器
   （pavucontrol → pavucontrol-qt → MATE の音量の設定）。Shell Settings の System タブの行と
   同じプログラムを同じ順に使います。机へ向き直って、窓は机に出ます。
 - キーボードの**音量・ミュート・再生のキー**（XF86AudioRaiseVolume・LowerVolume・Mute・
@@ -1186,7 +1256,7 @@ Xfce と MATE の昔ながらの GTK のソフトが中心なのは、メニュ�
 - アプリが自分の窓を前に出すこと（xdg-activation：メールのリンクからブラウザ、
   二度目の起動で前の窓など）、動画の拡大縮小（viewporter）、フレームの時刻
   （presentation-time）に応えます。
-- 画面の配置（wlr-output-management）：wdisplays・wlr-randr・kanshi で、画面ごとの
+- 画面の配置（wlr-output-management）：Xfce のディスプレイの設定（`desk-display-settings` から）・wdisplays・wlr-randr・kanshi で、画面ごとの
   モード・位置・向き・オン/オフを変えられます。ツールが言ったスケールは机の「ものの
   大きさ」で、shell.conf の `scale` に書かれます（プログラムの窓は拡大しません）。
   DEsk は、つながっている画面の組ごとに、ツールが決めた配置を
@@ -1321,15 +1391,20 @@ Shell Settings の「Camera bounce」（カメラの揺れ）で低く、また�
 
 Linux でシステムに入れて、GDM / SDDM / LightDM / Plasma Login Manager のログイン画面から選びます。
 手に入れたフォルダで、使っているシステムのインストーラを実行します（上の「インストール」）。
-四つとも同じオプションです:
+五つとも同じオプションです:
 
 ```sh
-sudo sh scripts/install_debian.sh            # install_ubuntu.sh、install_arch.sh、install_fedora.sh も同じ
+sudo sh scripts/install_debian.sh            # install_ubuntu.sh、install_arch.sh、install_fedora.sh、install_opensuse.sh も同じ
 sudo sh scripts/install_debian.sh --yes      # 聞かずに、すすめる答えで
 sudo sh scripts/install_debian.sh --no-apps  # DEsk と要るもの、Shell Settings が開くプログラムだけ
 sudo sh scripts/install_debian.sh --bare     # DEsk と要るものだけ（プログラムは何も入れない。コンテナ用）
 sudo sh scripts/install_debian.sh --prefix /opt/desk   # 入れる場所（既定は /usr/local）
+sudo sh scripts/install_debian.sh --no-boot-screen     # パソコンの起動画面はそのままに
 ```
+
+起動画面（Plymouth のテーマ）`desk-clock` を入れます。パソコンが立ち上がる間、暗い部屋で机の時計が数えます。
+Plymouth が起動画面を出しているパソコンでは、初めて入れた時に `desk-clock` に切り替えます（`--no-boot-screen` なら
+置くだけ）。元に戻す方法はインストーラが最後に言います。
 
 `sh scripts/install_session.sh` は `/etc/os-release` を見て、次のどれかに自分で渡し
 （同じオプション）、言ったことを `~/.local/state/desk/install.log` にも残します。
@@ -1341,6 +1416,7 @@ Linux Mint・Pop!_OS は Ubuntu、EndeavourOS・Manjaro・CachyOS は Arch、Nob
 | Ubuntu 24.04 / 26.04 LTS | `scripts/install_ubuntu.sh` | 配布に無い（24.04 は 0.17、26.04 は 0.19）ので、0.18.3 を公式のリリースから `/opt/desk-wlroots` にビルド（24.04 では Wayland 1.23.1 も）。DEsk だけが RUNPATH で使い、ほかのプログラムには見えません。universe が切られていれば聞いてから入れます。Firefox は snap（snapd が動いていれば `snap install firefox`） |
 | Arch Linux | `scripts/install_arch.sh` | 公式のリポジトリには 0.20 しか無いので、入っている `wlroots0.18`（AUR）を使い、無ければ 0.18.3 を `/opt/desk-wlroots` にビルド。Klee One と ibus-mozc は AUR にしか無いので、そう言って代わりのものを使います。ログイン画面が無ければ、コンソールから `desk-session` か LightDM の入れ方を案内します |
 | Fedora 43 / 44 | `scripts/install_fedora.sh` | 配布の `wlroots0.18`（`wlroots0.18-devel`）。無い Fedora では 0.18.3 を `/opt/desk-wlroots` にビルド。dnf で入れ、弱い依存（おすすめ）は入れません（GNOME Tweaks が GNOME Shell と GDM まで連れてくるので）。Klee One・Mugshot・電池と更新の知らせは Fedora に無いので、そう言って入れずに済ませます。ログイン画面が無ければ、コンソールから `desk-session` か LightDM の入れ方を案内します |
+| openSUSE Tumbleweed | `scripts/install_opensuse.sh` | 配布の `wlroots-0_18`（`wlroots-0_18-devel`）。無い openSUSE（Leap など）では 0.18.3 を `/opt/desk-wlroots` にビルド。zypper で入れ、おすすめ（recommends）は入れません。GLES 3 の見出しは別のパッケージ（`Mesa-libGLESv3-devel`）。Klee One・LXQt の日付と時刻・ユーザー・電池と更新の知らせは openSUSE に無いので、そう言って入れずに済ませます。ログイン画面が無ければ、コンソールから `desk-session` か LightDM の入れ方を案内します |
 
 どのスクリプトも同じ順にします：足りないパッケージを入れる（パッケージの一覧は
 スクリプトの頭の表。Shell Settings の **System タブの各行が開くプログラム**と、それが
@@ -1486,14 +1562,19 @@ GNOME は標準ではデスクトップにアイコンを出しません。デ�
 **どの手紙も、窓の紙と同じく右上の角が少し折れています。** 角の折り目にポインタを
 載せると角が動き、そのまま置くかクリックすると角がめくれ上がって、**裏に印刷された操作**
 が読めます。
-- **Read** — 取り出して机に置く（手紙をクリックしたのと同じ）
+- **Read** — 箱の前に手紙を開いて読む。下の札で、箱へ戻す・捨てる・机へ。ホイールや矢印で次の手紙へ（GitHub #87、linlifeng さん）
 - **Mark read** / **Mark unread** — 箱に入れたまま既読／未読にする（赤い消印が消える／付く）
 - **Discard** — 角が大きくめくれて、手紙を捨てる（送り主には `NotificationClosed`）
+- **Discard all** — 箱に 2 通以上ある時、どの手紙の角にも出る。箱の手紙を全部捨てる
 - 送ってきたアプリが自分の操作を付けていれば（Reply、Archive など）、Mark の代わりに
   その一つ目が一番上に印刷されます。押すとアプリに `ActionInvoked` が届き、手紙は片付きます
   （`resident` のときは残って既読に）。操作が `default` だけなら **Open**。
 
 奥の手紙の角（頭の右上）をクリックすると、そこまでめくって、その手紙の角が上がります。
+
+**邪魔しないで。** 開いたポストの横に DO NOT DISTURB の札を掛けると、手紙は音を立てずに届き、ゲームの上にも出ません（critical の手紙は今までどおり）。ポストの札に月の印が付きます。画面を共有・録画している間は、ひとりでに静かになります（`quiet_when_shared`）。キー `quiet` でも。札は手で掛けます。机から持ち上がって立ち、箱の横へ運ばれて紐が画鋲に掛かり、揺れて止まります。外すと箱の足もとへ寝かせて置かれます。
+
+新しい DEsk が出た時も、手紙で知らせます（1 日に 1 回、github.com から DEsk のリリースの一覧を読むだけで、ほかには何も送りません）。手紙の角の裏の Update で、端末が開いてインストーラが流れます。Shell Settings の「Tell me when there is a newer DEsk」で止められます。
 
 DEsk は通知デーモンとして `actions` に対応していると答えるようになりました
 （`GetCapabilities`）。
@@ -1813,6 +1894,9 @@ Blender で焼いた、真上から見た絵です。小物はアプリそのも
   窓が終われば、紙も引き出しから消えます。
 - **ALL APPS のバインダーの紙**は、窓や手紙と同じく右上の角がめくれます。裏には `Open` と
   `Into the drawer`（入っていれば `Out of the drawer`）。
+- **革の筒**（デスクマットの入れ物）：押すとマットが机の上に広がり、もう一度押すと巻かれて筒に
+  しまわれます（選んだマットはそのまま。まだ選んでいなければ緑）。マットが出ている間、筒は平たく
+  空になって、ひもがほどけています。引き出しからは出ません。`shell.conf` の `desk_mat_out`。
 - ポインタを載せた物は少し浮いて、名前がフェルトにチョークで書かれます。
 - **アプリを右クリック（指なら長押し）すると、見た目を選べます**。引き出しの上に見本のカードが出て、そのアプリが
   なれる物が並びます：カード、**紙に刷らずにそのまま置いたアイコン**、ポケットコンピュータ・方位磁針・マニラ
@@ -2004,15 +2088,38 @@ PNG を `/tmp/room-check` に書きます。
 
 窓にはボタンもタイトルバーもありません。窓は紙で、題名は紙の上端に印刷された見出しです。
 操作は**右上の角**にあります。どの紙も角が少しだけ折れています。その折れにポインタを
-乗せると角が少し浮き、**そのまま 0.5 秒**置くか**クリック**すると角が柔らかく持ち上がって、
-**紙の裏に印刷された指示**が読めます。角の近くを通り過ぎただけでは開きません（右上に
+乗せると角が少し浮き、**そのまま 0.5 秒**置くか**クリック**すると、角が大きく巻き上がって、
+**紙の裏に印刷された指示**が読めます（紙は筒のように巻いて
+戻り、巻いた所の外に机が見えます）。角の近くを通り過ぎただけでは開きません（右上に
 ボタンを置くアプリの邪魔をしないため）。持ち上がった角は、ポインタが裏の上にある間は
 開いたままです。
 
 - **Fold** — 角をさらにめくってから、紙を実際に折りたたんで机の手前に置く（最小化）
 - **Unfold** — めくれを平らに戻しながら紙を広げる（最大化）。広げた紙では **Refold**
+- **Paperweight** — 紙の左上にガラスの文鎮を置く。文鎮のある紙は、ほかの紙の上に留まる
+  （手前に置いたまま）。置いた紙では **Lift the weight**（文鎮をどける）
+- **Tracing paper** — 紙をトレーシングペーパーのように薄くして、下にある物を透かす。透かした
+  まま書いたり押したりでき、メニューは透けない。透かした紙では **Plain paper**（元の紙に）
+- **Favorite** — その窓のプログラムを本棚のお気に入り（左端のからし色のバインダー）に入れる。
+  紙の端に付箋が一瞬貼られて、離れていく。入っていれば **Unfavorite**（外す）。どのプログラムか
+  分からない窓では薄く刷られ、押せない
+- **Photocopy** — 窓の中身を写す。Print のカメラが背中をこちらに向けて窓の下に持ち上がり、
+  シャッターを切ると、上に付いたフラッシュが光って窓と机を照らす。Print と同じく
+  `ピクチャ/Screenshots` に保存して、クリップボードにも入れ、ポストに手紙が届く。上に別の窓が
+  重なっていても、その窓の中身だけを写す（右クリックか Esc でやめる）
 - **Discard** — 角を大きくめくってから閉じる。アプリが保存の確認を出して閉じなかった
   ときは、角は元に戻る
+
+角の形は Shell Settings の **Window corners**（`corner_style`）で選べます。
+
+- **Rolled back**（既定）— 上のとおり。めくると大きく巻き上がって、7 行が読める
+- **Simple** — **Fold・Unfold・Discard**（最小化・最大化・閉じる）のマークを、窓の見出しの
+  右端（ボタンのある所）に刷ります。押せばすぐ。手を置いたマークは鉛筆の丸で囲まれます。
+  右上の角は小さく、いつも少しめくれていて、そこに置く・クリックすると 7 行までめくれます。
+  自分で見出しを描くプログラム（GTK4 など）には刷りません（そのプログラムのボタンがあるので）
+- **Classic** — DEsk v0.1 の角。平らに折れて、裏に Fold・Unfold・Discard の 3 行
+
+字が収まらない小さな窓は、めくるとアイコンだけになります（Classic は v0.1 のように詰めて字のまま）。
 
 ### 大きさを変える
 
@@ -2105,6 +2212,10 @@ Discard や Super+Q だけでなく、アプリが自分で閉じた窓（GTK �
 | PC | 機械の様子を 5 つの欄に。**BATT**：電池の残量と目盛り、充電中（CHG）／放電中（BAT）と残り時間。電池の無い機械では AC と、この 1 時間の電力量（Wh）。**POWER**：今の消費電力（W）、DEsk を起動してからの平均（AVG）、何で測ったか（BY BATTERY・CPU・GPU・CPU+GPU。測れる物が無ければ UNMEASURED）。**CPU**：使用率と目盛り、温度（測れなければ負荷）。**RAM**：使用率と目盛り、使っている量／全部（GB）。**NET**：下り（▼）と上り（▲）の速さ、有線（CABLE）か Wi-Fi と電波の強さ。1 秒ごとに読み直し、速さは開いて 1 秒後から |
 
 普段のページと MEDIA ページでは、ホイールで音量を変えられます（±2%）。
+
+**時計にアラーム。** 時計のキーの中身には ALARM もあります。時・分の上でホイールを回して時刻を合わせ、ベルで入切。毎日その時刻に鳴り（1 秒に 2 回ずつの音が、最初の 30 秒でだんだん大きく）、時計を押すと今日は止まります（押さなければ 2 分で止む）。Zz で 9 分のスヌーズ。入の間はキーのランプが薄く灯ります。設計図の CLOCK の頁か `clock_keys` でキーに。
+
+キーの中身（CLOCK・DAY・MEDIA・PC・WORLD・TIMER・ALARM）と、筐体・表示・秒とコロンは、設計図の CLOCK の頁で組み替えられます（上の「設計図」。時計を右クリックでもその頁が開きます）。
 
 **MEDIA** はオーディオ機器の表示窓のつもりです。再生しているアプリ（ブラウザ、Spotify、
 VLC、Rhythmbox など、MPRIS に対応するもの）の様子を映します。
@@ -2342,7 +2453,7 @@ WAV に書く、試験用。`%p` はプロセス番号）。ビルドは `-Dsoun
 
 ## 自分で枠を描くアプリも紙に載せる
 
-ヘッダーバーを持つ GTK のアプリ（Firefox、GNOME のアプリ）は、タイトルバーとボタンを
+ヘッダーバーを持つ GTK のアプリなどは、タイトルバーとボタンを
 自分で描きます（クライアント側の枠）。以前の DEsk はそういう窓に手を出さず、紙も、右上の折れた角も、影もありません
 でした。
 
@@ -2364,7 +2475,7 @@ WAV に書く、試験用。`%p` はプロセス番号）。ビルドは `-Dsoun
 
 ```
 paper_for_all_windows = yes      # no にすると、枠を自分で描くアプリはそのまま
-paper.firefox-esr = no           # 一つのアプリだけ逆に（desktop id・app id・X のクラス）
+paper.org.example.App = no       # 一つのアプリだけ逆に（desktop id・app id・X のクラス）
 ```
 
 DEsk はこのファイルを 1 秒ごとに見ていて、変わったらすぐ、開いている窓にも反映します
@@ -2402,15 +2513,22 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 | Lay every window on paper | `paper_for_all_windows` | yes | 自分で枠を描くアプリも紙に載せる（上） |
 | Screw up a closed window and throw it away | `throw_closed_windows` | yes | no なら閉じた窓はそのまま消える |
 | Turn a corner up when the pointer rests on it | `corner_on_hover` | yes | no なら角はクリックでだけめくれる（窓・手紙・バインダー。置くと少し動くのは同じ） |
+| Window corners | `corner_style` | rolled | rolled（めくると巻いて 7 行）／simple（Fold・Unfold・Discard を見出しに、角はいつも少しめくれている）／classic（v0.1 の角、3 行）（上） |
+| Control Panel | `console_style` | made | made（四つの区画とくるみの蓋）／classic（v0.1 の頃の Control Panel、ガラスの蓋） |
 | **DESK** | | | |
 | Size of things on the desk | `scale` | auto | Automatic / 100% / 125% / 150% / 200%（画面の設定ツールがほかの倍率を書いたときは、その倍率も選べる語として出ます）。机の上の物の大きさ（1 ポイントが何ピクセルか）。大きくすると机は狭くなり、部屋はトレースし直し（数秒）。アプリの窓の大きさは変わりません。環境変数 `DESK_SCALE` があればそちらが先 |
 | Graphics | `graphics` | high | Ultra / High / Medium / Low / 2D Fallback。机がどれだけ描くか（上の「グラフィックの段階」）。切り替えると部屋を焼き直します |
+| Desks | `desks` | 1 | 窓を何枚の机に分けて置けるか（1〜4）。机は横一列に並び、窓と畳んだ紙はその机の物。奥の列（Control Panel・時計・ポスト・ALL APPS）は別の板で、机はその足元の鋼のスライドの上を走る。引き出し・本棚・Control Panel・ポスト・時計・マットは共通、動画の小窓は今の机に出る。1 なら今までどおりの一枚の机（スライドも無し）。どの窓がどの机にあったかは、次のログインまでは覚えない |
+| What the desk is made of / Colour | `desk_wood` / `desk_stain` | walnut / natural | 「素材」の注文書。木（ウォルナット・オーク・チェリー・メープル・黒檀）とステイン（ナチュラル・ハニー・ブラウン・ダークブラウン・グレー）、または継ぎ目の無い一枚の金属（スチール・真鍮・銅・黒鉄・亜鉛）、プラスチック（白・からし色・テラコッタ・黒・灰）、石（白大理石・トラバーチン・茶大理石・黒大理石・コンクリート）。見本の扇でチェックしてサインすると、明かりを落として部屋を焼き直します。木でない机にはシロアリが来ません |
 | Motion | `motion` | normal | Brisk（0.7 倍）/ Normal / Gentle（1.5 倍）。動くものすべての長さ |
 | Camera bounce | `camera_bounce` | normal | Normal / Low / None（カメラの揺れ：ふつう / 低 / なし）。本棚・Control Panel・ポストへ向き直ったときに視点が少し行き過ぎて戻る揺れ（ふつうは 3%、低は 0.5% ほど、なしは行き過ぎない）と、玄関まで歩くときの頭の上下（低は 4 割、なしは無し）。酔いやすいときに |
 | Clock | `clock` | 24h | 24-hour / 12-hour。机の時計（12 時間は先頭の 0 を消し、AM/PM の小さなランプ）と手紙の時刻 |
 | Language | `language` | auto | Automatic / English / 日本語 / 中文（简体） / 한국어 / Español / Français / Deutsch。机の上の言葉とプログラムの名前（下の「言語」）。自動はロケール（`LC_ALL`・`LC_MESSAGES`・`LANG`）に従います |
 | Bring the lamp up slowly at login | `lights_at_login` | yes | 暗い部屋から始まり、支度が進むにつれて明かりがつく（上の「ログイン」）。no なら最初から明るい |
+| Tell me when there is a newer DEsk | `update_check` | yes | 1 日に 1 回（机が起きて 5 分たってから）、github.com から DEsk のリリースの一覧を読み（ほかには何も送らない）、新しい版があれば手紙（まだ新しい間は、ログインのたびにもう一度）。手紙の角の裏の Update と、この下の行の Update で、端末で `desk-update`：GitHub の DEsk のリリースから落とす、壊れずに届いたかを SHA-256 で確かめる、入れた時と同じオプションでインストーラ。「Look for a newer DEsk now」はこれに関わらずすぐ探し、手紙で答える。インストーラで入れた DEsk だけ |
 | Termites when the desk is left alone ほか | `termites_*` | no | シロアリ。来るまでの時間・数・窓をかじるか・跡を残すか・机を直す・今すぐ見る。DESK の頁の最後にあります（前は WOOD MAINTENANCE の頁） |
+| **FRONT DOOR** | | | |
+| The door / Colour / The wall round it | `door` / `door_colour` / `door_wall` | glazed / walnut / brick | 鍵をかけた時の玄関。戸はガラス入り（今までの戸）・パネル（6 枚）・板張り（鉄の帯）・フラット（細い縦のすりガラス）、色はウォルナット・オーク（オイル）か塗装（緑・紺・赤・白・黒・灰、木目がうっすら透ける）、壁はれんが・白いれんが・石・しっくい・下見板・コンクリート。見本の扇から選ぶと、次に鍵をかけた時からその姿。どれも陰影の違いだけで、玄関の重さは変わりません |
 | **SCREEN** | | | |
 | Turn the screen off when the desk is left | `screen_off` | 10 | Never / 1 / 2 / 5 / 10 / 15 / 30 分。キーにもポインタにも触らずにこれだけたつと画面を消します。何かに触れると点き、その最初の操作は窓には届きません（下の「画面の消灯」） |
 | Lock the desk when the screen goes off | `lock_on_screen_off` | yes | 消える前に玄関のドアを閉めます |
@@ -2419,6 +2537,7 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 | **KEYBOARD AND POINTER** | | | |
 | Tap the touchpad to click | `tap_to_click` | yes | タッチパッドのタップでクリック |
 | Natural scrolling on the touchpad | `natural_scrolling` | no | 指を動かした方向にページが動く（タッチパッドだけ） |
+| Three and four fingers on the touchpad | `touchpad_gestures` | yes | 3 本指はポインタの下の窓（運ぶ・投げると半分・下でたたむ・上で窓を広げる・閉じて丸める・広げて開く）、4 本指は引き出し・本棚・Control Panel・ポスト（下の「タッチパッド」）。no ならアプリに渡す |
 | Natural scrolling on the mouse | `natural_scrolling_mouse` | no | ホイールを回した方向にページが動く（マウスだけ） |
 | Pointer speed | `pointer_speed` | normal | Slow / Normal / Fast（shell.conf には libinput の -1〜1 も書ける） |
 | Buttons for the left hand | `left_handed` | no | 主なボタンを右に |
@@ -2426,6 +2545,7 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 | Second layout | `keyboard_second` | none | 2 つ目の配列。1 つ目と同じ 15 に、アラビア語・ペルシア語・ヘブライ語・ギリシャ語・ウクライナ語・ヒンディー語・タイ語 |
 | Change layouts with | `keyboard_switch` | alt_shift | Alt+Shift / Super+Space / Ctrl+Shift / Caps Lock（IBus の切り替えが Super+Space のときは別のものを） |
 | Key repeat | `key_repeat` | normal | Slow（800 ms 後に毎秒 15）/ Normal（600 ms、25）/ Fast（300 ms、40） |
+| The Super key alone opens the bookcase | `super_opens_bookcase` | yes | ほかのキー・クリック・ホイールをはさまずに Super を押して離すと本棚（Super+A と同じ）。1.5 秒より長く押した時、全部のキーを頼んだ窓がある間、玄関、机の上の物に打っている間は開かない |
 | **DAYS AND WEATHER** | | | |
 | Your birthday | `birthday` | （なし） | **月と日だけ**の入力欄です（`MM-DD`、例 `10-08`。年は聞きません。前に年まで書いた `YYYY-MM-DD` は、Shell Settings を開いたときに月日だけに書き直します）。月・日それぞれの ‹ › かホイールで送り（最初の一回で今日）、行の上で数字 4 桁（`1008`）を打っても入ります（Backspace で一字戻す、Esc でやめる）。←→ で 1 日、PageUp/PageDown で 1 か月。「Not set」でなし |
 | The real weather at the front door | `weather` | yes | 玄関に本当の天気（上の「時刻と天気」）。no なら問い合わせず、いつも晴れ |
@@ -2437,14 +2557,15 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 | Sounds | `sound` | normal | Off / Quiet / Normal。机の音（下の「音」） |
 | Hear a letter arrive | `letter_sound` | yes | ポストに手紙が届く音 |
 | **NETWORK AND DEVICES**（ここから System タブ） | | | 機械のほかの部分は、それ専用のプログラムで設定します（上の「どこまでを DEsk が作り、どこからを借りるか」）。各行は、入っている最初のプログラムを開きます。昔ながらの見た目のものが先です |
-| Network connections | | | nm-connection-editor |
+| Wi-Fi and networks | | | `desk-ctl network`：近くのネットワークの一覧（ネットワークの紙片のカード。紙片が無ければ交換台のカード、それも無ければ下の nm-connection-editor） |
+| Advanced network settings | | | nm-connection-editor（VPN・隠れたネットワーク・固定のアドレスなど、手で決める物） |
 | Bluetooth devices | | | blueman-manager |
 | Sound devices | | | pavucontrol → pavucontrol-qt → mate-volume-control |
-| Displays | | | wdisplays（DEsk が wlr-output-management を出しているときだけ）。配置は DEsk が覚えます |
+| Displays | | | xfce4-display-settings（DEsk の `desk-display-settings` が、変えたことを効かせる xfsettingsd を専用のバスでそばに動かして開く。「この設定を維持しますか？」に答えないと元に戻る）→ wdisplays。どちらも DEsk が wlr-output-management を出しているときだけ。配置は DEsk が覚えます |
 | Colour profiles | | | xfce4-color-settings（colord） |
 | Printers | | | system-config-printer |
 | Disks | | | gnome-disks |
-| Disk usage | | | QDirStat → baobab（Arch は baobab） |
+| Disk usage | | | baobab → QDirStat |
 | **LOOK AND LANGUAGE** | | | |
 | Look of other programs | | | nwg-look → GNOME Tweaks（Ubuntu 24.04 と Fedora には nwg-look が無いので） |
 | Input method | | | ibus-setup → fcitx5-config-qt |
@@ -2454,10 +2575,10 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 | Your name and picture | | | mugshot（玄関の札とログイン画面。Fedora には無い） |
 | Users | | | lxqt-admin-user |
 | Passwords and keys | | | seahorse → KWallet Manager（kwalletmanager5。KWallet がある機械） |
-| Adding and removing programs | | | gnome-packagekit（gpk-application）→ GNOME Software |
-| Backups | | | Back In Time → Déjà Dup（Arch は Déjà Dup） |
+| Adding and removing programs | | | GNOME Software → gnome-packagekit（gpk-application）。GNOME Software は窓を閉じても裏に残るので、窓が閉じて 20 秒、何も入れたり消したりしていなければ（PackageKit に聞く）DEsk が終わらせます |
+| Backups | | | Déjà Dup → Back In Time |
 | What the computer is doing | | | Xfce タスクマネージャ → GNOME システムモニター |
-| About this computer | | | hardinfo2 → CPU-X（Ubuntu 24.04 は CPU-X） |
+| About this computer | | | CPU-X → hardinfo2 |
 | DEsk Experience Index | | | desk-index（下の節） |
 
 - 箱は鉛筆でチェック、選ぶ項目は選んだ語を鉛筆の丸で囲みます。クリックのほか、
@@ -2470,10 +2591,18 @@ DEsk のもの）で、その上に描いたフォルダーとメモ帳にフォ
 - ページは付箋のほか、PageUp / PageDown で一枚ずつめくれます（誕生日の行の上では
   月が動きます）。↑↓・Tab でページの最後の行を越えると次のページへめくり、最初の行
   より上へ行くと前のページへ戻ります
-- System タブの行には、開くプログラムのアイコンが左に付きます（そのプログラムの
-  `.desktop` の `Icon=` を、アイコンテーマから。入っていない行は付かず、テキストだけ）
-- System タブの行の名前には、**開くプログラムの名前**を括弧で添えます（「Displays
-  (wdisplays)」「ディスプレイ（wdisplays）」）。入っている最初のもの、どれも入って
+- 先頭の **目次** タブには、設定できる所が 4 つの章（ネットワーク・機器・個人・システム）で並びます。
+  本の目次のように、題の下に二重線、章ごとに番号、それぞれの所は物の絵と名前のあとに点線で、
+  その所が載っている紙の番号。紙はどれも下の真ん中に番号が刷ってあります（目次が「— 1 —」、
+  Shell タブが 2〜13、System タブが 14〜16）。
+  押すと、その道具が開くか、Shell・System タブのその紙へめくってその行を光らせます。入っていない
+  道具の所は出しません。それぞれの絵は、机の撮影台に置いた物を Blender で作って焼いたもの
+  （`art/icons/contents.py`、`share/desk/contents`）：ネットワークはルーター、画面と
+  ロックは南京錠、バックアップは金庫、など
+- System タブの行には、目次と同じ物の絵が左に付きます（目次に無い行と、絵が入っていない時は、
+  開くプログラムの `.desktop` の `Icon=` をアイコンテーマから。どちらも無ければテキストだけ）
+- System タブの行の名前には、**開くプログラムの名前**を括弧で添えます（「Disk usage
+  (baobab)」「ディスクの使用量（baobab）」）。入っている最初のもの、どれも入って
   いなければ入れるべきもの。何のソフトで設定しているかが分かります
 - System タブの行は、ポインタが乗ると明るくなり、鉛筆の「Open ›」に下線が引かれます。
   クリックか Space / Enter で開き、2.5 秒「Opening…」になります。プログラムが入って
@@ -2616,7 +2745,8 @@ DEsk の机の部品（引き出し・本棚・Control Panel・ポスト・カ�
 - 端末や別の VT（Ctrl+Alt+F3 で同じユーザーでログイン）から **`desk-ctl`** でも同じこと
   ができます：`desk-ctl reset`（2 回と同じ）、`desk-ctl logout`（3 回と同じ）、
   `desk-ctl logout --now`（すぐに終える。窓が保存していないものは失われます。机のメモと
-  カレンダーは残ります）。DEsk のプロセス番号は `$XDG_RUNTIME_DIR/desk.lock` に書いて
+  カレンダーは残ります）。`desk-ctl network` は近くのネットワークの一覧を机に出します
+  （Shell Settings の「Wi-Fi and networks」と同じ）。DEsk のプロセス番号は `$XDG_RUNTIME_DIR/desk.lock` に書いて
   あります。
 - Ctrl+Alt+Del は窓には渡しません。VMware などの仮想マシンでは、ホストが Ctrl+Alt+Del を
   取ってしまうので、Ctrl+Alt+Insert（VMware）などゲストに送るキーを使ってください。
@@ -2665,7 +2795,7 @@ DEsk の版、Linux、グラフィックカードとそのドライバーとつ�
 | バインダーの紙を輪のまわりに回す | 手前の紙が指に付いて輪を越え、次の紙へ（戻す向きで前の紙）。離すと回していた速さで少し先まで |
 | ALL APPS の本の上で左右（か上下） | 頁が指に付いて背を越える。頁の幅で見開き 1 つ。離すと半分を越えていれば次へ |
 | ポストの上で上下 | 紙がめくれる（メモ帳とカレンダーも） |
-| 3 本指で上へ | 窓が指に付いて広がり、そこから選ぶ（Alt+Tab と同じ） |
+| 3 本指で上へ | 窓が指に付いて広がり、そこから選ぶ（Alt+Tab と同じ）。広がった所で 3 本指を下へで元に戻る |
 | 3 本指で下へ | 紙の上半分が指に付いて折れ、たたまれる |
 | 3 本指で左右へ | 紙を手で運ぶ。強く投げると、その側の半分に置く |
 | 3 本指を広げる | 紙が指に付いて広がる |
@@ -2674,6 +2804,30 @@ DEsk の版、Linux、グラフィックカードとそのドライバーとつ�
 
 指で触っている間はポインタが消え、マウスを動かすとまた見えます。暗くなった画面に指を置くと
 画面が点くだけで、その指は何も押しません。
+
+### タッチパッド
+
+タッチパッドでは、ポインタの下にある物を手で扱います。タッチの手と同じ動きで、物は指の進んだ分だけ
+付いてきて、離した時の速さで先へ進みます。
+
+| 指 | すること |
+| --- | --- |
+| 3 本指で上へ | 窓が指に付いて広がり、そこから選ぶ。広がった所で 3 本指を下へで元に戻る |
+| 3 本指で下へ | ポインタの下の紙の上半分が指に付いて折れ、たたまれる |
+| 3 本指で左右へ | ポインタの下の紙を運ぶ（ポインタも一緒に）。強く投げるか画面の端の近くで離すと、その側の半分に置く。半分の紙を運ぶと元の大きさに戻る |
+| 窓の無い所で 3 本指を左右へ | 隣の机へ（机が 2 枚以上の時） |
+| 3 本指を広げる | 紙が指に付いて広がる |
+| 3 本指を閉じる | 紙が手の中で丸まり、離すと投げて閉じる（広げた紙は元の大きさに、画面いっぱいの窓は紙に戻る）。アプリが閉じるのを断ると紙に戻る |
+| 4 本指で上へ | 引き出しが指に付いて出る（出ている時は下へで戻る） |
+| 4 本指で下へ | 本棚を見上げる（上へで戻る） |
+| 4 本指で右へ | Control Panel に向く（左へで戻る） |
+| 4 本指で左へ | ポストに向く（右へで戻る） |
+| 2 本指でつまむ・広げる | アプリの物（拡大・縮小など）。2 本指のスクロールも今までどおり |
+
+Shell Settings の「Three and four fingers on the touchpad」（shell.conf の `touchpad_gestures`）を切ると、
+3 本指・4 本指の動きもアプリに渡します。タッチパッドの指の動きは libinput で開いたタッチパッド（ログイン
+したセッション）の物で、X11 のデスクトップの窓の中で動かした机には届きません。指の場所を 2 本分しか
+数えないタッチパッドでは、3 本指以上は払う動きだけになります（閉じる・広げるは届きません）。
 
 ### ペン
 
@@ -2723,8 +2877,12 @@ DEsk の版、Linux、グラフィックカードとそのドライバーとつ�
 | Super+Q / Alt+F4 | フォーカス中のウィンドウを閉じる |
 | Super+M | フォーカス中の紙を折りたたむ / 広げる |
 | Super+D | 引き出しを開く / 閉じる |
+| Super+A | 本棚（ALL APPS）を見上げる / 机に戻る |
+| Super（単独） | Super+A と同じく本棚へ。ほかのキー・クリック・ホイールをはさまずに押して離した時だけ（1.5 秒より長く押した時、全部のキーを頼んだ窓がある間、玄関、机の上の物に打っている間は開かない）。Shell Settings の KEYBOARD AND POINTER で切れる |
+| Super を少し長く押す | 机のキーの早見カード（shell.conf の今のキー、自分の launch のキーも）。離すと下がる |
 | Super+C | Control Panel を出す / しまう |
 | Super+N | ポストを開く / 閉じる |
+| Super+G | ゲームスペースへ。遊んでいる途中なら壁へ出て、もう一度でゲームへ（コントローラーのホームボタンでも） |
 | Super+F | フォーカス中の窓を画面全体に / 戻す（ゲームなど） |
 | Super+← / Super+→ | フォーカス中の窓をその画面の左半分 / 右半分に。同じキーをもう一度で元の大きさと場所に。窓を画面の左右の端まで持っていって放しても同じ（隣に画面が続く端では動かさない）。半分の窓を掴んで動かすと元の大きさに戻る。寄せる時・戻す時は、紙のふちが引かれるように 0.3 秒ほどで滑って収まる |
 | Alt+Tab（Alt を押したまま） | 窓がすべて机の上に広がる（たたんだ紙も。どの紙にもプログラムの印と名前のラベル）。Tab・Shift+Tab で最後に使った順に、矢印でその向きの紙に、ポインタで指した紙に。Alt を放すか Enter かクリックでその窓へ（たたんであれば開く）、Esc か机のクリックでやめる。素早く Alt+Tab なら、広げずに一つ前の窓へ。画面全体の窓は紙に戻してから |
@@ -2732,6 +2890,10 @@ DEsk の版、Linux、グラフィックカードとそのドライバーとつ�
 | Super+Esc / Alt+Esc | ログアウト（窓に閉じるよう頼んでから。上の「電源」） |
 | Super+P | 画面の使い方を次へ：拡張 → 複製 → この画面だけ → もう一方だけ（Control Panel の DISPLAY と同じ。Windows の Win+P） |
 | Super+V | クリップボードを引き出しから出す / しまう（Windows の Win+V） |
+| Super+1〜4 / Super+Ctrl+← → | 机を替える（Shell Settings の Desks を 2 以上にした時。初めは 1 枚）。机の列が紙を載せたまま横に滑り、奥の物（Control Panel・時計・ポスト・ALL APPS の札）はそのまま。画面の左の縁の革の耳をクリックしても、窓の無い所を 3 本指で横に払っても同じ |
+| Super+Shift+Ctrl+← → | 手前の窓を隣の机へ持って行く（自分も一緒に。机が下を通る間、窓はその場に）。窓を耳まで運んで離すと、その机へ送る（自分は今の机のまま） |
+| （キーを変える） | DEsk の近道は shell.conf の `shortcut.<動作> = <キー>` で変えられます（例：`shortcut.terminal = Ctrl+Alt+t`、`none` で無しに）。動作の一覧と決まりは docs/CONFIGURATION.md の「The desk's keys」。近道に使ったキーは、押した時も離した時も窓に届きません（修飾キーは届く） |
+| （自分のキー） | shell.conf の `launch.<キー> = <プログラム>` で、.desktop の名前（`desk-calculator.desktop`）かコマンドを自分のキーで起こせます（最後の行が勝つ） |
 | （全部のキーを頼んだ窓） | リモートデスクトップ・仮想マシン・Moonlight のように、手前にいる間は全部のキーを頼むプログラムには、Alt+Tab・Super・Print・音量なども渡します（keyboard-shortcuts-inhibit）。机に残るのは VT の切り替え、Ctrl+Alt+Del、玄関、明るさのキーだけ。**Super+Esc** で机に戻り、ほかの窓へ移って戻るとまた渡します |
 | Print | スクリーンショット：カメラを目に構え、押した瞬間の画面をファインダー越しに見る（周りは暗がり、縁はガラス、下に緑の表示）。ドラッグで囲んだ所に光が当たり、放すとシャッター。画面の下のカメラのダイヤルで窓・画面にも切り替え（指した物に光が当たり、クリックで撮る）、セルフタイマー（2 秒・10 秒。待つ間は画面に触れる）、電源レバーで下ろす。Enter かスペースがシャッターボタン、Esc か右クリックでやめる。`ピクチャ/Screenshots` に |
 | Shift+Print | 録画：テープを入れたカメラを構える（テープはカメラの差し込み口のクリックでも出し入れできる）。シャッターで録画が始まり、時計が経過時間を出す。Print か時計の表示を押すと止まる。`ビデオ/Screencasts` に mp4 |
@@ -2744,9 +2906,13 @@ DEsk の版、Linux、グラフィックカードとそのドライバーとつ�
 | Ctrl+Alt+F1〜F12 | VT の切り替え（ログインセッションのとき） |
 | Ctrl+Alt+Del を **2 回**続けて | DEsk の机そのものを立て直す（下の「困ったとき」）。窓はそのまま |
 | Ctrl+Alt+Del を **3 回**続けて | ログアウト（窓に閉じるよう頼んでから） |
-| 紙の右上の折れに 0.5 秒置く／クリック | 角が持ち上がり、裏の印刷（Fold / Unfold / Discard）が読める |
+| 紙の右上の折れに 0.5 秒置く／クリック | 角が持ち上がり、裏の印刷（Fold / Unfold / Paperweight / Tracing paper / Favorite / Photocopy / Discard）が読める |
 | 角の裏の Fold | 手紙のように折りたたんで机に置く（最小化） |
 | 角の裏の Unfold / Refold | 紙を広げる（最大化）／元の大きさに戻す |
+| 角の裏の Paperweight / Lift the weight | ガラスの文鎮を置く（ほかの紙の上に留まる）／どける |
+| 角の裏の Tracing paper / Plain paper | 紙を薄くして下を透かす／元の紙に |
+| 角の裏の Favorite / Unfavorite | そのプログラムを本棚のお気に入りに入れる／外す |
+| 角の裏の Photocopy | 窓の中身を写して保存し、クリップボードにも入れる |
 | 角の裏の Discard | 紙を破り取る（閉じる。保存の確認が出たら角は戻る） |
 | 折りたたんだ紙束をクリック | 元の大きさに広げる |
 | 紙の上の余白をドラッグ | 移動 |

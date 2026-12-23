@@ -25,13 +25,23 @@ Each icon is drawn twice: in full, from 32 px up (scalable/), and plainer
 pane or a list (16x16/, scaled). Both on 256 units. Run it from anywhere;
 it writes themes/icons/DEsk next to itself.
 
-    python3 themes/make-icons.py
+    python3 themes/make-icons.py [--from DIR]
+
+Since 2026-12-17 the icons from 32 px
+up are the things themselves, made and lit in Blender (art/icons/icons.py, which writes DIR/NAME.png
+at 512 px): --from DIR lays them into the theme at 32, 48, 64, 96, 128 and 256 px (Fixed, by
+ImageMagick's Lanczos, a little sharpened under 96), and the drawings here stay for the 16 to 31
+px, where a drawing reads better than a picture made small. An icon with more than one name is one
+picture: the other names are links to it. With no --from, the theme's own 256 px pictures are what
+it is laid from again (the small drawings drawn again): so a change to the drawings keeps the
+pictures. (--svg-only: the theme as it was before, all drawn here.)
 """
 
 import math
 import os
 import random
 import shutil
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "icons", "DEsk")
@@ -1500,7 +1510,120 @@ Type=Scalable
 """
 
 
+# ---- the pictures made in Blender ---------------------------------------------------------
+
+# each name the theme has, and which of art/icons/icons.py's pictures it is
+PICTURES = {
+    "places": {
+        "folder": "folder", "inode-directory": "folder",
+        "folder-documents": "folder-documents", "folder-download": "folder-download",
+        "folder-music": "folder-music", "folder-pictures": "folder-pictures",
+        "folder-videos": "folder-videos", "folder-templates": "folder-templates",
+        "folder-publicshare": "folder-publicshare", "folder-remote": "folder-remote",
+        "folder-recent": "folder-recent", "folder-open": "folder-open", "folder-drag-accept": "folder-open",
+        "user-home": "user-home", "user-desktop": "user-desktop", "user-trash": "user-trash",
+        "user-trash-full": "user-trash-full", "network-workgroup": "network-workgroup",
+        "network-server": "network-workgroup",
+    },
+    "devices": {
+        "computer": "computer", "drive-harddisk": "drive-harddisk",
+        "drive-harddisk-system": "drive-harddisk-system", "drive-removable-media": "drive-removable-media",
+        "drive-removable-media-usb": "drive-removable-media", "media-removable": "drive-removable-media",
+        "media-optical": "media-optical", "drive-optical": "media-optical", "media-floppy": "media-floppy",
+        "media-flash": "media-flash",
+    },
+    "mimetypes": {
+        "text-x-generic": "text-x-generic", "text-plain": "text-x-generic",
+        "text-x-script": "text-x-script", "application-x-shellscript": "text-x-script",
+        "text-html": "text-html", "x-office-document": "x-office-document",
+        "x-office-spreadsheet": "x-office-spreadsheet", "x-office-presentation": "x-office-presentation",
+        "application-pdf": "application-pdf", "font-x-generic": "font-x-generic",
+        "image-x-generic": "image-x-generic", "audio-x-generic": "audio-x-generic",
+        "video-x-generic": "video-x-generic", "package-x-generic": "package-x-generic",
+        "application-x-executable": "application-x-executable",
+        "application-x-ms-dos-executable": "application-x-executable",
+        "application-x-generic": "unknown", "unknown": "unknown",
+        "application-x-cd-image": "media-optical",
+    },
+}
+SIZES = (32, 48, 64, 96, 128, 256)
+
+
+def index_with_pictures():
+    dirs = ["16x16/%s" % c for c in ("places", "mimetypes", "devices")]
+    dirs += ["%dx%d/%s" % (n, n, c) for n in SIZES for c in ("places", "mimetypes", "devices")]
+    out = ["[Icon Theme]", "Name=DEsk",
+           "Comment=Manila folders, papers, brass and walnut: the icons of the DEsk desk",
+           "Inherits=Adwaita,AdwaitaLegacy,hicolor", "Example=folder", "Directories=" + ",".join(dirs), ""]
+    ctx_name = {"places": "Places", "mimetypes": "MimeTypes", "devices": "Devices"}
+    for c in ("places", "mimetypes", "devices"):
+        out += ["[16x16/%s]" % c, "Context=%s" % ctx_name[c], "Size=16", "MinSize=8", "MaxSize=31",
+                "Type=Scalable", ""]
+    for n in SIZES:
+        for c in ("places", "mimetypes", "devices"):
+            out += ["[%dx%d/%s]" % (n, n, c), "Context=%s" % ctx_name[c], "Size=%d" % n, "Type=Fixed", ""]
+    return "\n".join(out)
+
+
+def from_pictures(src):
+    """The theme from the pictures in src (NAME.png, 512 px): the small drawings as they are, the
+    pictures at each size, a name that is another's picture a link to it."""
+    import subprocess
+    draw_all()
+    shutil.rmtree(os.path.join(OUT, "scalable"))
+    n = 0
+    for ctx, names in PICTURES.items():
+        for size in SIZES:
+            d = os.path.join(OUT, "%dx%d" % (size, size), ctx)
+            os.makedirs(d, exist_ok=True)
+            made = {}
+            for name, pic in names.items():
+                if pic in made:
+                    os.symlink(made[pic], os.path.join(d, name + ".png"))
+                    continue
+                src_png = os.path.join(src, pic + ".png")
+                if not os.path.exists(src_png):
+                    raise SystemExit("make-icons.py: no picture %s" % src_png)
+                dst = os.path.join(d, name + ".png")
+                cmd = ["convert", src_png, "-filter", "Lanczos", "-resize", "%dx%d" % (size, size)]
+                if size < 96:
+                    cmd += ["-unsharp", "0x0.6+0.6+0.02"]
+                cmd += ["-strip", "PNG32:" + dst]
+                subprocess.run(cmd, check=True)
+                made[pic] = name + ".png"
+                n += 1
+    with open(os.path.join(OUT, "index.theme"), "w", encoding="utf-8") as f:
+        f.write(index_with_pictures())
+    print("laid %d pictures, %d sizes, into %s (the 16x16 drawings kept)" % (n // len(SIZES), len(SIZES), OUT))
+
+
+def pictures_kept(tmp):
+    """The theme's own 256 px pictures, one to a picture, as NAME.png in tmp; False if it has none."""
+    have = False
+    for ctx, names in PICTURES.items():
+        for name, pic in names.items():
+            src = os.path.join(OUT, "256x256", ctx, name + ".png")
+            dst = os.path.join(tmp, pic + ".png")
+            if os.path.exists(src) and not os.path.exists(dst):
+                shutil.copyfile(os.path.realpath(src), dst)
+                have = True
+    return have
+
+
 def main():
+    if "--from" in sys.argv:
+        from_pictures(sys.argv[sys.argv.index("--from") + 1])
+        return
+    if "--svg-only" not in sys.argv:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            if pictures_kept(tmp):
+                from_pictures(tmp)
+                return
+    draw_all()
+
+
+def draw_all():
     if os.path.isdir(OUT):
         shutil.rmtree(OUT)
     os.makedirs(OUT)

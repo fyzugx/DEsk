@@ -429,8 +429,8 @@ bool desk_gl_name_software(const char *name)
  * a processor (Intel's UHD, Iris and the Arc of Meteor Lake and after, AMD's
  * "Radeon Graphics", "Radeon 780M", Vega 8), nor a virtual machine's: on a
  * laptop they share its memory and its warmth with the processor, and what
- * a desktop's card makes light of is heavy on them (2026-11-16, the owner on
- * real machines: "here, where it all runs smoothly, is no measure at all"). */
+ * a desktop's card makes light of is heavy on them (2026-11-16, on
+ * real machines). */
 bool desk_gl_name_own(const char *name)
 {
 	char low[256];

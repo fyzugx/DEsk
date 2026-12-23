@@ -20,7 +20,7 @@ Section: x11
 Priority: optional
 Standards-Version: 4.7.0
 Package: desk-desktop
-Version: 0.2
+Version: 0.3
 Maintainer: DEsk <desk@users.noreply.invalid>
 Architecture: all
 Depends: xfce4-terminal, thunar, gvfs, udisks2, thunar-volman, tumbler, mousepad, ristretto,

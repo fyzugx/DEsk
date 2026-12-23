@@ -1,0 +1,174 @@
+#!/bin/sh
+# desk-display-settings -- Xfce's Display settings (xfce4-display-settings),
+# as Shell Settings' Displays and the Control Panel's DISPLAY (the other
+# button) open it on DEsk.
+#
+# The dialog writes what it is given into Xfconf, and it is xfsettingsd,
+# Xfce's settings daemon, that puts it into effect, through
+# wlr-output-management; DEsk keeps what is put into effect that way
+# (desk/displays.conf), so the screens stand the same at the next login.
+# Run as it is, xfsettingsd would also give every GTK program on the session
+# the look Xfce's own defaults have (Xfce's theme, the Tango icons, Sans 10):
+# it has them all load a module of its (org.gtk.Settings), and writes
+# org.gnome.desktop.interface. So here the two run on a bus of their own, on
+# which nothing but Xfconf is started, with an Xfconf of their own
+# ($XDG_CONFIG_HOME/desk/display-settings) that reads none of Xfce's
+# defaults, for as long as the dialog is open. The daemon is given no X
+# display (it would take the X programs' settings and clipboard) and no
+# GSettings; the dialog is given the look the desk's other programs have.
+#
+# What the dialog goes back to when "Keep this configuration?" is not
+# answered: the screens as DEsk last told the display tools
+# ($XDG_RUNTIME_DIR/<Wayland display>.screens, wm.c screens_publish), put
+# in as Xfconf's Default before it opens. Profiles saved in the dialog are
+# kept; they are put into effect only from the dialog (nothing of Xfce's
+# runs when a screen is plugged in: DEsk sets out a new screen itself).
+set -u
+
+for p in xfce4-display-settings xfsettingsd xfconf-query dbus-daemon; do
+	command -v "$p" > /dev/null 2>&1 || {
+		echo "desk-display-settings: $p is not installed" >&2
+		exit 127
+	}
+done
+# Xfce's dialog sets the screens on Wayland only from 4.20, through wlr-output-management: an older one
+# (Ubuntu 24.04 has 4.18) knows only X's RandR and sets nothing here. Then the first Wayland tool there is
+# (2026-12-23, found in the review before v0.3: Displays opened nothing on Ubuntu 24.04).
+if ! grep -q zwlr_output_manager_v1 "$(command -v xfce4-display-settings)" 2> /dev/null; then
+	for p in wdisplays nwg-displays; do
+		command -v "$p" > /dev/null 2>&1 && exec "$p"
+	done
+	echo "desk-display-settings: this xfce4-display-settings sets no screens on Wayland (4.20 and newer do);" \
+		"wdisplays does" >&2
+	exit 127
+fi
+xfconf=
+for d in $(printf '%s' "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" | tr ':' ' '); do
+	if [ -z "$xfconf" ] && [ -f "$d/dbus-1/services/org.xfce.Xfconf.service" ]; then
+		xfconf=$d/dbus-1/services/org.xfce.Xfconf.service
+	fi
+done
+[ -n "$xfconf" ] || {
+	echo "desk-display-settings: Xfconf's D-Bus service is not installed" >&2
+	exit 127
+}
+keep="${XDG_CONFIG_HOME:-$HOME/.config}/desk/display-settings"
+mkdir -p "$keep" || exit 1
+run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/desk-display-settings.XXXXXX") || exit 1
+bus=
+daemon=
+end() {
+	[ -n "$daemon" ] && kill "$daemon" 2> /dev/null
+	[ -n "$bus" ] && kill "$bus" 2> /dev/null
+	rm -rf "$run"
+}
+trap end EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$run/dirs" "$run/services"
+ln -s "$xfconf" "$run/services/org.xfce.Xfconf.service"
+cat > "$run/bus.conf" << EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$run</listen>
+  <servicedir>$run/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+
+# Read through the session's own bus, before the bus is changed: the screen
+# readers' bus (which a program finds through the session's), and the look
+# the desk's GTK programs have, as GSettings has it
+a11y=
+if command -v gdbus > /dev/null 2>&1; then
+	a11y=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+		--method org.a11y.Bus.GetAddress 2> /dev/null | sed -n "s/^('\(.*\)',)\$/\1/p")
+fi
+gs() { # SCHEMA KEY: the value, without GVariant's quotes
+	command -v gsettings > /dev/null 2>&1 &&
+		gsettings get "$1" "$2" 2> /dev/null | sed "s/^'\(.*\)'\$/\1/"
+}
+theme=$(gs org.gnome.desktop.interface gtk-theme)
+icons=$(gs org.gnome.desktop.interface icon-theme)
+font=$(gs org.gnome.desktop.interface font-name)
+mono=$(gs org.gnome.desktop.interface monospace-font-name)
+cursor=$(gs org.gnome.desktop.interface cursor-theme)
+size=$(gs org.gnome.desktop.interface cursor-size)
+buttons=$(gs org.gnome.desktop.wm.preferences button-layout)
+
+XDG_CONFIG_HOME="$keep" XDG_CONFIG_DIRS="$run/dirs" \
+	dbus-daemon --config-file="$run/bus.conf" --fork --print-address=1 --print-pid=1 \
+	> "$run/bus" || exit 1
+addr=$(sed -n 1p "$run/bus")
+bus=$(sed -n 2p "$run/bus")
+[ -n "$addr" ] || exit 1
+export DBUS_SESSION_BUS_ADDRESS="$addr" GIO_USE_VFS=local
+
+set_() { # CHANNEL PROPERTY TYPE VALUE
+	xfconf-query -c "$1" -p "$2" -n -t "$3" -s "$4" 2> /dev/null
+}
+# the look: the daemon hands the dialog what xsettings holds, and GTK's own
+# defaults where it holds nothing
+look() { # PROPERTY TYPE VALUE
+	[ -n "$3" ] && set_ xsettings "$1" "$2" "$3"
+}
+look /Net/ThemeName string "$theme"
+look /Net/IconThemeName string "$icons"
+look /Gtk/FontName string "$font"
+look /Gtk/MonospaceFontName string "$mono"
+look /Gtk/CursorThemeName string "$cursor"
+look /Gtk/CursorThemeSize int "$size"
+look /Gtk/ButtonImages bool false
+look /Gtk/MenuImages bool false
+# the buttons on a window's own title bar: the daemon writes them into
+# xsettings from Xfwm's layout of them (O the window's menu, H M C), so they
+# are given in that, from GNOME's (where "appmenu" is drawn by nothing here)
+if [ -n "$buttons" ]; then
+	layout=$(printf '%s' "$buttons" | sed 's/appmenu//g; s/icon/O/g; s/menu/O/g;
+		s/minimize/H/g; s/maximize/M/g; s/close/C/g; s/[^OHMC:]//g; s/:/|/')
+	set_ xfwm4 /general/button_layout string "$layout"
+fi
+
+# The screens as they stand, as Default: what the dialog goes back to. What
+# a run before left half done goes, and no saved profile is put into effect
+# by the daemon as it starts.
+for p in /Temp /Schemes /Default; do
+	xfconf-query -c displays -p "$p" -r -R 2> /dev/null
+done
+set_ displays /AutoEnableProfiles int 0
+set_ displays /ActiveProfile string Default
+screens="${XDG_RUNTIME_DIR:-/tmp}/${WAYLAND_DISPLAY:-wayland-0}.screens"
+tab=$(printf '\t')
+if [ -f "$screens" ]; then
+	while IFS="$tab" read -r name on w h r x y t scale desc; do
+		case "$name" in '' | '#'*) continue ;; esac
+		case "$t" in [0-7]) ;; *) t=0 ;; esac
+		for v in "$w" "$h" "$r" "$x" "$y"; do
+			case "$v" in '' | *[!0-9-]* | ?*-*) continue 2 ;; esac
+		done
+		o=/Default/$name
+		set_ displays "$o" string "${desc:-$name}"
+		if [ "$on" = on ]; then set_ displays "$o/Active" bool true; else set_ displays "$o/Active" bool false; fi
+		set_ displays "$o/Resolution" string "${w}x${h}"
+		set_ displays "$o/RefreshRate" double "$(printf '%d.%03d' $((r / 1000)) $((r % 1000)))"
+		set_ displays "$o/Rotation" int $(((t % 4) * 90))
+		if [ "$t" -ge 4 ]; then set_ displays "$o/Reflection" string X; else set_ displays "$o/Reflection" string 0; fi
+		set_ displays "$o/Scale" double "$scale"
+		set_ displays "$o/Position/X" int "$x"
+		set_ displays "$o/Position/Y" int "$y"
+	done < "$screens"
+fi
+
+GSETTINGS_BACKEND=memory GDK_BACKEND=wayland NO_AT_BRIDGE=1 \
+	env -u DISPLAY xfsettingsd --disable-wm-check > /dev/null 2>&1 &
+daemon=$!
+if [ -n "$a11y" ]; then
+	AT_SPI_BUS_ADDRESS=$a11y xfce4-display-settings "$@"
+else
+	xfce4-display-settings "$@"
+fi

@@ -1,5 +1,4 @@
-/* The way the machine is held (2026-11-12, the owner, after trying a Surface Pro: 後は自動回転
- * ぐらいかな): iio-sensor-proxy reads the accelerometer and says which edge of the screen is up --
+/* The way the machine is held (2026-11-12, after trying a Surface Pro): iio-sensor-proxy reads the accelerometer and says which edge of the screen is up --
  * normal, bottom-up, left-up, right-up -- as net.hadess.SensorProxy's AccelerometerOrientation,
  * on the system bus, to whoever has claimed it. Said here as the output transform that turns the
  * picture back upright, the one GNOME uses for each (left-up: a quarter turn anticlockwise). */

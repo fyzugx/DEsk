@@ -20,8 +20,13 @@ struct wl_event_loop;
  * somebody is there (SimulateUserActivity). Both on the compositor's
  * thread. False with no session bus, or the name somebody else's. */
 bool desk_saver_init(struct wl_event_loop *loop, void (*changed)(void *user),
-	void (*awake)(void *user), void *user);
+	void (*awake)(void *user), void (*lock)(void *user), void *user);
 void desk_saver_finish(void);
+
+/* (2026-12-16) The front door shut or open -- the screen locked or not -- as the interface tells it
+ * (GetActive, ActiveChanged): a password manager locks itself as the door shuts. lock(user) above is
+ * asked for by Lock and SetActive(true), to shut it as Super+L does. */
+void desk_saver_set_active(bool active);
 
 /* How many holds there are, and in who (n bytes, may be NULL) the name the
  * latest one was asked under. */

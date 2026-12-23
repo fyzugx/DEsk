@@ -25,6 +25,18 @@ bool desk_power_request(enum desk_power what);
 int desk_power_saver(void);
 bool desk_power_saver_set(bool on);
 
+/* The same daemon's three, as the PERFORMANCE lever has them (#45): 0 power-saver, 1 balanced, 2
+ * performance; -1 no daemon to ask. Set one: false if it would not (a machine may have no
+ * performance profile). */
+int desk_power_profile(void);
+bool desk_power_profile_set(int profile);
+
+/* KEEP AWAKE (#35): ask logind not to let the machine go to sleep for want of anybody at it (an
+ * idle lock, which the SUSPEND button and the lid of a laptop are not stopped by). The file to
+ * hold for as long as it is to be kept awake, and close; -1 if it would not, -2 only said
+ * (DESK_POWER_DRY). */
+int desk_power_hold_awake(void);
+
 /* Turn the screen's backlight (panel.c's choice of device) to v, 0..1 of
  * its scale -- never quite to nothing, which is a black screen with no way
  * to see to turn it back up. Through logind, which lets the user at the

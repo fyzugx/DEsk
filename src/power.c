@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/wait.h>
 
@@ -126,6 +127,86 @@ bool desk_power_saver_set(bool on)
 	}
 	return false;
 }
+
+/* the PERFORMANCE lever's three (#45), in the daemon's names */
+static const char *const PROFILE[3] = { "power-saver", "balanced", "performance" };
+
+int desk_power_profile(void)
+{
+	sd_bus *bus = ppd_bus();
+	for (int k = 0; bus && k < 2; k++) {
+		char *prof = NULL;
+		sd_bus_error err = SD_BUS_ERROR_NULL;
+		int r = sd_bus_get_property_string(bus, PPD[k][0], PPD[k][1], PPD[k][2],
+			"ActiveProfile", &err, &prof);
+		sd_bus_error_free(&err);
+		if (r >= 0 && prof) {
+			int p = 1;
+			for (int i = 0; i < 3; i++) {
+				if (!strcmp(prof, PROFILE[i])) {
+					p = i;
+				}
+			}
+			free(prof);
+			return p;
+		}
+		free(prof);
+	}
+	return -1;
+}
+
+bool desk_power_profile_set(int p)
+{
+	if (p < 0 || p > 2) {
+		return false;
+	}
+	const char *dry = getenv("DESK_POWER_DRY");
+	if (dry && *dry) {
+		fprintf(stderr, "power: would set the power profile to %s (DESK_POWER_DRY)\n",
+			PROFILE[p]);
+		return true;
+	}
+	sd_bus *bus = ppd_bus();
+	for (int k = 0; bus && k < 2; k++) {
+		sd_bus_error err = SD_BUS_ERROR_NULL;
+		int r = sd_bus_set_property(bus, PPD[k][0], PPD[k][1], PPD[k][2], "ActiveProfile",
+			&err, "s", PROFILE[p]);
+		sd_bus_error_free(&err);
+		if (r >= 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int desk_power_hold_awake(void)
+{
+	const char *dry = getenv("DESK_POWER_DRY");
+	if (dry && *dry) {
+		fprintf(stderr, "power: would ask logind to keep the machine awake (DESK_POWER_DRY)\n");
+		return -2;
+	}
+	sd_bus *bus = NULL;
+	if (sd_bus_open_system(&bus) < 0) {
+		return -1;
+	}
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	sd_bus_message *reply = NULL;
+	int fd = -1;
+	/* idle, and only idle: a sleep lock would hold up the SUSPEND button, and the lid */
+	int r = sd_bus_call_method(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
+		"org.freedesktop.login1.Manager", "Inhibit", &err, &reply, "ssss", "idle", "DEsk",
+		"KEEP AWAKE is on", "block");
+	int got = -1;
+	if (r >= 0 && sd_bus_message_read(reply, "h", &got) >= 0 && got >= 0) {
+		/* (the reply owns the one it carries) */
+		fd = fcntl(got, F_DUPFD_CLOEXEC, 3);
+	}
+	sd_bus_error_free(&err);
+	sd_bus_message_unref(reply);
+	sd_bus_unref(bus);
+	return fd;
+}
 #else
 int desk_power_saver(void)
 {
@@ -136,6 +217,22 @@ bool desk_power_saver_set(bool on)
 {
 	(void)on;
 	return false;
+}
+
+int desk_power_profile(void)
+{
+	return -1;
+}
+
+bool desk_power_profile_set(int p)
+{
+	(void)p;
+	return false;
+}
+
+int desk_power_hold_awake(void)
+{
+	return getenv("DESK_POWER_DRY") && *getenv("DESK_POWER_DRY") ? -2 : -1;
 }
 
 bool desk_power_request(enum desk_power what)

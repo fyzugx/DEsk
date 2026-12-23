@@ -12,7 +12,7 @@ and where, and is run as
 
     blender -b --factory-startup -P art/THING/THING.py -- art/THING
         [--quick] [--samples N] [--only A[,A...]] [--hx H[,H...]] [--ppu N]
-        [--keep DIR] [--dump DIR]
+        [--keep DIR] [--dump DIR] [--at PLACE] [--device OPTIX]
 
 --quick renders with few samples, to look at; --only renders just those
 shapes of screen (width over height), --hx just those desks (half widths);
@@ -21,6 +21,12 @@ one, at up to twice that); --keep keeps each picture in DIR as it is made,
 and takes any already there instead of making it again, so that a run cut
 short goes on where it stopped; --dump keeps each picture's three renders
 (the thing, the desk without it and with it) in DIR as passes-<shape>.npz.
+--at renders it standing in another of the places along the back of the
+desk than the one it was made for (PLACES; draw.c back_at), as
+THING_PLACE-case.bin and THING_PLACE-case.h -- or one moved over for the
+ALL APPS plate (PLACE_over, or over where it was made: OVER_X). --device renders on that kind
+of GPU (OPTIX, CUDA, HIP, ONEAPI, METAL) instead of the processor -- the same
+scene, the same samples -- where the machine has one.
 
 How much of a thing's front and side shows, how the lamp falls on it and
 where its shadow goes follow the shape of the screen -- the desk is as deep
@@ -64,6 +70,7 @@ SAMPLES = int(arg('--samples', 32 if QUICK else 512))
 DESK_SAMPLES = max(16, SAMPLES // 2)
 PPU = float(arg('--ppu', 100.0))
 KEEP = arg('--keep', '')
+AT = arg('--at', '')
 # the shapes of screen: from a tall one to an ultrawide, closer together
 # where screens are (5:4, 4:3, 16:10, 16:9, 21:9)
 ASPECTS = [0.30, 0.42, 0.5625, 0.75, 1.00, 1.333, 1.60, 1.778, 2.10, 2.50, 3.00, 4.00]
@@ -81,8 +88,14 @@ LIT_FILL_DIR = (-0.66, 0.30, 0.69)
 LIT_FILL_COL = (0.36, 0.45, 0.60)
 LIT_RIM_DIR = (-0.10, 0.16, -0.98)
 LIT_RIM_COL = (0.96, 0.90, 0.80)
-ROOM_LAMP_POS0 = (8.0, 12.5, 3.5)
-ROOM_LAMP_AIM = (-0.16, -0.97, -0.18)
+# where the lamp stands (draw.c ROOM_LAMPS, shell.conf lamp; 2026-12-19): --lamp right (as made), left, middle -- THING[_PLACE][_MADEOF]_lampLAMP away from the right
+LAMPS = {'right': ((8.0, 12.5, 3.5), (-0.16, -0.97, -0.18)),
+         'left': ((-8.0, 12.5, 3.5), (0.16, -0.97, -0.18)),
+         'middle': ((0.0, 12.5, 3.5), (0.0, -0.97, -0.18))}
+LAMP = arg('--lamp', 'right')
+if LAMP not in LAMPS:
+    sys.exit('case.py: --lamp is right, left or middle, not %s' % LAMP)
+ROOM_LAMP_POS0, ROOM_LAMP_AIM = LAMPS[LAMP]
 ROOM_LAMP_REF0 = 16.4
 ROOM_LAMP_RADIUS0 = 2.30
 ROOM_LAMP_CONE_IN = 0.22
@@ -92,6 +105,71 @@ SHELF_LAMP_AIM = (0.0, -0.94, 0.34)
 SHELF_LAMP_Y = 7.85
 SHELF_LAMP_IRR = 26.0
 RM_FLOOR = -19.0
+
+
+# ---- where the things at the back stand (draw.c back_at, BACK_AT): as
+# made, the Control Panel at the left, the clock in the middle, the post box
+# at the right. Put in another order they are packed in from the corners --
+# the left one's left end where the panel's is, the right one's right end
+# where the post box's is -- and the third stands between; the two in the
+# corners go out with them as the desk grows, the one between stays. Each
+# place is its middle there and how far it goes out (b times the growth).
+BK_W = {'console': 10.10, 'clock': 10.32, 'post': 3.80}
+BK_MADE = {'console': (-10.15, -1.0), 'clock': (0.50, 0.0), 'post': (9.60, 1.0)}
+
+
+def bk_left(w):
+    return -15.20 + w * 0.5
+
+
+def bk_right(w):
+    return 11.50 - w * 0.5
+
+
+def bk_mid(wl, wr):
+    return (-15.20 + wl + 11.50 - wr) * 0.5
+
+
+PLACES = {
+    'clock': {'left': (bk_left(10.32), -1.0), 'right': (bk_right(10.32), 1.0),
+              # between the post box and the panel
+              'mid': (bk_mid(3.80, 10.10), 0.0)},
+    # between: one place whatever stands at the corners, within a hair of
+    # half way either way (draw.c BK_PB_MID)
+    'post': {'left': (bk_left(3.80), -1.0), 'mid': (-1.85, 0.0)},
+    'console': {'right': (bk_right(10.10), 1.0),
+                # between the clock and the post box, and the post box and the clock
+                'mida': (bk_mid(10.32, 3.80), 0.0), 'midb': (bk_mid(3.80, 10.32), 0.0)},
+}
+
+
+# (2026-12-22) The ALL APPS plate is the fourth along the back, last as
+# made; put before one of them, that one and those right of it move over by as much as it takes in the right
+# hand corner as made (draw.c BK_OVER_X): any place moved over --at over (where it was made, moved over),
+# --at left_over, mid_over, ... -- as THING_PLACE_over.
+OVER_X = 3.70
+
+
+def at_place(thing):
+    """(dx, b) of where --at puts it: dx from where it was made, and b as
+    much as it goes out with the desk -- (0, b as made) where it was made;
+    moved over for the plate (PLACE_over, or over), as much further right."""
+    at, over = AT, 0.0
+    if at == 'over' or at.endswith('_over'):
+        at, over = at[:-len('over')].rstrip('_'), OVER_X
+    if not at:
+        return over, BK_MADE[thing][1]
+    if at not in PLACES.get(thing, {}):
+        sys.exit('case.py: %s has no place called %s (%s, each moved over as PLACE_over, and over)' % (
+            thing, at, ', '.join(sorted(PLACES.get(thing, {})))))
+    centre, b = PLACES[thing][at]
+    return centre - BK_MADE[thing][0] + over, b
+
+
+def shift(thing, room):
+    """How far across from where it stands as made, in this room."""
+    dx, b = at_place(thing)
+    return dx + (b - BK_MADE[thing][1]) * room.grow
 
 
 def smoothstep(e0, e1, x):
@@ -497,6 +575,18 @@ r.image_settings.color_depth = '32'
 r.use_persistent_data = False
 cy = SCENE.cycles
 cy.device = 'CPU'
+DEVICE = arg('--device', 'CPU').upper()
+if DEVICE != 'CPU':
+    cprefs = bpy.context.preferences.addons['cycles'].preferences
+    cprefs.compute_device_type = DEVICE
+    cprefs.get_devices()
+    gpus = [dv for dv in cprefs.devices if dv.type == DEVICE]
+    if not gpus:
+        sys.exit('case.py: there is no %s device here' % DEVICE)
+    for dv in cprefs.devices:
+        dv.use = dv.type == DEVICE
+    cy.device = 'GPU'
+    print('case.py: rendering on %s' % ', '.join(dv.name for dv in gpus))
 cy.use_adaptive_sampling = False
 cy.seed = 0
 cy.max_bounces = 8
@@ -691,11 +781,43 @@ def write(name, what, shapes, n_aspects, n_hx):
     print('case.py: %d pictures, %s-case.bin %d bytes' % (len(rows), name, len(blob)))
 
 
-def run(name, what, hxs, build, reach, centre):
+def lamp_at(room):
+    """The room's lamp, out and up with the desk (room_scene)."""
+    k = room.k
+    return tuple(RM_ZN * (i == 2) + (ROOM_LAMP_POS0[i] - RM_ZN * (i == 2)) * k for i in range(3))
+
+
+def shadow_reach(room, pts, margin=1.5):
+    """Where on the desk the lamp throws these points of a thing, and a
+    margin round for its soft edge: for a thing standing where it was not
+    made, whose shadow goes where nobody measured it."""
+    lx, ly, lz = lamp_at(room)
+    out = []
+    for x, y, z in pts:
+        if y <= 0.0 or y >= ly:
+            continue
+        t = ly / (ly - y)
+        sx, sz = lx + (x - lx) * t, lz + (z - lz) * t
+        out += [(sx + dx, 0.0, sz + dz) for dx in (-margin, margin) for dz in (-margin, margin)]
+    return out
+
+
+def run(name, what, hxs, build, reach, centre, made_of=''):
     """Render the thing for each shape of screen and width of desk asked for
     and put out what draw.c needs. build(room) puts the thing in the room
     and returns its objects; reach(room) the points the part of the frame
-    rendered has to take in; centre(room) its middle."""
+    rendered has to take in; centre(room) its middle. Somewhere it was not
+    made (--at), it is THING_PLACE, and needs every width of desk if it goes
+    out with a corner, and one if it stays between. Made of something else
+    than it was made of (the clock's case, 2026-12-16), THING[_PLACE]_MADEOF."""
+    if AT:
+        dx, b = at_place(name)
+        name = '%s_%s' % (name, AT)
+        hxs = [16.0, 24.0, 36.0] if b != 0.0 else [RM_HX_MIN]
+    if made_of:
+        name = '%s_%s' % (name, made_of)
+    if LAMP != 'right':
+        name = '%s_lamp%s' % (name, LAMP)
     aspects = ASPECTS
     if '--only' in ARGV:
         aspects = [float(a) for a in arg('--only', '').split(',')]

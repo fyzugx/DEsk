@@ -78,6 +78,10 @@ in
     services.gnome.gnome-keyring.enable = lib.mkDefault (
       !(config.services.desktopManager.plasma6.enable or false)
     );
+    # Not GCR's SSH agent: its default follows gnome-keyring, and it cannot be
+    # on beside programs.ssh.startAgent. mkOverride 1499 beats that default
+    # but not another desktop's mkDefault (PR #64, picarica).
+    services.gnome.gcr-ssh-agent.enable = lib.mkOverride 1499 false;
     services.dbus.enable = true;
     services.upower.enable = lib.mkDefault true;
     services.udisks2.enable = lib.mkDefault true;

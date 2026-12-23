@@ -25,7 +25,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static struct desk_occasion_conf g_conf = { 0, 0, true, true };
+static struct desk_occasion_conf g_conf = { 0, 0, true, true, 0 };
 static double g_offset;                  /* DESK_TODAY's, against the real clock */
 static double g_lat = 35.0, g_lon = 135.0;
 
@@ -460,6 +460,7 @@ void desk_occasion_mood(struct desk_door_mood *m)
 	struct tm tm;
 	localtime_r(&t, &tm);
 	m->year = tm.tm_year + 1900;
+	m->door = g_conf.door;
 }
 
 void desk_occasion_conf(const struct desk_occasion_conf *c)

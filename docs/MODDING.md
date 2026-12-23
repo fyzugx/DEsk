@@ -2,7 +2,7 @@
 
 # Changing DEsk
 
-DEsk v0.1 has no plugin API: a mod is a change to the source, built and
+DEsk v0.3 has no plugin API: a mod is a change to the source, built and
 installed like DEsk itself. This page tells you how to set up for that,
 what the house rules are, and walks through the changes people make most
 often. Read [ARCHITECTURE.md](ARCHITECTURE.md) first for the map of the
@@ -151,17 +151,17 @@ Each row opens a program that does the job. In `src/settings.c`:
 1. A `struct prog` list of the programs that can do it, preferred first
    (`P_DISPLAYS` and so on), and a `struct opens` saying which package brings
    the first one on Debian/Ubuntu now, before Debian 13 / Ubuntu 26.04, on
-   Arch and on Fedora (`O_DISPLAYS`; `""` where nothing packaged there does
-   it). Name a Wayland global in `needs` if the program cannot work without
+   Arch, on Fedora and on openSUSE (`O_DISPLAYS`; `""` where nothing packaged
+   there does it). Name a Wayland global in `needs` if the program cannot work without
    one.
 2. An `S_ACTION` row in `SETTINGS` with its label and note.
 3. The package in `scripts/install_debian.sh`, `install_ubuntu.sh`,
-   `install_arch.sh`, `install_fedora.sh` and `install-desktop.sh`, so the
-   installers bring it. On Fedora, check that the program is not in a
+   `install_arch.sh`, `install_fedora.sh`, `install_opensuse.sh` and
+   `install-desktop.sh`, so the installers bring it. On Fedora, check that the program is not in a
    package of its own that the main one only recommends (`ibus-setup`, say):
    the Fedora installer leaves weak dependencies out.
 
-The row shows the program's name ("Displays (wdisplays)"), opens the first
+The row shows the program's name ("Disk usage (baobab)"), opens the first
 one installed, and says which package to install when none is.
 
 ### The standard programs
@@ -249,10 +249,17 @@ matter: that is a **thing**, one file of its own. See [THINGS.md](THINGS.md).
 
 ## 9. Icons and theme
 
-- The DEsk icon theme is generated: `python3 themes/make-icons.py` writes
-  `themes/icons/DEsk`. Shapes and light are gradients; texture is SVG
-  filters, and each icon must still read without filters (Qt ignores them).
-  `themes/contact-sheet.py` makes a sheet of all of them to look at.
+- The DEsk icon theme is generated. From 32 px up its icons are things
+  made and lit in Blender: `python3 art/icons/pages.py PAGES` prints what is
+  written on their papers and labels (pycairo and PangoCairo), then
+  `blender -b --factory-startup -P art/icons/icons.py -- DIR --pages PAGES`
+  renders each one to `DIR/NAME.png` (512 px), and
+  `python3 themes/make-icons.py --from DIR` lays them into `themes/icons/DEsk`
+  at 32 to 256 px, with the SVG drawings `make-icons.py` makes for 16 to 31 px.
+  An icon with more than one name is one picture, the other names links to it.
+  Run with no `--from` (after changing the drawings), it lays the theme again
+  from its own 256 px pictures.
+  `themes/contact-sheet.py` makes a sheet of all of them, as GTK finds them.
 - The GTK theme is `themes/gtk/DEsk/gtk-3.0/gtk.css`, on top of Adwaita.
 - Both are installed into DEsk's own dconf layer, so they never change
   another desktop's look.
@@ -271,5 +278,4 @@ meson setup b-tsan -Dbuildtype=debug -Db_sanitize=thread
 Build each (`meson compile -C b-...`), run the sanitizer builds nested
 through what you changed, look at your change in the preview at Ultra and
 2D and in a long language and a CJK one, and check the log for
-`[ERROR]` lines. The development log ([design.md](design.md), in Japanese)
-shows how earlier changes were checked.
+`[ERROR]` lines.

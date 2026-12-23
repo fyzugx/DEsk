@@ -1,6 +1,6 @@
 /* The notebook's sheet and its print, for the desk and for desk-notepad alike (notebook.h).
  *
- * It was rendered once at the size of a B5 page (art/notebook/notebook.py), and
+ * It was rendered once at the size of a page (art/notebook/notebook.py), and
  * a sheet can be any size. Nothing in that picture minds: past its corners it
  * has only long straight edges and slow light, which stretch without anyone
  * being able to tell. What will not stretch is what repeats: the wire, a turn of
@@ -145,7 +145,7 @@ static void small_print(cairo_t *cr, const char *s, double x, double y)
 	cairo_set_font_size(cr, 9.5);
 	cairo_set_source_rgba(cr, 0.27, 0.44, 0.60, 0.80);
 	cairo_move_to(cr, x, y);
-	cairo_show_text(cr, s);
+	desk_text_show(cr, s);
 }
 
 void desk_nb_heading(int w, struct desk_nb_heading *out)

@@ -12,6 +12,9 @@
  *       that picture all over the mat
  *   desk-mat list
  *   desk-mat where
+ *   desk-mat frame N [PICTURE | --none] [--lang CODE]
+ *       a photo for photo frame N (1 to 3) on the bookcase's lower board:
+ *       chosen from anywhere, the picture named, or taken out (--none)
  *
  * A print is the picture made a PNG no larger than the desk reads it (2048
  * across), turned as its camera was held, in $XDG_DATA_HOME/desk/mat: so the
@@ -366,6 +369,76 @@ static int whole(const char *picture)
 	return ok ? 0 : 1;
 }
 
+/* ---- a photo for a frame on the bookcase (2026-12-17) ----------------
+ *
+ * Photo frame n on the bookcase's lower board shows frames/frame-<n>.png beside
+ * the prints: a print, no larger than the frame is ever seen at (FRAME_PX), of
+ * the picture chosen, as the camera was held. The desk looks for it once a
+ * second; taken out, the frame shows the evening it was made with again. */
+
+#define FRAME_PX 1024
+
+static void frame_file(int n, char *out, size_t len)
+{
+	const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+	if (data && *data == '/') {
+		snprintf(out, len, "%s/desk/frames/frame-%d.png", data, n);
+	} else if (home && *home) {
+		snprintf(out, len, "%s/.local/share/desk/frames/frame-%d.png", home, n);
+	} else {
+		out[0] = '\0';
+	}
+}
+
+static int frame_put(int n, const char *picture)
+{
+	int w = 0, h = 0;
+	GdkPixbufFormat *fmt = gdk_pixbuf_get_file_info(picture, &w, &h);
+	if (!fmt) {
+		fprintf(stderr, "desk-mat: %s is not a picture this machine can read\n", picture);
+		return 1;
+	}
+	GError *err = NULL;
+	GdkPixbuf *pb = gdk_pixbuf_format_is_scalable(fmt) || w <= 0 || h <= 0 || w > FRAME_PX
+		|| h > FRAME_PX ? gdk_pixbuf_new_from_file_at_scale(picture, FRAME_PX, FRAME_PX, TRUE, &err)
+		: gdk_pixbuf_new_from_file(picture, &err);
+	if (!pb) {
+		fprintf(stderr, "desk-mat: %s would not read: %s\n", picture, err ? err->message : "");
+		g_clear_error(&err);
+		return 1;
+	}
+	/* (as the camera was held) */
+	GdkPixbuf *up = gdk_pixbuf_apply_embedded_orientation(pb);
+	g_object_unref(pb);
+	char path[PATH_MAX];
+	frame_file(n, path, sizeof path);
+	char *dir = path[0] ? g_path_get_dirname(path) : NULL;
+	bool ok = dir && g_mkdir_with_parents(dir, 0700) == 0;
+	g_free(dir);
+	char tmp[PATH_MAX + 8];
+	snprintf(tmp, sizeof tmp, "%s.part", path);
+	ok = ok && gdk_pixbuf_save(up, tmp, "png", &err, NULL) && rename(tmp, path) == 0;
+	if (!ok) {
+		fprintf(stderr, "desk-mat: could not put %s in frame %d: %s\n", picture, n,
+			err ? err->message : g_strerror(errno));
+		g_clear_error(&err);
+		unlink(tmp);
+	}
+	g_object_unref(up);
+	return ok ? 0 : 1;
+}
+
+static int frame_none(int n)
+{
+	char path[PATH_MAX];
+	frame_file(n, path, sizeof path);
+	if (path[0] && unlink(path) != 0 && errno != ENOENT) {
+		fprintf(stderr, "desk-mat: could not take the photo out of frame %d: %s\n", n, g_strerror(errno));
+		return 1;
+	}
+	return 0;
+}
+
 /* ---- chosen from anywhere ------------------------------------------------ */
 
 static void on_preview(GtkFileChooser *chooser, gpointer data)
@@ -381,15 +454,12 @@ static void on_preview(GtkFileChooser *chooser, gpointer data)
 	g_free(path);
 }
 
-static int pick(bool all_over, const char *lang)
+/* a chooser of pictures: only pictures, starting in the user's own folder of them, each shown
+ * small as it is pointed at */
+static void chooser_of_pictures(GtkWidget *dlg)
 {
-	desk_lang_set(lang ? desk_lang_parse(lang) : desk_lang_from_locale());
-	GtkWidget *dlg = gtk_file_chooser_dialog_new(all_over ? TR("A picture to lie under all of the mat")
-		: TR("Pictures to lay under the mat"), NULL, GTK_FILE_CHOOSER_ACTION_OPEN,
-		TR("Cancel"), GTK_RESPONSE_CANCEL, TR("Choose"), GTK_RESPONSE_ACCEPT, NULL);
 	gtk_window_set_icon_name(GTK_WINDOW(dlg), "desk");
 	GtkFileChooser *chooser = GTK_FILE_CHOOSER(dlg);
-	gtk_file_chooser_set_select_multiple(chooser, !all_over);
 	GtkFileFilter *pictures = gtk_file_filter_new();
 	gtk_file_filter_set_name(pictures, TR("Pictures"));
 	gtk_file_filter_add_pixbuf_formats(pictures);
@@ -403,6 +473,53 @@ static int pick(bool all_over, const char *lang)
 	GtkWidget *img = gtk_image_new();
 	gtk_file_chooser_set_preview_widget(chooser, img);
 	g_signal_connect(dlg, "update-preview", G_CALLBACK(on_preview), img);
+}
+
+#define RESPONSE_OUT 1
+
+/* frame n's photo chosen, or taken out (offered when there is one) */
+static int frame_pick(int n, const char *lang)
+{
+	desk_lang_set(lang ? desk_lang_parse(lang) : desk_lang_from_locale());
+	char path[PATH_MAX];
+	frame_file(n, path, sizeof path);
+	bool has = path[0] && access(path, F_OK) == 0;
+	GtkWidget *dlg = gtk_file_chooser_dialog_new(TR("A photo for the frame"), NULL,
+		GTK_FILE_CHOOSER_ACTION_OPEN, TR("Cancel"), GTK_RESPONSE_CANCEL, NULL);
+	if (has) {
+		gtk_dialog_add_button(GTK_DIALOG(dlg), TR("Take the photo out"), RESPONSE_OUT);
+	}
+	gtk_dialog_add_button(GTK_DIALOG(dlg), TR("Put it in"), GTK_RESPONSE_ACCEPT);
+	gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_ACCEPT);
+	chooser_of_pictures(dlg);
+	int rc = 1, r = gtk_dialog_run(GTK_DIALOG(dlg));
+	if (r == GTK_RESPONSE_ACCEPT) {
+		char *file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+		gtk_widget_hide(dlg);
+		while (gtk_events_pending()) {
+			gtk_main_iteration();
+		}
+		rc = file ? frame_put(n, file) : 1;
+		g_free(file);
+	} else if (r == RESPONSE_OUT) {
+		rc = frame_none(n);
+	}
+	gtk_widget_destroy(dlg);
+	while (gtk_events_pending()) {
+		gtk_main_iteration();
+	}
+	return rc;
+}
+
+static int pick(bool all_over, const char *lang)
+{
+	desk_lang_set(lang ? desk_lang_parse(lang) : desk_lang_from_locale());
+	GtkWidget *dlg = gtk_file_chooser_dialog_new(all_over ? TR("A picture to lie under all of the mat")
+		: TR("Pictures to lay under the mat"), NULL, GTK_FILE_CHOOSER_ACTION_OPEN,
+		TR("Cancel"), GTK_RESPONSE_CANCEL, TR("Choose"), GTK_RESPONSE_ACCEPT, NULL);
+	chooser_of_pictures(dlg);
+	GtkFileChooser *chooser = GTK_FILE_CHOOSER(dlg);
+	gtk_file_chooser_set_select_multiple(chooser, !all_over);
 	int rc = 1;
 	if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
 		GSList *files = gtk_file_chooser_get_filenames(chooser);
@@ -461,7 +578,9 @@ static int usage(void)
 		"  desk-mat add PICTURE... [--width POINTS]    pictures named, laid under it\n"
 		"  desk-mat whole PICTURE                      that picture all over it\n"
 		"  desk-mat list                               what lies under it, and where\n"
-		"  desk-mat where                              where the prints and the file of where they lie are\n");
+		"  desk-mat where                              where the prints and the file of where they lie are\n"
+		"  desk-mat frame N [PICTURE | --none]         a photo for photo frame N (1 to 3) on the bookcase:\n"
+		"                                              chosen, the picture named, or taken out\n");
 	return 2;
 }
 
@@ -503,6 +622,24 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(cmd, "whole")) {
 		return argc >= 3 ? whole(argv[2]) : usage();
+	}
+	if (!strcmp(cmd, "frame")) {
+		int n = argc >= 3 ? atoi(argv[2]) : 0;
+		if (n < 1 || n > 3) {
+			return usage();
+		}
+		if (flag(argc, argv, "--none")) {
+			return frame_none(n);
+		}
+		if (argc >= 4 && argv[3][0] != '-') {
+			return frame_put(n, argv[3]);
+		}
+		const char *lang = opt(argc, argv, "--lang");
+		if (!gtk_init_check(&argc, &argv)) {
+			fprintf(stderr, "desk-mat frame: no screen to choose on\n");
+			return 1;
+		}
+		return frame_pick(n, lang);
 	}
 	if (!strcmp(cmd, "list")) {
 		return list();

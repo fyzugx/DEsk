@@ -80,8 +80,8 @@ in
 stdenv.mkDerivation (finalAttrs: {
   pname = "desk";
   # the same as meson.build's version; desk --version names the release
-  # by it (0.2.0 is "DEsk v0.2", 0.2.1 "DEsk v0.2.1", 0.2.2 "DEsk v0.2.2")
-  version = "0.2.2";
+  # by it (0.2.0 is "DEsk v0.2", 0.2.1 "DEsk v0.2.1", 0.2.2 "DEsk v0.2.2", 0.3.0 "DEsk v0.3")
+  version = "0.3.0";
 
   # Build the source alongside this packaging, not a separate release download.
   src = lib.cleanSourceWith {

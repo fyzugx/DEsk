@@ -16,6 +16,11 @@
 #                           and calendar keep theirs).
 #   desk-ctl calculator     the calculator out of the drawer onto the desk (what
 #                           its line on the shelves runs).
+#   desk-ctl network        the networks to choose from: the network applet's
+#                           list, out on the desk (what "Wi-Fi and networks" in
+#                           Shell Settings runs). With no applet in the tray, the
+#                           switchboard's card, or the program that edits the
+#                           connections.
 #
 # From a terminal on the desk, or -- when the desk will not answer at all --
 # from another VT (Ctrl+Alt+F3, logged in as the same user).
@@ -34,7 +39,7 @@ esac
 # the desk that holds the lock, and nothing else by that number
 if [ -z "$pid" ] || [ "$(cat "/proc/$pid/comm" 2>/dev/null)" != desk ]; then
 	case "${1:-}" in
-	reset | logout | calculator)
+	reset | logout | calculator | network)
 		echo "desk-ctl: DEsk is not running here (nothing in $lock)" >&2
 		exit 1
 		;;
@@ -55,6 +60,16 @@ calculator)
 		/bin/kill -s RTMIN+1 "$pid"
 	else
 		kill -35 "$pid"
+	fi
+	;;
+network)
+	# SIGRTMIN+2 (wm.c cad_signal), as the calculator's: 36 with glibc
+	if [ -x /usr/bin/kill ]; then
+		/usr/bin/kill -s RTMIN+2 "$pid"
+	elif [ -x /bin/kill ]; then
+		/bin/kill -s RTMIN+2 "$pid"
+	else
+		kill -36 "$pid"
 	fi
 	;;
 logout)

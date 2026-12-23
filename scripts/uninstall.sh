@@ -6,6 +6,8 @@
 # sudo when it needs to. It removes DEsk's programs and files (what the
 # install put in, as build-install/meson-logs/install-log.txt has them),
 # "DEsk" from the login screen, the machine's DEsk settings (/etc/xdg/desk),
+# DEsk's boot screen (/usr/share/plymouth/themes/desk-clock; the start goes
+# back to the system's own if it was shown),
 # and the wlroots the installer built for DEsk (/opt/desk-wlroots), if there
 # is one.
 #
@@ -106,6 +108,18 @@ esac
 if [ -d /etc/xdg/desk ]; then
 	extra="$extra /etc/xdg/desk"
 fi
+# DEsk's boot screen (install_boot_screen.sh), and whether it is the one the start shows
+boot_shown=""
+if [ -f /usr/share/plymouth/themes/desk-clock/desk-clock.plymouth ]; then
+	extra="$extra /usr/share/plymouth/themes/desk-clock"
+fi
+set_theme=$(command -v plymouth-set-default-theme 2>/dev/null || true)
+[ -n "$set_theme" ] || { [ -x /usr/sbin/plymouth-set-default-theme ] && set_theme=/usr/sbin/plymouth-set-default-theme; } || true
+if [ -n "$set_theme" ]; then
+	case "$("$set_theme" 2>/dev/null || true)" in
+	desk-clock) boot_shown=desk-clock ;;
+	esac
+fi
 wlr=""
 if [ "$wlroots" -eq 1 ] && [ -f /opt/desk-wlroots/share/desk-wlroots/built ]; then
 	wlr=/opt/desk-wlroots
@@ -124,11 +138,15 @@ for f in $extra; do
 	case "$f" in
 	"$sessions") say "  $f (\"DEsk\" on the login screen)" ;;
 	/etc/xdg/desk) say "  $f (DEsk's settings for every user of the machine)" ;;
+	/usr/share/plymouth/themes/desk-clock) say "  $f (DEsk's boot screen)" ;;
 	*) say "  $f" ;;
 	esac
 done
 if [ -n "$wlr" ]; then
 	say "  $wlr (the wlroots the installer built for DEsk; --keep-wlroots leaves it)"
+fi
+if [ -n "$boot_shown" ]; then
+	say "  the start shows $boot_shown: it goes back to the system's own (the initramfs made again)"
 fi
 say ""
 say "Left as they are: the packages the installer brought (your package manager"
@@ -136,11 +154,18 @@ say "removes them), and everything of yours in your home folder."
 ask "Remove DEsk?" || { say "Nothing removed."; exit 0; }
 
 step "Removing"
+# (the start back to the system's own before the theme it shows goes)
+if [ -n "$boot_shown" ]; then
+	as_root "$set_theme" --reset -R \
+		|| say "Note: the start could not be put back (above): sudo plymouth-set-default-theme --reset -R"
+fi
 while IFS= read -r f; do
 	as_root rm -f -- "$f"
 done < "$tmp/files"
-# made by the install itself, not in the record: the icon theme's cache
-as_root rm -f -- "$data/icons/DEsk/icon-theme.cache"
+# made by the install itself, not in the record: the icon theme's cache, and the installers' note of how
+# DEsk was put in (share/desk/installed, for desk-update: left, it would tell a later DEsk put in another way
+# that an installer had; found 2026-12-23)
+as_root rm -f -- "$data/icons/DEsk/icon-theme.cache" "$data/desk/installed"
 # and DEsk's own folders, now empty -- only those, and only if empty
 for d in "$data/icons/DEsk" "$data/themes/DEsk" "$data/desk"; do
 	if [ -d "$d" ]; then

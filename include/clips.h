@@ -2,7 +2,7 @@
  * What has been copied, newest first: the clipboard on the desk (thing-clipboard.c)
  * is a picture of this. Words and pictures, the last DESK_CLIPS_MAX of them, kept
  * only for as long as the desk is up -- nothing is written down -- and never what
- * a password manager says is a secret (owner 2026-11-10).
+ * a password manager says is a secret (2026-11-10).
  * ================================================================ */
 
 #ifndef DESK_CLIPS_H
