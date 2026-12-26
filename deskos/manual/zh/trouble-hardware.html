@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wi-Fi、声音、屏幕、睡眠：某个部件不能用的时候 — DEskos 使用手册</title>
+<meta name="description" content="电脑的大多数部件，马上就能用。如果有一个不能用，原因几乎总是那么几个，每一个在这里都有答案。">
+
+<meta name="theme-color" content="#1a0f08">
+<link rel="icon" href="../art/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../trouble-hardware.html"><link rel="alternate" hreflang="ja" href="../ja/trouble-hardware.html"><link rel="alternate" hreflang="zh" href="../zh/trouble-hardware.html"><link rel="alternate" hreflang="ko" href="../ko/trouble-hardware.html"><link rel="alternate" hreflang="es" href="../es/trouble-hardware.html"><link rel="alternate" hreflang="fr" href="../fr/trouble-hardware.html"><link rel="alternate" hreflang="de" href="../de/trouble-hardware.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&display=swap">
+<link rel="stylesheet" href="../manual.css?aaec634b">
+</head>
+<body class="p-trouble pg-trouble-hardware" data-root="../" data-lang="zh">
+<a class="skip" href="#main">跳到正文</a>
+<header class="bar"><div class="in">
+<button type="button" class="menu" aria-label="目录" aria-expanded="false"><i></i><i></i><i></i></button>
+<a class="brand" href="index.html"><b>DEskos</b><span>手册</span></a>
+<form class="find" role="search"><input type="search" placeholder="在手册中搜索" aria-label="在手册中搜索" autocomplete="off" spellcheck="false"><div class="hits" hidden></div></form>
+<div class="langs"><label class="langsel" title="语言"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2.2 2 10.8 0 13M8 1.5c-2 2.2-2 10.8 0 13"/></svg><select aria-label="语言" autocomplete="off"><option value="../trouble-hardware.html" lang="en">English</option><option value="../ja/trouble-hardware.html" lang="ja">日本語</option><option value="../zh/trouble-hardware.html" lang="zh-Hans" selected>简体中文</option><option value="../ko/trouble-hardware.html" lang="ko">한국어</option><option value="../es/trouble-hardware.html" lang="es">Español</option><option value="../fr/trouble-hardware.html" lang="fr">Français</option><option value="../de/trouble-hardware.html" lang="de">Deutsch</option></select></label><noscript><a href="../trouble-hardware.html" lang="en">English</a> <a href="../ja/trouble-hardware.html" lang="ja">日本語</a> <a href="../ko/trouble-hardware.html" lang="ko">한국어</a> <a href="../es/trouble-hardware.html" lang="es">Español</a> <a href="../fr/trouble-hardware.html" lang="fr">Français</a> <a href="../de/trouble-hardware.html" lang="de">Deutsch</a></noscript></div>
+</div></header>
+<div class="desk">
+<aside class="toc" id="toc" aria-label="目录"><div class="card"><section class="p-start"><h2>从这里开始</h2><ol><li><a href="index.html"><span>0</span>目录</a></li><li><a href="quick.html"><span>1</span>快速开始</a></li></ol></section><section class="p-setup"><h2>安装指南</h2><ol><li><a href="before.html"><span>2</span>开始之前</a></li><li><a href="download.html"><span>3</span>下载 DEskos</a></li><li><a href="usb-windows.html"><span>4</span>写入 U 盘（Windows）</a></li><li><a href="usb-other.html"><span>5</span>写入 U 盘（macOS 和 Linux）</a></li><li><a href="boot.html"><span>6</span>从 U 盘启动</a></li><li><a href="live.html"><span>7</span>从 U 盘试用</a></li><li><a href="install.html"><span>8</span>安装 DEskos</a></li><li><a href="dualboot.html"><span>9</span>与 Windows 并存</a></li><li><a href="first-start.html"><span>10</span>第一次启动</a></li><li><a href="after.html"><span>11</span>更进一步</a></li><li><a href="remove.html"><span>12</span>移除 DEskos</a></li></ol></section><section class="p-user"><h2>使用指南</h2><ol><li><a href="desk.html"><span>13</span>书桌</a></li><li><a href="pointer.html"><span>14</span>鼠标、触摸板、手指、笔</a></li><li><a href="windows.html"><span>15</span>窗口</a></li><li><a href="drawer.html"><span>16</span>抽屉</a></li><li><a href="shelf.html"><span>17</span>书架</a></li><li><a href="post.html"><span>18</span>信箱</a></li><li><a href="panel.html"><span>19</span>控制面板</a></li><li><a href="clock.html"><span>20</span>时钟</a></li><li><a href="settings.html"><span>21</span>外壳设置</a></li><li><a href="devices.html"><span>22</span>设备</a></li><li><a href="look.html"><span>23</span>外观和材质</a></li><li><a href="blueprint.html"><span>24</span>设计图</a></li><li><a href="desks.html"><span>25</span>好几张书桌</a></li><li><a href="games.html"><span>26</span>游戏</a></li><li><a href="tools.html"><span>27</span>小工具</a></li><li><a href="camera.html"><span>28</span>相机</a></li><li><a href="programs.html"><span>29</span>程序</a></li><li><a href="lock.html"><span>30</span>锁定和电源</a></li><li><a href="update.html"><span>31</span>更新、备份</a></li><li><a href="keys.html"><span>32</span>快捷键和手势</a></li><li><a href="advanced.html"><span>33</span>高级用法</a></li></ol></section><section class="p-trouble"><h2>疑难解答</h2><ol><li><a href="trouble-start.html"><span>34</span>启动不了</a></li><li><a href="trouble-install.html"><span>35</span>安装</a></li><li><a href="trouble-desk.html"><span>36</span>书桌</a></li><li class="on"><a href="trouble-hardware.html" aria-current="page"><span>37</span>设备</a></li><li><a href="report.html"><span>38</span>求助和报告</a></li><li><a href="faq.html"><span>39</span>常见问题</a></li><li><a href="glossary.html"><span>40</span>名词解释</a></li><li><a href="specs.html"><span>41</span>规格和数字</a></li></ol></section><p class="all"><a href="print.html">整本手册合成一页（用来打印或保存）</a></p></div></aside>
+<main id="main" class="sheet" tabindex="-1">
+<div class="kicker">疑难解答 <b>37</b></div>
+<h1>Wi-Fi、声音、屏幕、睡眠：某个部件不能用的时候</h1>
+<p class="lead">电脑的大多数部件，马上就能用。如果有一个不能用，原因几乎总是那么几个，每一个在这里都有答案。</p>
+<dl class="facts"><div><dt>需要</dt><dd>第一次下载时，有时需要一根网线或一部手机</dd></div></dl><details class="here" open><summary>本页内容</summary><ul><li class="l2"><a href="#which">是哪个部件？</a></li><li class="l2"><a href="#wifi">Wi-Fi</a></li><li class="l2"><a href="#sound">声音</a></li><li class="l2"><a href="#screen">屏幕</a></li><li class="l2"><a href="#graphics">显卡</a></li><li class="l2"><a href="#brightness">亮度</a></li><li class="l2"><a href="#sleep">睡眠和电池</a></li><li class="l2"><a href="#bluetooth">蓝牙</a></li><li class="l2"><a href="#touchpad">触摸板和鼠标</a></li><li class="l2"><a href="#keyboard">键盘</a></li><li class="l2"><a href="#camera">摄像头</a></li><li class="l2"><a href="#printer">打印机</a></li><li class="l2"><a href="#not-supported">不支持的东西</a></li><li class="l2"><a href="#kernel-words">在启动的那一行里加一个词</a></li><li class="l3"><a href="#step-1">1. 打开文件</a></li><li class="l3"><a href="#step-2">2. 把词写进去</a></li><li class="l3"><a href="#step-3">3. 让它生效</a></li><li class="l2"><a href="#newer-kernel">较新的内核</a></li></ul></details>
+<article>
+<aside class="box tip"><h4>先从简单的做起</h4>
+<p>重启一次。然后<a href="update.html#system">更新系统</a>：新的内核会不断带来对新设备的支持。</p>
+</aside>
+<h2 id="which">是哪个部件？<a class="hash" href="#which" aria-hidden="true">#</a></h2>
+<p>要在网上查，或者来问我们，都需要确切的名称。在终端里输入：</p>
+<div class="tw"><table><tbody><tr><td>所有内置的</td><td><code>lspci -nnk</code></td></tr><tr><td>所有接在 USB 上的</td><td><code>lsusb</code></td></tr><tr><td>只看 Wi-Fi 和网络</td><td><code>lspci -nnk | grep -i -A3 net</code></td></tr><tr><td>只看显卡</td><td><code>lspci -nnk | grep -A3 VGA</code></td></tr></tbody></table></div>
+<p>如果有 <span class="ui">Kernel driver in use</span>（正在使用的内核驱动）这一行，系统就知道怎么用它。如果没有这一行，就是缺少驱动程序。书架上的 <span class="ui nw">CPU-X</span> 也能告诉你这些，用鼠标就行。</p>
+<h2 id="wifi">Wi-Fi<a class="hash" href="#wifi" aria-hidden="true">#</a></h2>
+<details class="faq" id="no-networks"><summary>一个网络也没有列出来</summary>
+<ol><li><span class="ui nw">飞行模式</span> 是不是开着？它是<a href="panel.html#lid-top">控制面板</a>盖子上的按钮。<span class="ui nw">无线</span> 开关扳到 <span class="ui nw">开</span> 那一边了吗？</li><li>很多笔记本电脑的侧面有一个开关，或者有一个画着天线的键。</li><li>在终端里输入 <code>rfkill list</code>：<span class="ui">Hard blocked: yes</span> 指的就是这样的开关；<span class="ui">Soft blocked: yes</span> 用 <code>rfkill unblock wifi</code> 就能去掉。</li><li>还是没有？往下看，查一查是哪种芯片。</li></ol>
+</details>
+<details class="faq" id="wifi-driver"><summary>芯片还需要一点别的东西</summary>
+<p><code>lspci -nnk | grep -i -A3 net</code> 会告诉你是哪种芯片。大多数芯片需要的东西，这里都已经有了。下面这几种还要再装一点，为此要先用别的办法上一次网：用<strong>网线</strong>，或者用 USB 线接上<strong>手机</strong>，在手机上打开 <span class="ui nw">USB 网络共享</span>。</p>
+<div class="tw"><table><thead><tr><th>芯片</th><th>命令</th></tr></thead><tbody><tr><td data-l="芯片">Broadcom（博通），在较老的笔记本电脑和 Mac 里</td><td data-l="命令"><code>sudo apt install linux-headers-amd64 broadcom-sta-dkms</code>，然后重启</td></tr><tr><td data-l="芯片">很老的 Broadcom（<code>b43</code>）</td><td data-l="命令"><code>sudo apt install firmware-b43-installer</code>，然后重启</td></tr><tr><td data-l="芯片">很新的 Intel、Realtek、MediaTek</td><td data-l="命令"><a href="update.html#system">更新系统</a>；较新的内核里会有</td></tr></tbody></table></div>
+</details>
+<details class="faq" id="one-missing"><summary>别的网络都有，就是没有我的</summary>
+<p>它用的信道，可能只在一部分国家才允许使用。电脑在知道自己身在哪里之前，不会去碰这样的信道。请在路由器的设置里，选 1 到 11 的信道（2.4 GHz），或者 36 到 48 的信道（5 GHz）：这些几乎在哪里都可以用。</p>
+</details>
+<details class="faq" id="wifi-refused"><summary>密码是对的，却连不上</summary>
+<ul><li>忘记这个网络，再重新连接：外壳设置 › 网络与设备 › <span class="ui nw">高级网络设置</span>，点减号。</li><li>重启路由器。真的有用。</li><li>既要用户名、<i class="em">又</i>要密码的网络（在大学或公司里）：<span class="ui nw">高级网络设置</span> › 你的网络 › <span class="ui nw">Wi-Fi 安全性</span> › <span class="ui">WPA/WPA2 企业</span>。该填什么，学校或公司会告诉你。</li></ul>
+</details>
+<details class="faq" id="no-pages"><summary>连上了，网页却打不开</summary>
+<p>在酒店或火车上，要先同意一些条款。打开浏览器，访问 <code>http://neverssl.com</code>；出来的会是那个要你同意的页面。</p>
+</details>
+<details class="faq" id="wifi-drops"><summary>总是断开</summary>
+<p>走近一点试试。如果在近处很稳定，就是距离的问题。如果不是，关掉它的省电功能，常常会有用：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>echo -e "[connection]\nwifi.powersave = 2" | sudo tee /etc/NetworkManager/conf.d/wifi-powersave.conf</code></pre></div>
+<p>然后重启。想恢复原样，就删除这个文件。</p>
+</details>
+<h2 id="sound">声音<a class="hash" href="#sound" aria-hidden="true">#</a></h2>
+<details class="faq" id="silent"><summary>什么声音也没有</summary>
+<ol><li>把<a href="panel.html">控制面板</a>上的旋钮拧大，再看看电脑本身或者扬声器是不是设成了静音。</li><li><strong>用右键点击旋钮</strong> › <span class="ui nw">音量控制</span> › <span class="ui nw">输出设备</span>。绿色的勾是不是点在对的设备上？也试试别的设备。</li><li>在同一个窗口的 <span class="ui">Configuration</span>（配置）里：有没有别的配置可以选？比如 <span class="ui">Analog Stereo Output</span>（模拟立体声输出）；想让屏幕出声，就选带有 <span class="ui nw">HDMI</span> 的那个。</li><li>正在播放东西的时候，看看 <span class="ui nw">回放</span>：那个程序是不是被静音了？</li><li>列表里只有 <span class="ui">Dummy Output</span>（虚拟输出）？那就是系统不认识声卡。<a href="update.html#system">更新系统</a>，再重启。如果是很新的笔记本电脑，接下来可以试试<a href="#newer-kernel">较新的内核</a>。</li></ol>
+</details>
+<details class="faq" id="sound-gone"><summary>刚才还有声音，现在没有了</summary>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>systemctl --user restart wireplumber pipewire pipewire-pulse</code></pre></div>
+<p>这只会重新启动声音的部分。正在播放的那个程序，也要重新启动一次。</p>
+</details>
+<details class="faq" id="microphone"><summary>麦克风</summary>
+<p><span class="ui nw">音量控制</span> › <span class="ui nw">输入设备</span>。说句话：那条横杠应该会动。如果动了，系统就听得见你，问题出在那个程序上：在它的设置里，看看它用的是哪个麦克风；在浏览器里，看看那个网页有没有使用麦克风的权限。</p>
+</details>
+<h2 id="screen">屏幕<a class="hash" href="#screen" aria-hidden="true">#</a></h2>
+<details class="faq" id="second-screen"><summary>第二个屏幕一直是黑的</summary>
+<ol><li>它有没有切换到对的输入接口？把线拔下来，再插上。</li><li><span class="keys"><kbd>Super</kbd><i>+</i><kbd>P</kbd></span> 会在两个屏幕的四种用法之间轮换。<a href="devices.html#screens">是哪四种</a></li><li>外壳设置 › 网络与设备 › <span class="ui nw">显示器</span>：里面有它吗？先试试低一点的 <span class="ui nw">刷新率</span>，再试试低一点的分辨率。原因常常是线太差，带不动这样的画面。</li><li>如果是通过扩展坞连接的：不用扩展坞，试一次。</li></ol>
+</details>
+<details class="faq" id="screen-back"><summary>屏幕黑了以后，就不再亮起来</summary>
+<p>按一个键，等五秒钟。然后按<i class="em">屏幕</i>的电源按钮，关掉，再打开。如果你的屏幕经常这样：外壳设置 › 屏幕 › <span class="ui nw">离开时关闭屏幕</span> › <span class="ui nw">从不</span>，以后自己动手关屏幕。</p>
+</details>
+<details class="faq" id="blurred"><summary>文字模糊</summary>
+<p>分辨率必须是屏幕自己的那一个，通常是列表里最高的。<span class="ui nw">缩放</span> 应该是 1 或 2；用中间的数值，较老的程序会有一点模糊。</p>
+</details>
+<details class="faq" id="television"><summary>在电视机上，画面的边缘被切掉了</summary>
+<p>在<i class="em">电视机</i>的设置里，找 <span class="ui nw">点对点</span>、<span class="ui nw">1:1</span>、<span class="ui nw">适合屏幕</span> 或 <span class="ui nw">过扫描</span>。</p>
+</details>
+<h2 id="graphics">显卡<a class="hash" href="#graphics" aria-hidden="true">#</a></h2>
+<details class="faq" id="cpu"><summary>书桌说它“正在用 CPU 运行”</summary>
+<p><a href="trouble-desk.html#cpu">没有用上显卡</a></p>
+</details>
+<details class="faq" id="flicker"><summary>闪烁、条纹、黑色的窗口</summary>
+<ol><li><a href="update.html#system">更新系统</a>。</li><li>外壳设置 › 书桌 › <span class="ui nw">图形</span>，选低一级。</li><li>NVIDIA：装了厂商的驱动程序吗？<a href="after.html#nvidia">怎么装</a>。装之前反而是好的？输入 <code>sudo apt purge '*nvidia*'</code>，再重启，就能把它移除。</li></ol>
+</details>
+<h2 id="brightness">亮度<a class="hash" href="#brightness" aria-hidden="true">#</a></h2>
+<ul><li><strong>笔记本电脑</strong>：控制面板上写着 <span class="ui nw">屏幕</span> 的滑杆，或者画着太阳的键。</li><li><strong>单独的屏幕</strong>有它自己的按钮。电脑管不到它们。</li><li><strong>在笔记本电脑上，这个滑杆没有作用</strong>：在启动的那一行里加上 <code>acpi_backlight=native</code>。先照<a href="trouble-start.html#black">这一步</a>的做法试一次，只是换成这个词。如果有用，就让它一直有效：<a href="#kernel-words">启动时加的词</a>。</li></ul>
+<h2 id="sleep">睡眠和电池<a class="hash" href="#sleep" aria-hidden="true">#</a></h2>
+<details class="faq" id="wake"><summary>它醒不过来</summary>
+<ol><li><i class="em">短短地</i>按一下电源按钮。等十秒钟。</li><li>如果只是屏幕一直黑着：按 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Alt</kbd><i>+</i><kbd>F3</kbd></span>，再按 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Alt</kbd><i>+</i><kbd>F1</kbd></span>。</li><li>如果都没有用，就按住电源按钮十秒钟，然后看看厂商有没有新版的固件（BIOS）。睡眠的毛病，最常见的就是这样治好的。</li><li>在那之前：在控制面板上，用 <span class="ui nw">睡眠</span>，不要用 <span class="ui nw">挂起</span>；要离开的时候，就关机。</li></ol>
+</details>
+<details class="faq" id="battery-night"><summary>睡了一夜，电池就没电了</summary>
+<p>较新的笔记本电脑有两种睡眠方式。看看你的电脑用的是哪一种：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>cat /sys/power/mem_sleep</code></pre></div>
+<p>如果显示 <code>[s2idle] deep</code>，就是说有更深的那一种，但没有用上。试试<a href="#kernel-words">启动时加的词</a> <code>mem_sleep_default=deep</code>。如果这样一来电脑醒不过来了，就再把它去掉。</p>
+</details>
+<details class="faq" id="battery"><summary>电池用不了多久</summary>
+<ul><li>控制面板盖子上的 <span class="ui nw">节能</span>。</li><li>把屏幕调暗一点；它用电最多。</li><li>有动画的网页，还有影片，都很费电。</li></ul>
+</details>
+<details class="faq" id="wakes-itself"><summary>它自己醒过来</summary>
+<p>常常是鼠标被碰了一下。把接在 USB 上的东西拔掉，再看看。也可能是固件里的某个设置，比如 <span class="ui">Wake on LAN</span>（网络唤醒）。</p>
+</details>
+<h2 id="bluetooth">蓝牙<a class="hash" href="#bluetooth" aria-hidden="true">#</a></h2>
+<ul><li><strong>扳动开关没有作用</strong>：有些电脑的蓝牙和 Wi-Fi 共用一个开关。请看 <a href="#wifi">Wi-Fi</a>。</li><li><strong>找不到设备</strong>：它必须处在配对模式。大多数耳机要按住按钮，而且要比开机时按得<i class="em">更久</i>，才会进入这个模式。如果附近有它认识的别的电脑，它会先去连那些。</li><li><strong>配对了，却连不上</strong>：把它从列表里删掉，两边都关掉再打开，然后重新配对。</li><li><strong>耳机没有声音</strong>：用右键点击控制面板上的旋钮 › <span class="ui nw">音量控制</span> › <span class="ui">Configuration</span>（配置），选择名称里有 <span class="ui nw">A2DP</span> 的那个配置。然后在 <span class="ui nw">输出设备</span> 里，看看绿色的勾是不是点在耳机上。</li><li><strong>一用麦克风，声音就变差</strong>：蓝牙就是这样设计的。通话的时候，请用笔记本电脑自己的麦克风。</li></ul>
+<h2 id="touchpad">触摸板和鼠标<a class="hash" href="#touchpad" aria-hidden="true">#</a></h2>
+<ul><li><strong>完全没有反应</strong>：很多笔记本电脑有一个开关触摸板的键，常常是 <span class="keys"><kbd>F5</kbd></span>、<span class="keys"><kbd>F7</kbd></span> 或 <span class="keys"><kbd>F9</kbd></span>，和 <span class="keys"><kbd>Fn</kbd></span> 一起按。</li><li><strong>轻触了，却不算点击</strong>：外壳设置 › 键盘和指针 › <span class="ui nw">轻触触摸板即点击</span>。</li><li><strong>网页滚动的方向反了</strong>：在同一个地方，<span class="ui nw">触摸板自然滚动</span>。</li><li><strong>太快、太慢</strong>：<span class="ui nw">指针速度</span>，也在那里。</li></ul>
+<h2 id="keyboard">键盘<a class="hash" href="#keyboard" aria-hidden="true">#</a></h2>
+<ul><li><strong>打出来的字不对</strong>：外壳设置 › 键盘和指针 › <span class="ui nw">键盘布局</span>。</li><li><strong>右半边打出来的是数字，不是字母</strong>：在小的笔记本电脑上，是 <span class="keys"><kbd>Num Lock</kbd></span> 开着。</li><li><strong>特殊功能键没有作用</strong>：和 <span class="keys"><kbd>Fn</kbd></span> 一起按、单独按，都试过了吗？很多电脑的固件设置里，有一项可以切换（<span class="ui">Function key behaviour</span>，功能键的行为）。</li><li><strong>只是偶尔漏掉一个字母</strong>：如果是无线键盘，就是电池的问题。</li></ul>
+<h2 id="camera">摄像头<a class="hash" href="#camera" aria-hidden="true">#</a></h2>
+<ol><li>镜头前面有没有挡着一个小滑片？侧面有没有开关？</li><li>在终端里输入 <code>ls /dev/video*</code>：如果列出了什么，系统就看得见它。</li><li>输入 <code>sudo apt install guvcview</code>，再启动它。如果在那里能看到自己，就去看看浏览器里的权限：网址左边的小图标。</li></ol>
+<p>有些很新的笔记本电脑里的摄像头（Intel IPU6），现在还不支持。普通的 USB 摄像头可以用。</p>
+<h2 id="printer">打印机<a class="hash" href="#printer" aria-hidden="true">#</a></h2>
+<details class="faq" id="printer-missing"><summary>找不到打印机</summary>
+<p>它是不是和电脑在同一个网络里，而不是在给访客用的那个网络里？电源开着吗，有没有睡下？让打印机打印一张它自己的网络信息页：上面有地址。有了地址，就可以自己动手添加：<span class="ui nw">添加</span> › <span class="ui nw">输入 URI</span>，写 <code>ipp://ADDRESS/ipp/print</code>，把其中的 ADDRESS 换成那个地址。</p>
+</details>
+<details class="faq" id="printer-silent"><summary>什么也没有打印出来</summary>
+<p><span class="ui nw">打印设置</span> › 用右键点击打印机 › <span class="ui nw">查看打印机队列</span>。删掉卡住的那一项。在同一个菜单里，<span class="ui nw">启用</span> 打勾了吗？</p>
+</details>
+<h2 id="not-supported">不支持的东西<a class="hash" href="#not-supported" aria-hidden="true">#</a></h2>
+<p>先告诉你，免得白找一场：</p>
+<ul><li>在前门用<strong>指纹识别器和人脸识别</strong>。用密码就能进门。</li><li>有些游戏键盘的灯光和特殊按键；厂商给它们做的程序，只能在 Windows 上运行。</li><li>太新了，Debian 还不认识的部件。换一个<a href="#newer-kernel">较新的内核</a>，也许就可以了。</li></ul>
+<h2 id="kernel-words">在启动的那一行里加一个词<a class="hash" href="#kernel-words" aria-hidden="true">#</a></h2>
+<p>有些电脑启动的时候，需要多加一个词。请先试一次：在菜单里按 <span class="keys"><kbd>E</kbd></span>，照<a href="trouble-start.html#black">这一步</a>的做法来做。如果有用：</p>
+<section class="step" id="step-1"><header><span class="sn">1</span><h3>打开文件</h3><label class="tick"><input type="checkbox" data-step="trouble-hardware-1"><span>完成</span></label></header>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>sudo nano /etc/default/grub</code></pre></div>
+</section>
+<section class="step" id="step-2"><header><span class="sn">2</span><h3>把词写进去</h3><label class="tick"><input type="checkbox" data-step="trouble-hardware-2"><span>完成</span></label></header>
+<p>在 <code>GRUB_CMDLINE_LINUX_DEFAULT="quiet"</code> 这一行里，写在最后那个引号的前面，中间空一格：<code>"quiet acpi_backlight=native"</code>。然后按 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>O</kbd></span>、<span class="keys"><kbd>Enter</kbd></span>、<span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>X</kbd></span>。</p>
+</section>
+<section class="step" id="step-3"><header><span class="sn">3</span><h3>让它生效</h3><label class="tick"><input type="checkbox" data-step="trouble-hardware-3"><span>完成</span></label></header>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>sudo update-grub</code></pre></div>
+<p>重启。想恢复原样，就用同样的办法把那个词去掉。</p>
+</section>
+<h2 id="newer-kernel">较新的内核<a class="hash" href="#newer-kernel" aria-hidden="true">#</a></h2>
+<p>对最近才上市的硬件，Debian 把较新的内核放在一个单独的地方，叫做 backports。</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>echo "deb http://deb.debian.org/debian trixie-backports main contrib non-free-firmware" | sudo tee /etc/apt/sources.list.d/backports.list</code></pre></div>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>sudo apt update &amp;&amp; sudo apt install -t trixie-backports linux-image-amd64 firmware-linux</code></pre></div>
+<p>重启。旧的内核还留在菜单的 <span class="ui">Advanced options</span>（高级选项）里，万一新的反而更糟，还可以用它。</p>
+</article>
+<nav class="turn"><a class="prev" href="trouble-desk.html"><small>上一页</small>书桌不对劲</a><a class="next" href="report.html"><small>下一页</small>求助和报告问题</a></nav>
+<footer class="colophon"><p class="ways"><a href="https://fyzugx.github.io/DEsk/deskos/?lang=zh">DEskos：介绍和下载</a><a href="https://fyzugx.github.io/DEsk/?lang=zh">DEsk</a><a href="https://discord.gg/bscPSCsram">社区（Discord）</a><a href="https://github.com/fyzugx/DEsk/issues">报告问题（GitHub）</a></p><p>适用于 DEskos 2026.12，带有 DEsk 0.3（测试版）。DEskos 还是测试版：有些地方还很粗糙，有些地方以后会变。本手册中的 Windows、macOS 和其他名称，归各自的所有者所有。</p></footer>
+</main>
+</div>
+<script src="../manual.js?d77ccba7" defer></script>
+</body>
+</html>

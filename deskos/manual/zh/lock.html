@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>锁定、睡眠、关机 — DEskos 使用手册</title>
+<meta name="description" content="离开书桌的时候，你从前门出去。你的程序在门后面继续运行，钥匙就是你的密码。">
+
+<meta name="theme-color" content="#1a0f08">
+<link rel="icon" href="../art/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../lock.html"><link rel="alternate" hreflang="ja" href="../ja/lock.html"><link rel="alternate" hreflang="zh" href="../zh/lock.html"><link rel="alternate" hreflang="ko" href="../ko/lock.html"><link rel="alternate" hreflang="es" href="../es/lock.html"><link rel="alternate" hreflang="fr" href="../fr/lock.html"><link rel="alternate" hreflang="de" href="../de/lock.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&display=swap">
+<link rel="stylesheet" href="../manual.css?aaec634b">
+</head>
+<body class="p-user pg-lock" data-root="../" data-lang="zh">
+<a class="skip" href="#main">跳到正文</a>
+<header class="bar"><div class="in">
+<button type="button" class="menu" aria-label="目录" aria-expanded="false"><i></i><i></i><i></i></button>
+<a class="brand" href="index.html"><b>DEskos</b><span>手册</span></a>
+<form class="find" role="search"><input type="search" placeholder="在手册中搜索" aria-label="在手册中搜索" autocomplete="off" spellcheck="false"><div class="hits" hidden></div></form>
+<div class="langs"><label class="langsel" title="语言"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2.2 2 10.8 0 13M8 1.5c-2 2.2-2 10.8 0 13"/></svg><select aria-label="语言" autocomplete="off"><option value="../lock.html" lang="en">English</option><option value="../ja/lock.html" lang="ja">日本語</option><option value="../zh/lock.html" lang="zh-Hans" selected>简体中文</option><option value="../ko/lock.html" lang="ko">한국어</option><option value="../es/lock.html" lang="es">Español</option><option value="../fr/lock.html" lang="fr">Français</option><option value="../de/lock.html" lang="de">Deutsch</option></select></label><noscript><a href="../lock.html" lang="en">English</a> <a href="../ja/lock.html" lang="ja">日本語</a> <a href="../ko/lock.html" lang="ko">한국어</a> <a href="../es/lock.html" lang="es">Español</a> <a href="../fr/lock.html" lang="fr">Français</a> <a href="../de/lock.html" lang="de">Deutsch</a></noscript></div>
+</div></header>
+<div class="desk">
+<aside class="toc" id="toc" aria-label="目录"><div class="card"><section class="p-start"><h2>从这里开始</h2><ol><li><a href="index.html"><span>0</span>目录</a></li><li><a href="quick.html"><span>1</span>快速开始</a></li></ol></section><section class="p-setup"><h2>安装指南</h2><ol><li><a href="before.html"><span>2</span>开始之前</a></li><li><a href="download.html"><span>3</span>下载 DEskos</a></li><li><a href="usb-windows.html"><span>4</span>写入 U 盘（Windows）</a></li><li><a href="usb-other.html"><span>5</span>写入 U 盘（macOS 和 Linux）</a></li><li><a href="boot.html"><span>6</span>从 U 盘启动</a></li><li><a href="live.html"><span>7</span>从 U 盘试用</a></li><li><a href="install.html"><span>8</span>安装 DEskos</a></li><li><a href="dualboot.html"><span>9</span>与 Windows 并存</a></li><li><a href="first-start.html"><span>10</span>第一次启动</a></li><li><a href="after.html"><span>11</span>更进一步</a></li><li><a href="remove.html"><span>12</span>移除 DEskos</a></li></ol></section><section class="p-user"><h2>使用指南</h2><ol><li><a href="desk.html"><span>13</span>书桌</a></li><li><a href="pointer.html"><span>14</span>鼠标、触摸板、手指、笔</a></li><li><a href="windows.html"><span>15</span>窗口</a></li><li><a href="drawer.html"><span>16</span>抽屉</a></li><li><a href="shelf.html"><span>17</span>书架</a></li><li><a href="post.html"><span>18</span>信箱</a></li><li><a href="panel.html"><span>19</span>控制面板</a></li><li><a href="clock.html"><span>20</span>时钟</a></li><li><a href="settings.html"><span>21</span>外壳设置</a></li><li><a href="devices.html"><span>22</span>设备</a></li><li><a href="look.html"><span>23</span>外观和材质</a></li><li><a href="blueprint.html"><span>24</span>设计图</a></li><li><a href="desks.html"><span>25</span>好几张书桌</a></li><li><a href="games.html"><span>26</span>游戏</a></li><li><a href="tools.html"><span>27</span>小工具</a></li><li><a href="camera.html"><span>28</span>相机</a></li><li><a href="programs.html"><span>29</span>程序</a></li><li class="on"><a href="lock.html" aria-current="page"><span>30</span>锁定和电源</a></li><li><a href="update.html"><span>31</span>更新、备份</a></li><li><a href="keys.html"><span>32</span>快捷键和手势</a></li><li><a href="advanced.html"><span>33</span>高级用法</a></li></ol></section><section class="p-trouble"><h2>疑难解答</h2><ol><li><a href="trouble-start.html"><span>34</span>启动不了</a></li><li><a href="trouble-install.html"><span>35</span>安装</a></li><li><a href="trouble-desk.html"><span>36</span>书桌</a></li><li><a href="trouble-hardware.html"><span>37</span>设备</a></li><li><a href="report.html"><span>38</span>求助和报告</a></li><li><a href="faq.html"><span>39</span>常见问题</a></li><li><a href="glossary.html"><span>40</span>名词解释</a></li><li><a href="specs.html"><span>41</span>规格和数字</a></li></ol></section><p class="all"><a href="print.html">整本手册合成一页（用来打印或保存）</a></p></div></aside>
+<main id="main" class="sheet" tabindex="-1">
+<div class="kicker">使用指南 <b>30</b></div>
+<h1>锁定、睡眠、关机</h1>
+<p class="lead">离开书桌的时候，你从前门出去。你的程序在门后面继续运行，钥匙就是你的密码。</p>
+<dl class="facts"><div><dt>时间</dt><dd>5 分钟</dd></div></dl><details class="here" open><summary>本页内容</summary><ul><li class="l2"><a href="#lock">锁定书桌</a></li><li class="l3"><a href="#auto">自动锁定</a></li><li class="l2"><a href="#power">睡眠、重启、关机</a></li><li class="l2"><a href="#password">更改密码</a></li><li class="l2"><a href="#switch-user">用别人的帐户登录</a></li><li class="l3"><a href="#step-1">1. 注销</a></li><li class="l3"><a href="#step-2">2. 拿起街道地图</a></li><li class="l3"><a href="#step-3">3. 输入密码，进门</a></li><li class="l2"><a href="#picture">门上的名字和照片</a></li><li class="l3"><a href="#step-4">1. 打开“关于我”</a></li><li class="l3"><a href="#step-5">2. 注销，再登录一次</a></li><li class="l2"><a href="#door">换一扇门</a></li></ul></details>
+<article>
+<h2 id="lock">锁定书桌<a class="hash" href="#lock" aria-hidden="true">#</a></h2>
+<p>按 <span class="keys"><kbd>Super</kbd><i>+</i><kbd>L</kbd></span>，或者按<a href="panel.html">控制面板</a>上的 <span class="ui nw">锁定</span>。</p>
+<figure class="shot" id="fig-lock-door"><div class="pic" style="max-width:860px"><img src="../img/os-zh-lock-door-2b706cc6.webp" width="1440" height="900" loading="lazy" decoding="async" alt=""><svg class="marks" viewBox="0 0 1440.0 900.0" preserveAspectRatio="none" aria-hidden="true"><path data-n="1" d="M544.3 125.4 L900.3 123.1 L901.2 381.8 L542.7 383.1 L549.1 117.4"/><path data-n="2" d="M637.9 574.0Q687.2 569.4 712.9 569.2Q738.7 569.1 763.8 571.3Q788.9 573.5 810.9 578.1Q833.0 582.7 849.5 589.4Q866.0 596.0 875.6 603.9Q885.1 611.8 888.1 620.0Q891.1 628.3 888.7 636.4Q886.2 644.6 879.0 652.5Q871.8 660.4 859.3 667.8Q846.8 675.2 828.2 681.4Q809.5 687.7 785.4 691.8Q761.3 695.8 734.3 696.9Q707.2 698.0 680.9 696.0Q654.5 694.0 631.6 689.6Q608.8 685.2 590.5 679.2Q572.1 673.2 558.3 666.1Q544.4 659.1 535.3 651.2Q526.2 643.4 523.0 634.8Q519.7 626.3 523.8 617.7Q527.9 609.1 539.7 601.2Q551.5 593.3 569.9 586.8Q588.3 580.4 611.3 575.9Q634.2 571.4 660.0 569.0Q685.7 566.6 712.6 566.5Q739.5 566.3 765.7 568.6"/><path data-n="3" d="M945.5 608.2Q954.1 600.3 959.2 598.0Q964.3 595.7 969.7 595.2Q975.1 594.7 980.4 595.9Q985.6 597.1 990.4 599.6Q995.2 602.1 999.6 605.7Q1003.9 609.3 1007.5 614.0Q1011.1 618.7 1013.6 624.5Q1016.1 630.3 1016.9 636.9Q1017.7 643.5 1016.4 650.0Q1015.2 656.5 1012.1 662.1Q1009.0 667.7 1004.8 671.9Q1000.5 676.1 995.6 678.8Q990.7 681.6 985.5 683.1Q980.3 684.6 974.9 684.9Q969.5 685.2 964.1 684.0Q958.7 682.8 953.7 679.9Q948.6 677.0 944.6 672.4Q940.5 667.8 937.8 662.0Q935.2 656.1 934.1 649.7Q933.0 643.2 933.5 636.7Q933.9 630.2 935.8 624.0Q937.7 617.8 940.9 612.3Q944.2 606.9 948.6 602.7Q953.1 598.6 958.4 596.1Q963.7 593.7 969.4 593.2"/></svg><b class="n" data-n="1" style="left:37.15%;top:12.78%">1</b><b class="n" data-n="2" style="left:35.49%;top:63.11%">2</b><b class="n" data-n="3" style="left:63.34%;top:71.11%">3</b></div><div class="under"><ol class="legend"><li data-n="1"><b class="nb">1</b><span>这是谁的家：你的照片或名字的首字母，还有你的名字。</span></li><li data-n="2"><b class="nb">2</b><span>输入你的密码。每输入一个字符，就会亮起一个点。</span></li><li data-n="3"><b class="nb">3</b><span>钥匙。点击它，或者按 <span class="keys"><kbd>Enter</kbd></span>。</span></li></ol><figcaption><span class="no">图 30-1</span> </figcaption></div></figure>
+<p>透过门上的玻璃，还有在门的旁边，你能看出外面现在是一天里的什么时候；如果你<a href="settings.html#weather">允许</a>，还能看到天气。</p>
+<div class="cols "><div><figure class="shot" id="fig-lock-wrong"><div class="pic" style="max-width:860px"><img src="../img/os-zh-lock-wrong-1a9ff376.webp" width="1440" height="900" loading="lazy" decoding="async" alt="密码错了。钥匙转不动，还会出现红字告诉你。如果 Caps Lock 开着，门牌下面有一行字会提醒你。"></div><div class="under"><figcaption><span class="no">图 30-2</span> <strong>密码错了。</strong>钥匙转不动，还会出现红字告诉你。如果 <span class="keys"><kbd>Caps Lock</kbd></span> 开着，门牌下面有一行字会提醒你。</figcaption></div></figure></div><div><figure class="shot" id="fig-lock-open"><div class="pic" style="max-width:860px"><img src="../img/os-zh-lock-open-4e8d6c9a.webp" width="1440" height="900" loading="lazy" decoding="async" alt="密码对了。门打开，一切都和你离开时一样。"></div><div class="under"><figcaption><span class="no">图 30-3</span> <strong>密码对了。</strong>门打开，一切都和你离开时一样。</figcaption></div></figure></div></div>
+<ul><li>打错了字，就按 <span class="keys"><kbd>Esc</kbd></span> 清空。</li><li>屏幕黑着的时候，第一次按键或点击只会让它亮起来。亮了以后再输入。</li><li>从外面什么都碰不到：没有窗口，没有信，也看不到书桌的样子。只有调节亮度的键有效。</li></ul>
+<h3 id="auto">自动锁定<a class="hash" href="#auto" aria-hidden="true">#</a></h3>
+<p>如果十分钟没有人碰任何东西，屏幕就会变黑，书桌会锁定。正在放视频或者玩游戏的时候，不会这样。</p>
+<div class="tw set"><table><thead><tr><th>设置</th><th>选项</th><th>作用</th></tr></thead><tbody>
+<tr id="set-screen-off"><td data-l="设置">离开时关闭屏幕<code class="key">screen_off</code></td><td data-l="选项"><span>从不</span><br><span>1 分钟后</span><br><span>2 分钟后</span><br><span>5 分钟后</span><br><b class="dot">10 分钟后</b><br><span>15 分钟后</span><br><span>30 分钟后</span></td><td data-l="作用">这么久不碰键盘和指针，屏幕就会变暗；碰任何一个就会恢复。</td></tr>
+<tr id="set-lock-on-screen-off"><td data-l="设置">屏幕关闭时锁定书桌<code class="key">lock_on_screen_off</code></td><td data-l="选项"><b class="dot">开</b><br><span>关</span></td><td data-l="作用">书桌会在大门后面，要用密码才能回来。关闭后，碰一下键盘或指针就行。</td></tr>
+<tr id="set-auto-rotate"><td data-l="设置">随设备方向旋转屏幕<code class="key">auto_rotate</code></td><td data-l="选项"><b class="dot">开</b><br><span>关</span></td><td data-l="作用">在平板或可翻转的笔记本上，内置屏幕随握持方向旋转，触摸屏和笔也一起旋转。</td></tr>
+<tr id="set-night-strength"><td data-l="设置">夜间模式强度<code class="key">night_strength</code></td><td data-l="选项"><span>弱</span><br><b class="dot">普通</b><br><span>强</span><br><span>最强</span></td><td data-l="作用">控制面板上的“夜间”让屏幕变暖的程度：降低蓝色，并稍微降低绿色。</td></tr></tbody></table></div>
+<h2 id="power">睡眠、重启、关机<a class="hash" href="#power" aria-hidden="true">#</a></h2>
+<p>在<a href="panel.html#off">控制面板</a>的木头盖子下面；登录之前，也可以在前门那里操作。</p>
+<div class="tw"><table><thead><tr><th></th><th>会怎么样</th><th>你回来的时候</th></tr></thead><tbody><tr><td><span class="ui nw">睡眠</span></td><td data-l="会怎么样">只有屏幕变黑。一切都继续运行</td><td data-l="你回来的时候">按一个键，然后输入密码</td></tr><tr><td><span class="ui nw">挂起</span></td><td data-l="会怎么样">电脑睡下，几乎不耗电。程序都还开着</td><td data-l="你回来的时候">按电源按钮或任意一个键，然后输入密码</td></tr><tr><td><span class="ui nw">注销</span></td><td data-l="会怎么样">你的程序会关闭。电脑还开着，给你或别人使用</td><td data-l="你回来的时候">登录</td></tr><tr><td><span class="ui nw">重启</span></td><td data-l="会怎么样">一切都关闭，然后重新开始</td><td data-l="你回来的时候"></td></tr><tr><td><span class="ui nw">关机</span></td><td data-l="会怎么样">一切都关闭，电脑也关掉</td><td data-l="你回来的时候"></td></tr></tbody></table></div>
+<p><strong>如果有东西没保存</strong>，书桌不会直接就关掉。它会请每个窗口关闭。如果八秒钟以后还有窗口开着，它就停下来，把那个窗口摆在你面前。先回答它，再按一次。一分钟之内再按一次，还有另一个意思：不管还开着什么，都继续。</p>
+<p><strong>合上笔记本电脑的盖子</strong>，它就会睡下。<a href="trouble-hardware.html#sleep">如果它醒不过来</a>。</p>
+<h2 id="password">更改密码<a class="hash" href="#password" aria-hidden="true">#</a></h2>
+<p>打开<a href="advanced.html#terminal">终端</a>，输入：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>passwd</code></pre></div>
+<p>它会先问你现在的密码，再让你把新密码输入两次。输入的时候什么都不显示。如果它不接受，说明新密码太短，或者和旧的太像。从下次登录起就用新密码；程序用来存放密码的<a href="trouble-desk.html#keyring">密钥环</a>，密码也会一起换成新的。</p>
+<p><strong>加密磁盘的密码短语</strong>是另一回事，要在另一个地方改：从书架打开 <span class="ui nw">磁盘</span>，在左边选中磁盘，点击标着“LUKS”的那一大块，再点击它下面的小齿轮 › <span class="ui nw">更改密码…</span>。必须知道旧的密码短语。</p>
+<h2 id="switch-user">用别人的帐户登录<a class="hash" href="#switch-user" aria-hidden="true">#</a></h2>
+<p>在一台电脑上，几个人可以各有一张<a href="settings.html#people">自己的书桌</a>。</p>
+<section class="step" id="step-1"><header><span class="sn">1</span><h3>注销</h3><label class="tick"><input type="checkbox" data-step="lock-1"><span>完成</span></label></header>
+<p>按 <span class="keys"><kbd>Super</kbd><i>+</i><kbd>Esc</kbd></span>，或者按控制面板盖子下面的 <span class="ui nw">注销</span>。它会先请你的窗口关闭。</p>
+</section>
+<section class="step" id="step-2"><header><span class="sn">2</span><h3>拿起街道地图</h3><label class="tick"><input type="checkbox" data-step="lock-2"><span>完成</span></label></header>
+<p>它靠在门的左边。</p>
+<figure class="shot" id="fig-lock-map"><div class="pic" style="max-width:860px"><img src="../img/os-zh-greeter-map-ac42be7c.webp" width="1280" height="800" loading="lazy" decoding="async" alt="每一座房子都有它的主人。点击你自己的，或者隔壁的。"></div><div class="under"><figcaption><span class="no">图 30-4</span> 每一座房子都有它的主人。点击你自己的，或者隔壁的。</figcaption></div></figure>
+</section>
+<section class="step" id="step-3"><header><span class="sn">3</span><h3>输入密码，进门</h3><label class="tick"><input type="checkbox" data-step="lock-3"><span>完成</span></label></header>
+
+</section>
+<p>门右边的手机上有时间；不用登录，就可以在它上面让电脑睡下、重启或关机。</p>
+<figure class="shot" id="fig-lock-phone"><div class="pic" style="max-width:860px"><img src="../img/os-zh-greeter-phone-fe57279a.webp" width="1280" height="800" loading="lazy" decoding="async" alt="点击一次，就把它拿起来。它上面的按钮要按两次才有效。"></div><div class="under"><figcaption><span class="no">图 30-5</span> 点击一次，就把它拿起来。它上面的按钮要按两次才有效。</figcaption></div></figure>
+<h2 id="picture">门上的名字和照片<a class="hash" href="#picture" aria-hidden="true">#</a></h2>
+<section class="step" id="step-4"><header><span class="sn">1</span><h3>打开“关于我”</h3><label class="tick"><input type="checkbox" data-step="lock-4"><span>完成</span></label></header>
+<p>外壳设置 › 这台电脑 › <span class="ui nw">名字和照片</span>。</p>
+<figure class="shot" id="fig-prog-face"><div class="pic" style="max-width:640px"><img src="../img/os-zh-prog-face-6b9ff4ba.webp" width="642" height="321" loading="lazy" decoding="async" alt=""><svg class="marks" viewBox="0 0 642.0 321.0" preserveAspectRatio="none" aria-hidden="true"><path data-n="1" d="M42.2 63.1 L191.7 63.2 L190.7 244.6 L42.8 244.0 L44.5 59.2"/><path data-n="2" d="M196.8 71.4 L544.5 71.2 L543.5 127.1 L195.9 126.8 L199.1 67.5"/><path data-n="3" d="M544.5 259.1Q557.5 257.2 564.5 257.3Q571.4 257.3 578.0 258.3Q584.6 259.3 590.2 261.1Q595.8 262.9 600.1 265.3Q604.4 267.6 607.3 270.4Q610.1 273.1 611.3 276.1Q612.4 279.0 611.6 282.0Q610.9 285.0 608.1 287.8Q605.4 290.6 601.0 292.8Q596.6 295.1 591.0 296.8Q585.5 298.5 579.3 299.6Q573.1 300.6 566.3 301.1Q559.6 301.6 552.7 301.4Q545.7 301.1 539.0 300.0Q532.3 298.9 526.7 296.9Q521.1 294.8 517.4 292.0Q513.7 289.3 512.3 286.2Q510.9 283.1 511.5 280.0Q512.1 277.0 514.3 274.1Q516.4 271.3 519.7 268.7Q523.0 266.2 527.5 263.9Q532.0 261.7 537.8 259.9Q543.5 258.2 550.4 257.2Q557.2 256.3 564.4 256.3Q571.7 256.3 578.6 257.4"/></svg><b class="n" data-n="1" style="left:5.99%;top:18.83%">1</b><b class="n" data-n="2" style="left:32.87%;top:17.13%">2</b><b class="n" data-n="3" style="left:87.54%;top:75.39%">3</b></div><div class="under"><ol class="legend"><li data-n="1"><b class="nb">1</b><span>点击图片，选一张你自己的。</span></li><li data-n="2"><b class="nb">2</b><span>门上的名字。想用汉字，就在 <span class="ui nw">名</span> 一栏里连姓带名写在一起，例如“王小明”，<span class="ui nw">姓</span> 一栏留空（两栏都写，会排成“小明 王”）。（安装时定下的用户名不会改变。）</span></li><li data-n="3"><b class="nb">3</b><span><span class="ui nw">应用</span>。</span></li></ol><figcaption><span class="no">图 30-6</span> </figcaption></div></figure>
+</section>
+<section class="step" id="step-5"><header><span class="sn">2</span><h3>注销，再登录一次</h3><label class="tick"><input type="checkbox" data-step="lock-5"><span>完成</span></label></header>
+<p>门牌是在书桌启动的时候画好的。用 <span class="keys"><kbd>Super</kbd><i>+</i><kbd>Esc</kbd></span> 注销，重新登录，再用 <span class="keys"><kbd>Super</kbd><i>+</i><kbd>L</kbd></span> 锁定屏幕：你的名字和照片就在那里了。</p>
+</section>
+<aside class="box note"><h4>登录的时候也显示你的照片</h4>
+<p>登录时的那扇门，会马上显示你的新名字；但它只接受不超过 1 MB 的图片，而大多数照片都比这大。这时它仍然显示你名字的首字母。下面这一行会把你选的照片做成一张小的，再交给它（在<a href="advanced.html#terminal">终端</a>里运行）：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>ffmpeg -v error -y -i ~/.face -vf scale=256:256 /tmp/face.png &amp;&amp; busctl call org.freedesktop.Accounts /org/freedesktop/Accounts/User$(id -u) org.freedesktop.Accounts.User SetIconFile s /tmp/face.png</code></pre></div>
+</aside>
+<h2 id="door">换一扇门<a class="hash" href="#door" aria-hidden="true">#</a></h2>
+<p>四种门、八种颜色、六种墙：<a href="look.html#door">换一扇前门</a>。</p>
+</article>
+<nav class="turn"><a class="prev" href="programs.html"><small>上一页</small>程序：安装、使用、移除</a><a class="next" href="update.html"><small>下一页</small>更新和备份</a></nav>
+<footer class="colophon"><p class="ways"><a href="https://fyzugx.github.io/DEsk/deskos/?lang=zh">DEskos：介绍和下载</a><a href="https://fyzugx.github.io/DEsk/?lang=zh">DEsk</a><a href="https://discord.gg/bscPSCsram">社区（Discord）</a><a href="https://github.com/fyzugx/DEsk/issues">报告问题（GitHub）</a></p><p>适用于 DEskos 2026.12，带有 DEsk 0.3（测试版）。DEskos 还是测试版：有些地方还很粗糙，有些地方以后会变。本手册中的 Windows、macOS 和其他名称，归各自的所有者所有。</p></footer>
+</main>
+</div>
+<script src="../manual.js?d77ccba7" defer></script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USB メモリに書き込む（macOS・Linux） — DEskos 説明書</title>
+<meta name="description" content="同じ USB メモリを、Mac や、すでに Linux が動いているパソコンで作る方法です。">
+
+<meta name="theme-color" content="#1a0f08">
+<link rel="icon" href="../art/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../usb-other.html"><link rel="alternate" hreflang="ja" href="../ja/usb-other.html"><link rel="alternate" hreflang="zh" href="../zh/usb-other.html"><link rel="alternate" hreflang="ko" href="../ko/usb-other.html"><link rel="alternate" hreflang="es" href="../es/usb-other.html"><link rel="alternate" hreflang="fr" href="../fr/usb-other.html"><link rel="alternate" hreflang="de" href="../de/usb-other.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&display=swap">
+<link rel="stylesheet" href="../manual.css?aaec634b">
+</head>
+<body class="p-setup pg-usb-other" data-root="../" data-lang="ja">
+<a class="skip" href="#main">本文へ</a>
+<header class="bar"><div class="in">
+<button type="button" class="menu" aria-label="目次" aria-expanded="false"><i></i><i></i><i></i></button>
+<a class="brand" href="index.html"><b>DEskos</b><span>説明書</span></a>
+<form class="find" role="search"><input type="search" placeholder="説明書の中を検索" aria-label="説明書の中を検索" autocomplete="off" spellcheck="false"><div class="hits" hidden></div></form>
+<div class="langs"><label class="langsel" title="言語"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2.2 2 10.8 0 13M8 1.5c-2 2.2-2 10.8 0 13"/></svg><select aria-label="言語" autocomplete="off"><option value="../usb-other.html" lang="en">English</option><option value="../ja/usb-other.html" lang="ja" selected>日本語</option><option value="../zh/usb-other.html" lang="zh-Hans">简体中文</option><option value="../ko/usb-other.html" lang="ko">한국어</option><option value="../es/usb-other.html" lang="es">Español</option><option value="../fr/usb-other.html" lang="fr">Français</option><option value="../de/usb-other.html" lang="de">Deutsch</option></select></label><noscript><a href="../usb-other.html" lang="en">English</a> <a href="../zh/usb-other.html" lang="zh-Hans">简体中文</a> <a href="../ko/usb-other.html" lang="ko">한국어</a> <a href="../es/usb-other.html" lang="es">Español</a> <a href="../fr/usb-other.html" lang="fr">Français</a> <a href="../de/usb-other.html" lang="de">Deutsch</a></noscript></div>
+</div></header>
+<div class="desk">
+<aside class="toc" id="toc" aria-label="目次"><div class="card"><section class="p-start"><h2>はじめに</h2><ol><li><a href="index.html"><span>0</span>目次</a></li><li><a href="quick.html"><span>1</span>早わかり</a></li></ol></section><section class="p-setup"><h2>セットアップ編</h2><ol><li><a href="before.html"><span>2</span>はじめる前に</a></li><li><a href="download.html"><span>3</span>ダウンロードする</a></li><li><a href="usb-windows.html"><span>4</span>USB メモリに書き込む（Windows）</a></li><li class="on"><a href="usb-other.html" aria-current="page"><span>5</span>USB メモリに書き込む（macOS・Linux）</a></li><li><a href="boot.html"><span>6</span>USB メモリから起動する</a></li><li><a href="live.html"><span>7</span>試してみる</a></li><li><a href="install.html"><span>8</span>インストールする</a></li><li><a href="dualboot.html"><span>9</span>Windows と並べる</a></li><li><a href="first-start.html"><span>10</span>はじめての起動</a></li><li><a href="after.html"><span>11</span>もう一歩</a></li><li><a href="remove.html"><span>12</span>元に戻す</a></li></ol></section><section class="p-user"><h2>使い方編</h2><ol><li><a href="desk.html"><span>13</span>机の見かた</a></li><li><a href="pointer.html"><span>14</span>マウス・タッチパッド・指・ペン</a></li><li><a href="windows.html"><span>15</span>ウィンドウ</a></li><li><a href="drawer.html"><span>16</span>引き出し</a></li><li><a href="shelf.html"><span>17</span>本棚</a></li><li><a href="post.html"><span>18</span>ポスト</a></li><li><a href="panel.html"><span>19</span>コントロールパネル</a></li><li><a href="clock.html"><span>20</span>時計</a></li><li><a href="settings.html"><span>21</span>シェルの設定</a></li><li><a href="devices.html"><span>22</span>機器をつなぐ</a></li><li><a href="look.html"><span>23</span>見た目と素材</a></li><li><a href="blueprint.html"><span>24</span>設計図</a></li><li><a href="desks.html"><span>25</span>机を何枚も</a></li><li><a href="games.html"><span>26</span>ゲーム</a></li><li><a href="tools.html"><span>27</span>小さな道具</a></li><li><a href="camera.html"><span>28</span>カメラ</a></li><li><a href="programs.html"><span>29</span>プログラム</a></li><li><a href="lock.html"><span>30</span>ロックと電源</a></li><li><a href="update.html"><span>31</span>更新とバックアップ</a></li><li><a href="keys.html"><span>32</span>キーと操作の一覧</a></li><li><a href="advanced.html"><span>33</span>もっと深く</a></li></ol></section><section class="p-trouble"><h2>困ったときは</h2><ol><li><a href="trouble-start.html"><span>34</span>起動しない</a></li><li><a href="trouble-install.html"><span>35</span>インストール</a></li><li><a href="trouble-desk.html"><span>36</span>机の困りごと</a></li><li><a href="trouble-hardware.html"><span>37</span>機器の困りごと</a></li><li><a href="report.html"><span>38</span>質問と報告</a></li><li><a href="faq.html"><span>39</span>よくある質問</a></li><li><a href="glossary.html"><span>40</span>用語</a></li><li><a href="specs.html"><span>41</span>仕様</a></li></ol></section><p class="all"><a href="print.html">全部を 1 ページで見る（印刷・保存用）</a></p></div></aside>
+<main id="main" class="sheet" tabindex="-1">
+<div class="kicker">セットアップ編 <b>5</b></div>
+<h1>USB メモリに書き込む（macOS・Linux）</h1>
+<p class="lead">同じ USB メモリを、Mac や、すでに Linux が動いているパソコンで作る方法です。</p>
+<dl class="facts"><div><dt>かかる時間</dt><dd>5〜15 分</dd></div><div><dt>用意するもの</dt><dd>ファイル <code>DEskos-2026.12-amd64.iso</code> と、8 GB 以上の USB メモリ</dd></div><div><dt>知っておくこと</dt><dd>USB メモリの中身はすべて消えます</dd></div></dl><details class="here" open><summary>このページの内容</summary><ul><li class="l2"><a href="#linux-disks">Linux：マウスで</a></li><li class="l2"><a href="#linux-dd">Linux：コマンド 1 つで</a></li><li class="l3"><a href="#step-1">1. USB メモリの名前を調べる</a></li><li class="l3"><a href="#step-2">2. 開いている所を閉じる</a></li><li class="l3"><a href="#step-3">3. 書き込む</a></li><li class="l2"><a href="#macos">Mac</a></li><li class="l3"><a href="#mac-find">1. USB メモリの名前を調べる</a></li><li class="l3"><a href="#mac-unmount">2. 開いている所を閉じる</a></li><li class="l3"><a href="#mac-write">3. 書き込む</a></li><li class="l3"><a href="#mac-eject">4. 取り出す</a></li><li class="l2"><a href="#vm">USB メモリなしで：仮想マシン</a></li><li class="l3"><a href="#vm-new">1. 新しい仮想マシンを作る</a></li><li class="l3"><a href="#vm-start">2. 起動する</a></li></ul></details>
+<article>
+<p>Windows での作り方は<a href="usb-windows.html">別のページ</a>にあります。どれで作っても同じ USB メモリになり、DEskos が動くパソコンなら、どれでも起動できます。</p>
+<aside class="box danger"><h4>ディスクの名前を自分で打つ方法が 2 つあります</h4>
+<p>名前を間違えると、間違えたディスクがその場で消え、元には戻りません。始める前に、ほかの USB メモリと外付けのディスクをすべて抜いてください。<span class="keys"><kbd>Enter</kbd></span> を押す前に、ディスクの大きさを 2 回確かめてください。</p>
+</aside>
+<h2 id="linux-disks">Linux：マウスで<a class="hash" href="#linux-disks" aria-hidden="true">#</a></h2>
+<p>たいていの環境に <strong>ディスク</strong>（<code>gnome-disks</code>）というプログラムがあります。DEskos にも入っているので、DEskos から 2 本目の USB メモリを作るときも、この方法が使えます。</p>
+<ol><li>USB メモリを差し、<span class="ui nw">ディスク</span> を開きます。</li><li>左の一覧から USB メモリを選びます。大きさとメーカー名で見分けられます。</li><li>右上の点が 3 つ並んだメニューから <span class="ui">ディスクイメージをリストア…</span> を選びます。</li><li><code>DEskos-2026.12-amd64.iso</code> を選び、<span class="ui nw">リストアを開始…</span>、<span class="ui nw">リストア</span> と進みます。パスワードをたずねられます。</li><li>進み具合がいっぱいになるまで待ち、USB メモリの名前の横にある取り出しボタンを押します。</li></ol>
+<figure class="shot" id="fig-disks-restore"><div class="pic" style="max-width:720px"><img src="../img/os-ja-disks-menu-7dc370dd.webp" width="720" height="470" loading="lazy" decoding="async" alt="ディスク。写真は DEskos の上で動かしたものです。"><svg class="marks" viewBox="0 0 720.0 470.0" preserveAspectRatio="none" aria-hidden="true"><path data-n="1" d="M15.4 165.4 L222.6 164.0 L223.0 211.0 L15.1 211.5 L17.8 161.4"/><path data-n="2" d="M616.7 24.2Q622.4 21.5 625.6 20.9Q628.7 20.3 632.0 20.4Q635.2 20.5 638.3 21.5Q641.4 22.5 644.0 24.3Q646.6 26.1 648.5 28.6Q650.3 31.0 651.3 33.8Q652.3 36.6 652.5 39.5Q652.7 42.3 652.3 45.1Q651.9 47.9 650.8 50.7Q649.8 53.4 648.0 55.9Q646.3 58.4 643.7 60.4Q641.2 62.4 638.0 63.6Q634.8 64.7 631.4 64.8Q627.9 64.8 624.7 63.9Q621.5 63.0 618.8 61.3Q616.0 59.6 613.9 57.4Q611.7 55.3 610.1 52.8Q608.4 50.3 607.4 47.5Q606.4 44.7 606.3 41.7Q606.1 38.7 606.9 35.7Q607.6 32.8 609.4 30.1Q611.1 27.5 613.6 25.5Q616.1 23.4 619.1 22.0Q622.0 20.6 625.3 19.9Q628.6 19.3 632.0 19.4"/></svg><b class="n" data-n="1" style="left:1.67%;top:34.26%">1</b><b class="n" data-n="2" style="left:82.65%;top:8.94%">2</b></div><div class="under"><ol class="legend"><li data-n="1"><b class="nb">1</b><span>一覧の中の USB メモリ。大きさを確かめてください。</span></li><li data-n="2"><b class="nb">2</b><span><span class="ui">ディスクイメージをリストア…</span> の入ったメニュー。</span></li></ol><figcaption><span class="no">図 5-1</span> <span class="ui nw">ディスク</span>。写真は DEskos の上で動かしたものです。</figcaption></div></figure>
+<h2 id="linux-dd">Linux：コマンド 1 つで<a class="hash" href="#linux-dd" aria-hidden="true">#</a></h2>
+<section class="step" id="step-1"><header><span class="sn">1</span><h3>USB メモリの名前を調べる</h3><label class="tick"><input type="checkbox" data-step="usb-other-1"><span>済んだ</span></label></header>
+<p>USB メモリを差して、ディスクの一覧を出します。</p>
+<div class="code"><button type="button" class="copy">コピー</button><pre><code>lsblk -o NAME,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS</code></pre></div>
+<p>TRAN の列が <code>usb</code> で、大きさの合う行が USB メモリです（例：<code>14.9G</code> の <code>sdb</code>）。その下に <code>sdb1</code> のように、中の区切りが並びます。使うのは末尾に数字の付かない、<strong>USB メモリ全体</strong>の名前です。</p>
+</section>
+<section class="step" id="step-2"><header><span class="sn">2</span><h3>開いている所を閉じる</h3><label class="tick"><input type="checkbox" data-step="usb-other-2"><span>済んだ</span></label></header>
+<p>最後の列に何か書いてあれば、USB メモリがどこかで開かれています。<code>sdX</code> を USB メモリの名前に替えて、閉じます。</p>
+<div class="code"><button type="button" class="copy">コピー</button><pre><code>sudo umount /dev/sdX?*</code></pre></div>
+</section>
+<section class="step" id="step-3"><header><span class="sn">3</span><h3>書き込む</h3><label class="tick"><input type="checkbox" data-step="usb-other-3"><span>済んだ</span></label></header>
+<div class="code"><button type="button" class="copy">コピー</button><pre><code>sudo dd if=~/Downloads/DEskos-2026.12-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync</code></pre></div>
+<p>ここでも <code>sdX</code> を USB メモリの名前に替えます。書き込んだ量が表示され、2.0 GB ほどになって入力待ちに戻れば、できあがりです。</p>
+</section>
+<h2 id="macos">Mac<a class="hash" href="#macos" aria-hidden="true">#</a></h2>
+<p>USB メモリを<strong>作る</strong>のは、どの Mac でもできます。できた USB メモリは PC を起動するための物で、Apple のチップが入った Mac（M1 以降）では起動できません。</p>
+<section class="step" id="mac-find"><header><span class="sn">1</span><h3>USB メモリの名前を調べる</h3><label class="tick"><input type="checkbox" data-step="usb-other-4"><span>済んだ</span></label></header>
+<p><span class="ui nw">ターミナル</span>（アプリケーションの中のユーティリティ）を開き、USB メモリを差して、次のとおりに打ちます。</p>
+<div class="code"><button type="button" class="copy">コピー</button><pre><code>diskutil list external physical</code></pre></div>
+<p>USB メモリや外付けのディスクごとに、<code>/dev/disk4</code> のような名前で始まるまとまりが出ます。大きさを確かめてください。</p>
+</section>
+<section class="step" id="mac-unmount"><header><span class="sn">2</span><h3>開いている所を閉じる</h3><label class="tick"><input type="checkbox" data-step="usb-other-5"><span>済んだ</span></label></header>
+<div class="code"><button type="button" class="copy">コピー</button><pre><code>diskutil unmountDisk /dev/diskN</code></pre></div>
+<p><code>N</code> は、調べた番号に替えます。</p>
+</section>
+<section class="step" id="mac-write"><header><span class="sn">3</span><h3>書き込む</h3><label class="tick"><input type="checkbox" data-step="usb-other-6"><span>済んだ</span></label></header>
+<div class="code"><button type="button" class="copy">コピー</button><pre><code>sudo dd if=~/Downloads/DEskos-2026.12-amd64.iso of=/dev/rdiskN bs=4m</code></pre></div>
+<p><code>disk</code> の前の <code>r</code> を忘れないでください。書き込みがずっと速くなります。パスワードをたずねられますが、打っても画面には何も出ません（それで正常です）。その後、数分は何も表示されません。<span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>T</kbd></span> で進み具合が見られます。</p>
+</section>
+<section class="step" id="mac-eject"><header><span class="sn">4</span><h3>取り出す</h3><label class="tick"><input type="checkbox" data-step="usb-other-7"><span>済んだ</span></label></header>
+<p>入力待ちに戻ると、「ディスクを<strong>読み取れません</strong>」と出ることがあります。Mac では中身を読めないので、それで合っています。<span class="ui nw">取り出す</span> を選び、<span class="ui nw">初期化</span> は選ばないでください。</p>
+</section>
+<aside class="box note"><h4>この部分は未確認です</h4>
+<p>macOS の手順は <code>diskutil</code> と <code>dd</code> の説明に沿って書いたもので、私たちは試していません。この説明書の写真に使った USB メモリは、Windows と Linux で作りました。</p>
+</aside>
+<h2 id="vm">USB メモリなしで：仮想マシン<a class="hash" href="#vm" aria-hidden="true">#</a></h2>
+<p>仮想マシンは、ウィンドウの中のもう 1 台のパソコンです。USB メモリも再起動も要らず、DEskos をのぞいてみるには良い方法です。ただし、できるのは「のぞく」までです。本物の機械のほうがずっと速く、<i class="em">あなたの</i> Wi-Fi や音が動くかどうかも、本物でしか分かりません。</p>
+<section class="step" id="vm-new"><header><span class="sn">1</span><h3>新しい仮想マシンを作る</h3><label class="tick"><input type="checkbox" data-step="usb-other-8"><span>済んだ</span></label></header>
+<p>VMware Workstation、VirtualBox、GNOME Boxes などで「新しい仮想マシン」を選び、インストール用のディスクとして ISO ファイルをそのまま渡します。どこかに書き込む必要はありません。</p>
+<div class="tw"><table><thead><tr><th>項目</th><th>値</th></tr></thead><tbody><tr><td data-l="項目">システムの種類</td><td data-l="値">Linux、Debian 64 ビット（13 か 12）</td></tr><tr><td data-l="項目">プロセッサ</td><td data-l="値">2、できれば 4</td></tr><tr><td data-l="項目">メモリ</td><td data-l="値">4 GB。少なくとも 2 GB</td></tr><tr><td data-l="項目">ディスク</td><td data-l="値">インストールもするなら 20 GB 以上</td></tr><tr><td data-l="項目">3D アクセラレーション</td><td data-l="値"><strong>入れる</strong>。ビデオメモリも、許されるだけ多く</td></tr><tr><td data-l="項目">ファームウェア</td><td data-l="値">UEFI でも BIOS でも</td></tr></tbody></table></div>
+</section>
+<section class="step" id="vm-start"><header><span class="sn">2</span><h3>起動する</h3><label class="tick"><input type="checkbox" data-step="usb-other-9"><span>済んだ</span></label></header>
+<p>USB メモリと同じメニューが出ます。<a href="live.html">試してみる</a>へ進んでください。</p>
+</section>
+<ul><li>机が<a href="trouble-desk.html#cpu">CPU で動いています</a>と言うときは、3D アクセラレーションが切れているか、その仮想マシンにできないかです。描き方が簡単になるだけで、使えます。</li><li><span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Alt</kbd><i>+</i><kbd>Del</kbd></span> と一部の <span class="keys"><kbd>Super</kbd></span> のキーは、外側のパソコンに取られます。「キーボードを取り込む」「すべてのキーを送る」のような設定を入れてください。</li><li>私たちは VMware Workstation で試しています。ほかの物でも動くはずですが、1 つずつ確かめてはいません。</li></ul>
+<aside class="box try"><h4>次へ</h4>
+<p><a href="boot.html">USB メモリから起動する</a></p>
+</aside>
+</article>
+<nav class="turn"><a class="prev" href="usb-windows.html"><small>前へ</small>USB メモリに書き込む（Windows）</a><a class="next" href="boot.html"><small>次へ</small>USB メモリから起動する</a></nav>
+<footer class="colophon"><p class="ways"><a href="https://fyzugx.github.io/DEsk/deskos/?lang=ja">DEskos のページ（ダウンロード）</a><a href="https://fyzugx.github.io/DEsk/?lang=ja">DEsk</a><a href="https://discord.gg/bscPSCsram">コミュニティ（Discord）</a><a href="https://github.com/fyzugx/DEsk/issues">不具合の報告（GitHub）</a></p><p>DEskos 2026.12（DEsk 0.3 ベータ）の説明書です。DEskos はベータ版で、粗いところや、これから変わるところがあります。Windows・macOS など、この説明書に出てくる名前はそれぞれの持ち主のものです。</p></footer>
+</main>
+</div>
+<script src="../manual.js?d77ccba7" defer></script>
+</body>
+</html>

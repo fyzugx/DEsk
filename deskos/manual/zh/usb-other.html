@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>把 DEskos 写入 U 盘（macOS 和 Linux） — DEskos 使用手册</title>
+<meta name="description" content="同样的 U 盘，在 Mac 上，或者在已经装了 Linux 的电脑上制作。">
+
+<meta name="theme-color" content="#1a0f08">
+<link rel="icon" href="../art/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../usb-other.html"><link rel="alternate" hreflang="ja" href="../ja/usb-other.html"><link rel="alternate" hreflang="zh" href="../zh/usb-other.html"><link rel="alternate" hreflang="ko" href="../ko/usb-other.html"><link rel="alternate" hreflang="es" href="../es/usb-other.html"><link rel="alternate" hreflang="fr" href="../fr/usb-other.html"><link rel="alternate" hreflang="de" href="../de/usb-other.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&display=swap">
+<link rel="stylesheet" href="../manual.css?aaec634b">
+</head>
+<body class="p-setup pg-usb-other" data-root="../" data-lang="zh">
+<a class="skip" href="#main">跳到正文</a>
+<header class="bar"><div class="in">
+<button type="button" class="menu" aria-label="目录" aria-expanded="false"><i></i><i></i><i></i></button>
+<a class="brand" href="index.html"><b>DEskos</b><span>手册</span></a>
+<form class="find" role="search"><input type="search" placeholder="在手册中搜索" aria-label="在手册中搜索" autocomplete="off" spellcheck="false"><div class="hits" hidden></div></form>
+<div class="langs"><label class="langsel" title="语言"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2.2 2 10.8 0 13M8 1.5c-2 2.2-2 10.8 0 13"/></svg><select aria-label="语言" autocomplete="off"><option value="../usb-other.html" lang="en">English</option><option value="../ja/usb-other.html" lang="ja">日本語</option><option value="../zh/usb-other.html" lang="zh-Hans" selected>简体中文</option><option value="../ko/usb-other.html" lang="ko">한국어</option><option value="../es/usb-other.html" lang="es">Español</option><option value="../fr/usb-other.html" lang="fr">Français</option><option value="../de/usb-other.html" lang="de">Deutsch</option></select></label><noscript><a href="../usb-other.html" lang="en">English</a> <a href="../ja/usb-other.html" lang="ja">日本語</a> <a href="../ko/usb-other.html" lang="ko">한국어</a> <a href="../es/usb-other.html" lang="es">Español</a> <a href="../fr/usb-other.html" lang="fr">Français</a> <a href="../de/usb-other.html" lang="de">Deutsch</a></noscript></div>
+</div></header>
+<div class="desk">
+<aside class="toc" id="toc" aria-label="目录"><div class="card"><section class="p-start"><h2>从这里开始</h2><ol><li><a href="index.html"><span>0</span>目录</a></li><li><a href="quick.html"><span>1</span>快速开始</a></li></ol></section><section class="p-setup"><h2>安装指南</h2><ol><li><a href="before.html"><span>2</span>开始之前</a></li><li><a href="download.html"><span>3</span>下载 DEskos</a></li><li><a href="usb-windows.html"><span>4</span>写入 U 盘（Windows）</a></li><li class="on"><a href="usb-other.html" aria-current="page"><span>5</span>写入 U 盘（macOS 和 Linux）</a></li><li><a href="boot.html"><span>6</span>从 U 盘启动</a></li><li><a href="live.html"><span>7</span>从 U 盘试用</a></li><li><a href="install.html"><span>8</span>安装 DEskos</a></li><li><a href="dualboot.html"><span>9</span>与 Windows 并存</a></li><li><a href="first-start.html"><span>10</span>第一次启动</a></li><li><a href="after.html"><span>11</span>更进一步</a></li><li><a href="remove.html"><span>12</span>移除 DEskos</a></li></ol></section><section class="p-user"><h2>使用指南</h2><ol><li><a href="desk.html"><span>13</span>书桌</a></li><li><a href="pointer.html"><span>14</span>鼠标、触摸板、手指、笔</a></li><li><a href="windows.html"><span>15</span>窗口</a></li><li><a href="drawer.html"><span>16</span>抽屉</a></li><li><a href="shelf.html"><span>17</span>书架</a></li><li><a href="post.html"><span>18</span>信箱</a></li><li><a href="panel.html"><span>19</span>控制面板</a></li><li><a href="clock.html"><span>20</span>时钟</a></li><li><a href="settings.html"><span>21</span>外壳设置</a></li><li><a href="devices.html"><span>22</span>设备</a></li><li><a href="look.html"><span>23</span>外观和材质</a></li><li><a href="blueprint.html"><span>24</span>设计图</a></li><li><a href="desks.html"><span>25</span>好几张书桌</a></li><li><a href="games.html"><span>26</span>游戏</a></li><li><a href="tools.html"><span>27</span>小工具</a></li><li><a href="camera.html"><span>28</span>相机</a></li><li><a href="programs.html"><span>29</span>程序</a></li><li><a href="lock.html"><span>30</span>锁定和电源</a></li><li><a href="update.html"><span>31</span>更新、备份</a></li><li><a href="keys.html"><span>32</span>快捷键和手势</a></li><li><a href="advanced.html"><span>33</span>高级用法</a></li></ol></section><section class="p-trouble"><h2>疑难解答</h2><ol><li><a href="trouble-start.html"><span>34</span>启动不了</a></li><li><a href="trouble-install.html"><span>35</span>安装</a></li><li><a href="trouble-desk.html"><span>36</span>书桌</a></li><li><a href="trouble-hardware.html"><span>37</span>设备</a></li><li><a href="report.html"><span>38</span>求助和报告</a></li><li><a href="faq.html"><span>39</span>常见问题</a></li><li><a href="glossary.html"><span>40</span>名词解释</a></li><li><a href="specs.html"><span>41</span>规格和数字</a></li></ol></section><p class="all"><a href="print.html">整本手册合成一页（用来打印或保存）</a></p></div></aside>
+<main id="main" class="sheet" tabindex="-1">
+<div class="kicker">安装指南 <b>5</b></div>
+<h1>把 DEskos 写入 U 盘（macOS 和 Linux）</h1>
+<p class="lead">同样的 U 盘，在 Mac 上，或者在已经装了 Linux 的电脑上制作。</p>
+<dl class="facts"><div><dt>时间</dt><dd>5 到 15 分钟</dd></div><div><dt>需要</dt><dd>文件 <code>DEskos-2026.12-amd64.iso</code>，和一个 8 GB 或更大的 U 盘</dd></div><div><dt>须知</dt><dd>U 盘上的东西会全部被清除</dd></div></dl><details class="here" open><summary>本页内容</summary><ul><li class="l2"><a href="#linux-disks">在 Linux 上，用鼠标</a></li><li class="l2"><a href="#linux-dd">在 Linux 上，用一条命令</a></li><li class="l3"><a href="#step-1">1. 查出 U 盘的名称</a></li><li class="l3"><a href="#step-2">2. 让系统放开它</a></li><li class="l3"><a href="#step-3">3. 写入文件</a></li><li class="l2"><a href="#macos">在 Mac 上</a></li><li class="l3"><a href="#mac-find">1. 查出 U 盘的名称</a></li><li class="l3"><a href="#mac-unmount">2. 让系统放开它</a></li><li class="l3"><a href="#mac-write">3. 写入文件</a></li><li class="l3"><a href="#mac-eject">4. 取下 U 盘</a></li><li class="l2"><a href="#vm">完全不用 U 盘：在虚拟机里</a></li><li class="l3"><a href="#vm-new">1. 新建一台虚拟机</a></li><li class="l3"><a href="#vm-start">2. 启动它</a></li></ul></details>
+<article>
+<p>在 Windows 上制作启动 U 盘的方法，<a href="usb-windows.html">另有一章</a>说明。无论在这三种系统中的哪一种上制作，做出来的 U 盘都一样，能启动任何可以运行 DEskos 的电脑。</p>
+<aside class="box danger"><h4>其中有两种方法，要你自己写出磁盘的名称</h4>
+<p>如果给命令写错了磁盘，被清除的就是那个写错的磁盘，而且是立刻清除，再也找不回来。开始之前，请拔下其他所有 U 盘和移动硬盘；按 <span class="keys"><kbd>Enter</kbd></span> 之前，把磁盘的容量看两遍。</p>
+</aside>
+<h2 id="linux-disks">在 Linux 上，用鼠标<a class="hash" href="#linux-disks" aria-hidden="true">#</a></h2>
+<p>大多数桌面环境都有一个叫<strong>磁盘</strong>（<code>gnome-disks</code>）的程序。DEskos 里也有，所以在 DEskos 上再做一个 U 盘，用的也是这个方法。</p>
+<ol><li>插上 U 盘，打开 <span class="ui nw">磁盘</span>。</li><li>在左边的列表里选择这个 U 盘。看容量和厂商，就知道是哪一个。</li><li>打开右上角三个点的菜单，选择 <span class="ui nw">恢复磁盘映像…</span>。</li><li>选中 <code>DEskos-2026.12-amd64.iso</code>，选择 <span class="ui nw">开始恢复…</span>，再选择 <span class="ui nw">恢复</span>。程序会要你输入密码。</li><li>等进度条走满，然后点 U 盘名称旁边的弹出按钮。</li></ol>
+<figure class="shot" id="fig-disks-restore"><div class="pic" style="max-width:720px"><img src="../img/os-zh-disks-menu-dc4b8725.webp" width="720" height="470" loading="lazy" decoding="async" alt="磁盘 程序，图中是在 DEskos 上运行的。"><svg class="marks" viewBox="0 0 720.0 470.0" preserveAspectRatio="none" aria-hidden="true"><path data-n="1" d="M11.6 162.3 L221.0 162.9 L222.2 212.6 L12.6 212.5 L14.0 158.3"/><path data-n="2" d="M615.8 24.5Q621.1 21.6 624.0 21.0Q626.8 20.3 629.8 20.4Q632.8 20.6 635.6 21.7Q638.5 22.7 640.9 24.7Q643.3 26.7 645.0 29.4Q646.6 32.0 647.5 35.1Q648.4 38.1 648.6 41.2Q648.8 44.3 648.4 47.4Q648.0 50.5 647.1 53.4Q646.1 56.4 644.5 59.2Q642.9 61.9 640.6 64.1Q638.2 66.3 635.3 67.5Q632.4 68.8 629.3 68.9Q626.1 68.9 623.2 67.9Q620.2 66.9 617.7 65.0Q615.2 63.2 613.2 60.8Q611.2 58.5 609.7 55.8Q608.2 53.0 607.3 50.0Q606.4 46.9 606.2 43.6Q606.1 40.4 606.8 37.2Q607.5 33.9 609.1 31.1Q610.7 28.2 612.9 25.9Q615.2 23.7 618.0 22.2Q620.7 20.7 623.7 19.9Q626.7 19.2 629.8 19.4"/></svg><b class="n" data-n="1" style="left:1.20%;top:33.83%">1</b><b class="n" data-n="2" style="left:87.08%;top:2.34%">2</b></div><div class="under"><ol class="legend"><li data-n="1"><b class="nb">1</b><span>磁盘列表里的 U 盘。请看清楚容量。</span></li><li data-n="2"><b class="nb">2</b><span>含有 <span class="ui nw">恢复磁盘映像…</span> 的菜单。</span></li></ol><figcaption><span class="no">图 5-1</span> <span class="ui nw">磁盘</span> 程序，图中是在 DEskos 上运行的。</figcaption></div></figure>
+<h2 id="linux-dd">在 Linux 上，用一条命令<a class="hash" href="#linux-dd" aria-hidden="true">#</a></h2>
+<section class="step" id="step-1"><header><span class="sn">1</span><h3>查出 U 盘的名称</h3><label class="tick"><input type="checkbox" data-step="usb-other-1"><span>完成</span></label></header>
+<p>插上 U 盘，列出所有磁盘：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>lsblk -o NAME,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS</code></pre></div>
+<p>在 TRAN 那一列写着 <code>usb</code>、容量也对得上的那一行，就是 U 盘，例如 <code>sdb</code>，容量 <code>14.9G</code>。它下面还列着它的各个部分，例如 <code>sdb1</code>：你要的是<strong>整个 U 盘</strong>，也就是末尾没有数字的那个名称。</p>
+</section>
+<section class="step" id="step-2"><header><span class="sn">2</span><h3>让系统放开它</h3><label class="tick"><input type="checkbox" data-step="usb-other-2"><span>完成</span></label></header>
+<p>如果它的某个部分在最后一列里有内容，说明系统正在使用这个 U 盘。请用这条命令让系统停止使用它，把 <code>sdX</code> 换成你的 U 盘的名称：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>sudo umount /dev/sdX?*</code></pre></div>
+</section>
+<section class="step" id="step-3"><header><span class="sn">3</span><h3>写入文件</h3><label class="tick"><input type="checkbox" data-step="usb-other-3"><span>完成</span></label></header>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>sudo dd if=~/Downloads/DEskos-2026.12-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync</code></pre></div>
+<p>这里也要把 <code>sdX</code> 换成你的 U 盘的名称。命令会显示已经写了多少；等写到大约 2.0 GB，提示符又回来了，U 盘就做好了。</p>
+</section>
+<h2 id="macos">在 Mac 上<a class="hash" href="#macos" aria-hidden="true">#</a></h2>
+<p>在任何一台 Mac 上都可以<strong>制作</strong>这个 U 盘。它能启动普通电脑，但不能启动使用 Apple 自家芯片的 Mac（M1 及以后）。</p>
+<section class="step" id="mac-find"><header><span class="sn">1</span><h3>查出 U 盘的名称</h3><label class="tick"><input type="checkbox" data-step="usb-other-4"><span>完成</span></label></header>
+<p>打开 <span class="ui nw">终端</span>（在“应用程序”的“实用工具”里）。插上 U 盘，然后输入：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>diskutil list external physical</code></pre></div>
+<p>它会给每个 U 盘或外接磁盘列出一段内容，开头是 <code>/dev/disk4</code> 这样的名称。请核对容量。</p>
+</section>
+<section class="step" id="mac-unmount"><header><span class="sn">2</span><h3>让系统放开它</h3><label class="tick"><input type="checkbox" data-step="usb-other-5"><span>完成</span></label></header>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>diskutil unmountDisk /dev/diskN</code></pre></div>
+<p>把 <code>N</code> 换成你的数字。</p>
+</section>
+<section class="step" id="mac-write"><header><span class="sn">3</span><h3>写入文件</h3><label class="tick"><input type="checkbox" data-step="usb-other-6"><span>完成</span></label></header>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>sudo dd if=~/Downloads/DEskos-2026.12-amd64.iso of=/dev/rdiskN bs=4m</code></pre></div>
+<p>注意 <code>disk</code> 前面的 <code>r</code>：有了它，写入会快得多。Mac 会要你输入密码；输入的时候什么也不显示，这是正常的。接下来的几分钟里，它没有任何动静。按 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>T</kbd></span> 可以看到进行到哪里了。</p>
+</section>
+<section class="step" id="mac-eject"><header><span class="sn">4</span><h3>取下 U 盘</h3><label class="tick"><input type="checkbox" data-step="usb-other-7"><span>完成</span></label></header>
+<p>提示符回来以后，macOS 可能会说这个磁盘<strong>无法读取</strong>。这是正常的：Mac 读不懂上面的内容。请选择 <span class="ui nw">推出</span>，千万不要选 <span class="ui nw">初始化</span>。</p>
+</section>
+<aside class="box note"><h4>我们没有亲自试过</h4>
+<p>macOS 的步骤是按照 <code>diskutil</code> 和 <code>dd</code> 的说明文档写的。这本手册的图片里用的 U 盘，是在 Windows 和 Linux 上制作的。</p>
+</aside>
+<h2 id="vm">完全不用 U 盘：在虚拟机里<a class="hash" href="#vm" aria-hidden="true">#</a></h2>
+<p>虚拟机是窗口里面的一台电脑。想看看 DEskos，又不想用 U 盘、不想重启，这是个好办法。不过，它也只适合先看一眼：真正的电脑更快，而且能让你知道，<i class="em">你的</i> Wi-Fi 和<i class="em">你的</i>声音能不能用。</p>
+<section class="step" id="vm-new"><header><span class="sn">1</span><h3>新建一台虚拟机</h3><label class="tick"><input type="checkbox" data-step="usb-other-8"><span>完成</span></label></header>
+<p>在 VMware Workstation、VirtualBox 或 GNOME Boxes 这样的程序里，选择“新建虚拟机”，然后直接把 ISO 文件当作安装光盘交给它。这个文件不需要写到任何地方。</p>
+<div class="tw"><table><thead><tr><th>项目</th><th>值</th></tr></thead><tbody><tr><td data-l="项目">系统类型</td><td data-l="值">Linux，Debian 64 位（13 或 12）</td></tr><tr><td data-l="项目">处理器</td><td data-l="值">2 个，最好 4 个</td></tr><tr><td data-l="项目">内存</td><td data-l="值">4 GB，至少 2 GB</td></tr><tr><td data-l="项目">磁盘</td><td data-l="值">20 GB 或更大，如果想安装的话</td></tr><tr><td data-l="项目">3D 加速</td><td data-l="值"><strong>打开</strong>，显存给到它允许的最大值</td></tr><tr><td data-l="项目">固件</td><td data-l="值">UEFI 或 BIOS，两种都可以</td></tr></tbody></table></div>
+</section>
+<section class="step" id="vm-start"><header><span class="sn">2</span><h3>启动它</h3><label class="tick"><input type="checkbox" data-step="usb-other-9"><span>完成</span></label></header>
+<p>出现的菜单和从 U 盘启动时一样。请接着看<a href="live.html">从 U 盘试用</a>。</p>
+</section>
+<ul><li>书桌说它<a href="trouble-desk.html#cpu">正在用 CPU 运行</a>？那就是 3D 加速没有打开，或者这个虚拟机程序做不到。书桌照样能用，只是画得简单一些。</li><li><span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Alt</kbd><i>+</i><kbd>Del</kbd></span> 和一些带 <span class="keys"><kbd>Super</kbd></span> 的快捷键，会被外面的电脑接走。请打开虚拟机程序里“捕获键盘”或“发送所有按键”之类的选项。</li><li>我们是在 VMware Workstation 里测试的。其他的应该也可以，但我们没有一步一步地试过。</li></ul>
+<aside class="box try"><h4>下一步</h4>
+<p><a href="boot.html">从 U 盘启动电脑</a>。</p>
+</aside>
+</article>
+<nav class="turn"><a class="prev" href="usb-windows.html"><small>上一页</small>把 DEskos 写入 U 盘（Windows）</a><a class="next" href="boot.html"><small>下一页</small>从 U 盘启动电脑</a></nav>
+<footer class="colophon"><p class="ways"><a href="https://fyzugx.github.io/DEsk/deskos/?lang=zh">DEskos：介绍和下载</a><a href="https://fyzugx.github.io/DEsk/?lang=zh">DEsk</a><a href="https://discord.gg/bscPSCsram">社区（Discord）</a><a href="https://github.com/fyzugx/DEsk/issues">报告问题（GitHub）</a></p><p>适用于 DEskos 2026.12，带有 DEsk 0.3（测试版）。DEskos 还是测试版：有些地方还很粗糙，有些地方以后会变。本手册中的 Windows、macOS 和其他名称，归各自的所有者所有。</p></footer>
+</main>
+</div>
+<script src="../manual.js?d77ccba7" defer></script>
+</body>
+</html>

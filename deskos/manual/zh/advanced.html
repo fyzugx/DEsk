@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>给想多了解的人：终端、文件、自己的快捷键 — DEskos 使用手册</title>
+<meta name="description" content="这一页，谁都可以不读。它是给喜欢掀开盖子看看的人准备的：什么东西放在哪里，怎样自己动手改，怎样不重新安装就从头开始。">
+
+<meta name="theme-color" content="#1a0f08">
+<link rel="icon" href="../art/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../advanced.html"><link rel="alternate" hreflang="ja" href="../ja/advanced.html"><link rel="alternate" hreflang="zh" href="../zh/advanced.html"><link rel="alternate" hreflang="ko" href="../ko/advanced.html"><link rel="alternate" hreflang="es" href="../es/advanced.html"><link rel="alternate" hreflang="fr" href="../fr/advanced.html"><link rel="alternate" hreflang="de" href="../de/advanced.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&display=swap">
+<link rel="stylesheet" href="../manual.css?aaec634b">
+</head>
+<body class="p-user pg-advanced" data-root="../" data-lang="zh">
+<a class="skip" href="#main">跳到正文</a>
+<header class="bar"><div class="in">
+<button type="button" class="menu" aria-label="目录" aria-expanded="false"><i></i><i></i><i></i></button>
+<a class="brand" href="index.html"><b>DEskos</b><span>手册</span></a>
+<form class="find" role="search"><input type="search" placeholder="在手册中搜索" aria-label="在手册中搜索" autocomplete="off" spellcheck="false"><div class="hits" hidden></div></form>
+<div class="langs"><label class="langsel" title="语言"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2.2 2 10.8 0 13M8 1.5c-2 2.2-2 10.8 0 13"/></svg><select aria-label="语言" autocomplete="off"><option value="../advanced.html" lang="en">English</option><option value="../ja/advanced.html" lang="ja">日本語</option><option value="../zh/advanced.html" lang="zh-Hans" selected>简体中文</option><option value="../ko/advanced.html" lang="ko">한국어</option><option value="../es/advanced.html" lang="es">Español</option><option value="../fr/advanced.html" lang="fr">Français</option><option value="../de/advanced.html" lang="de">Deutsch</option></select></label><noscript><a href="../advanced.html" lang="en">English</a> <a href="../ja/advanced.html" lang="ja">日本語</a> <a href="../ko/advanced.html" lang="ko">한국어</a> <a href="../es/advanced.html" lang="es">Español</a> <a href="../fr/advanced.html" lang="fr">Français</a> <a href="../de/advanced.html" lang="de">Deutsch</a></noscript></div>
+</div></header>
+<div class="desk">
+<aside class="toc" id="toc" aria-label="目录"><div class="card"><section class="p-start"><h2>从这里开始</h2><ol><li><a href="index.html"><span>0</span>目录</a></li><li><a href="quick.html"><span>1</span>快速开始</a></li></ol></section><section class="p-setup"><h2>安装指南</h2><ol><li><a href="before.html"><span>2</span>开始之前</a></li><li><a href="download.html"><span>3</span>下载 DEskos</a></li><li><a href="usb-windows.html"><span>4</span>写入 U 盘（Windows）</a></li><li><a href="usb-other.html"><span>5</span>写入 U 盘（macOS 和 Linux）</a></li><li><a href="boot.html"><span>6</span>从 U 盘启动</a></li><li><a href="live.html"><span>7</span>从 U 盘试用</a></li><li><a href="install.html"><span>8</span>安装 DEskos</a></li><li><a href="dualboot.html"><span>9</span>与 Windows 并存</a></li><li><a href="first-start.html"><span>10</span>第一次启动</a></li><li><a href="after.html"><span>11</span>更进一步</a></li><li><a href="remove.html"><span>12</span>移除 DEskos</a></li></ol></section><section class="p-user"><h2>使用指南</h2><ol><li><a href="desk.html"><span>13</span>书桌</a></li><li><a href="pointer.html"><span>14</span>鼠标、触摸板、手指、笔</a></li><li><a href="windows.html"><span>15</span>窗口</a></li><li><a href="drawer.html"><span>16</span>抽屉</a></li><li><a href="shelf.html"><span>17</span>书架</a></li><li><a href="post.html"><span>18</span>信箱</a></li><li><a href="panel.html"><span>19</span>控制面板</a></li><li><a href="clock.html"><span>20</span>时钟</a></li><li><a href="settings.html"><span>21</span>外壳设置</a></li><li><a href="devices.html"><span>22</span>设备</a></li><li><a href="look.html"><span>23</span>外观和材质</a></li><li><a href="blueprint.html"><span>24</span>设计图</a></li><li><a href="desks.html"><span>25</span>好几张书桌</a></li><li><a href="games.html"><span>26</span>游戏</a></li><li><a href="tools.html"><span>27</span>小工具</a></li><li><a href="camera.html"><span>28</span>相机</a></li><li><a href="programs.html"><span>29</span>程序</a></li><li><a href="lock.html"><span>30</span>锁定和电源</a></li><li><a href="update.html"><span>31</span>更新、备份</a></li><li><a href="keys.html"><span>32</span>快捷键和手势</a></li><li class="on"><a href="advanced.html" aria-current="page"><span>33</span>高级用法</a></li></ol></section><section class="p-trouble"><h2>疑难解答</h2><ol><li><a href="trouble-start.html"><span>34</span>启动不了</a></li><li><a href="trouble-install.html"><span>35</span>安装</a></li><li><a href="trouble-desk.html"><span>36</span>书桌</a></li><li><a href="trouble-hardware.html"><span>37</span>设备</a></li><li><a href="report.html"><span>38</span>求助和报告</a></li><li><a href="faq.html"><span>39</span>常见问题</a></li><li><a href="glossary.html"><span>40</span>名词解释</a></li><li><a href="specs.html"><span>41</span>规格和数字</a></li></ol></section><p class="all"><a href="print.html">整本手册合成一页（用来打印或保存）</a></p></div></aside>
+<main id="main" class="sheet" tabindex="-1">
+<div class="kicker">使用指南 <b>33</b></div>
+<h1>给想多了解的人：终端、文件、自己的快捷键</h1>
+<p class="lead">这一页，谁都可以不读。它是给喜欢掀开盖子看看的人准备的：什么东西放在哪里，怎样自己动手改，怎样不重新安装就从头开始。</p>
+<details class="here" open><summary>本页内容</summary><ul><li class="l2"><a href="#terminal">终端</a></li><li class="l2"><a href="#places">东西都放在哪里</a></li><li class="l2"><a href="#shell-conf">设置文件</a></li><li class="l2"><a href="#keys">你自己的快捷键</a></li><li class="l2"><a href="#shelves">把程序放到另一本活页夹里</a></li><li class="l2"><a href="#commands">书桌的命令</a></li><li class="l2"><a href="#language">换一种语言，换一个名称</a></li><li class="l2"><a href="#starting-over">重新开始</a></li><li class="l3"><a href="#step-1">1. 只重置书桌的设置</a></li><li class="l3"><a href="#step-2">2. 连房间也一起重置</a></li><li class="l3"><a href="#step-3">3. 一切都回到第一天的样子</a></li><li class="l2"><a href="#made-of">DEskos 是由什么做成的？</a></li></ul></details>
+<article>
+<h2 id="terminal">终端<a class="hash" href="#terminal" aria-hidden="true">#</a></h2>
+<p><span class="keys"><kbd>Super</kbd><i>+</i><kbd>Enter</kbd></span> 打开它。这是一个用打字代替点击的窗口。有些事，用它最省事；网上的帮助也常常是给它写的，因为一行字可以复制，十次点击却不行。</p>
+<div class="tw"><table><tbody><tr><td>复制、粘贴</td><td><span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Shift</kbd><i>+</i><kbd>C</kbd></span>、<span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Shift</kbd><i>+</i><kbd>V</kbd></span>。或者用鼠标选中，再点击中键</td></tr><tr><td>上一行命令</td><td><span class="keys"><kbd>↑</kbd></span></td></tr><tr><td>替你把名称补全</td><td><span class="keys"><kbd>Tab</kbd></span>；按两次，列出所有可能的</td></tr><tr><td>停下正在运行的东西</td><td><span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>C</kbd></span></td></tr><tr><td>离开</td><td><code>exit</code>，或者 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>D</kbd></span></td></tr></tbody></table></div>
+<p>写在一行最前面的 <code>sudo</code>，意思是：用管理员的权限来做。它会问你自己的密码，你输入的时候，屏幕上什么都不显示。</p>
+<aside class="box warn"><h4>从网上看来的命令</h4>
+<p>按 <span class="keys"><kbd>Enter</kbd></span> 之前，先读一读这一行是做什么的，前面有 <code>sudo</code> 的更要读。看不懂，就问问别人。不要因为一个陌生人这么说，就输入带有 <code>rm -rf</code> 或 <code>dd</code> 的命令。</p>
+</aside>
+<h2 id="places">东西都放在哪里<a class="hash" href="#places" aria-hidden="true">#</a></h2>
+<p>你的主文件夹里，是你熟悉的那些文件夹。程序要记住的一切，都在隐藏的文件夹里，它们的名称以一个点开头。在文件管理器里按 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>H</kbd></span>，就能看到它们。</p>
+<div class="tw"><table><thead><tr><th>位置</th><th>里面是什么</th></tr></thead><tbody><tr><td data-l="位置"><code>~/.config/desk/shell.conf</code></td><td data-l="里面是什么">书桌的全部设置</td></tr><tr><td data-l="位置"><code>~/.config/desk/</code></td><td data-l="里面是什么">抽屉里放的东西、收藏、桌垫、屏幕的排列</td></tr><tr><td data-l="位置"><code>~/.local/share/desk/notebook/</code></td><td data-l="里面是什么">笔记本的每一页</td></tr><tr><td data-l="位置"><code>~/.local/share/desk/</code></td><td data-l="里面是什么">日历、便笺、计算器的纸带</td></tr><tr><td data-l="位置"><code>~/.local/state/desk/session.log</code></td><td data-l="里面是什么">你登录以后，书桌说过的话；<code>session.log.old</code> 是上一次的</td></tr><tr><td data-l="位置"><code>~/.cache/desk/</code></td><td data-l="里面是什么">做好的房间。可以删除；它会重新做一个</td></tr><tr><td data-l="位置"><code>/etc/xdg/desk/shell.conf</code></td><td data-l="里面是什么">对这台电脑上所有人都有效的设置</td></tr><tr><td data-l="位置"><code>/var/log/deskos-install.log</code></td><td data-l="里面是什么">安装过程的记录</td></tr></tbody></table></div>
+<p>（<code>~</code> 代表你的主文件夹。）</p>
+<h2 id="shell-conf">设置文件<a class="hash" href="#shell-conf" aria-hidden="true">#</a></h2>
+<p>你在外壳设置里做的一切，最后都写在 <code>~/.config/desk/shell.conf</code> 里，一样东西一行。你也可以自己在里面写；书桌一秒钟之内就会照着改（以 # 开头的行只是备注）。</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>graphics = high
+lamp = left
+desks = 2
+corner_style = simple
+# a line like this one is only a remark</code></pre></div>
+<p>写错了一行，什么也不会坏。那一行会被跳过，原因写在 <code>session.log</code> 里。所有的项目和它们的值：<a class="ext" href="https://github.com/fyzugx/DEsk/blob/main/docs/CONFIGURATION.md" target="_blank" rel="noopener">参考手册（英文）</a>。</p>
+<h2 id="keys">你自己的快捷键<a class="hash" href="#keys" aria-hidden="true">#</a></h2>
+<p><strong>更改书桌的某个快捷键</strong>，或者去掉它：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>shortcut.terminal = Ctrl+Alt+t
+shortcut.settings = Super+comma
+shortcut.fold = none</code></pre></div>
+<p><strong>用快捷键启动一个程序</strong>，最多 24 个：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>launch.Super+s = desk-calculator.desktop
+launch.Super+e = xdg-open ~/文档
+launch.Super+Shift+f = firefox-esr --private-window</code></pre></div>
+<p>右边写的是 <code>/usr/share/applications</code> 里某个启动文件的名称，或者你会在终端里输入的一行命令。如果这个快捷键原来有别的作用，那个作用就没有了；同一个键写了几行时，以最后一行为准。按住 <span class="keys"><kbd>Super</kbd></span>，在<a href="keys.html">那张卡片</a>上也能看到你自己的快捷键。</p>
+<p>可以改的有：<code>terminal</code>、<code>lock</code>、<code>close</code>、<code>next_program</code>、<code>fold</code>、<code>fullscreen</code>、<code>left_half</code>、<code>right_half</code>、<code>drawer</code>、<code>bookcase</code>、<code>control_panel</code>、<code>post_box</code>、<code>clipboard</code>、<code>screens</code>、<code>camera</code>、<code>settings</code>、<code>desk_previous</code>、<code>desk_next</code>、<code>desk_1</code> 到 <code>desk_4</code>、<code>move_to_previous_desk</code>、<code>move_to_next_desk</code>、<code>keep_on_top</code>、<code>quiet</code>、<code>game_space</code>、<code>game_chat</code>。</p>
+<h2 id="shelves">把程序放到另一本活页夹里<a class="hash" href="#shelves" aria-hidden="true">#</a></h2>
+<p>在 <code>~/.config/desk/shelves.conf</code> 里，一个程序写一行：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>org.kde.kate.desktop = Development</code></pre></div>
+<p>这些活页夹叫 <code>Development</code>（开发）、<code>Internet</code>（互联网）、<code>Office</code>（办公）、<code>Graphics</code>（图像）、<code>Media</code>（影音）、<code>Games</code>（游戏）、<code>Utilities</code>（工具）、<code>System</code>（系统）。</p>
+<h2 id="commands">书桌的命令<a class="hash" href="#commands" aria-hidden="true">#</a></h2>
+<div class="tw"><table><tbody><tr><td><code>desk-ctl reset</code></td><td>重新布置书桌；窗口都会留着。和按两次 <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Alt</kbd><i>+</i><kbd>Del</kbd></span> 一样</td></tr><tr><td><code>desk-ctl logout</code></td><td>注销</td></tr><tr><td><code>desk-ctl calculator</code></td><td>计算器</td></tr><tr><td><code>desk-ctl network</code></td><td>网络列表</td></tr><tr><td><code>desk-settings</code></td><td>外壳设置</td></tr><tr><td><code>desk-look</code></td><td><a href="drawer.html#looks">抽屉里东西的外观</a>，你自己做的也算</td></tr><tr><td><code>desk-mat</code></td><td><a href="look.html#mat">桌垫</a>和它的图片</td></tr><tr><td><code>desk-index</code></td><td><a href="trouble-desk.html#index">DEsk 体验指数</a>；加上 <code>--text</code>，就显示在终端里</td></tr><tr><td><code>desk-report</code></td><td>有问题的时候，做一份<a href="report.html">报告</a></td></tr></tbody></table></div>
+<h2 id="language">换一种语言，换一个名称<a class="hash" href="#language" aria-hidden="true">#</a></h2>
+<p><strong>书桌自己的文字</strong>：外壳设置 › 书桌 › <span class="ui nw">语言</span>。马上就会变。</p>
+<p><strong>连登录画面和所有程序也一起换</strong>：输入这一行，然后重启。例子里用的是法文。</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>L=fr_FR; echo "$L.UTF-8 UTF-8" | sudo tee -a /etc/locale.gen &amp;&amp; sudo locale-gen &amp;&amp; sudo update-locale LANG=$L.UTF-8</code></pre></div>
+<p><code>L=</code> 后面写你要的语言：<code>zh_CN</code>（简体中文）、<code>en_US</code>、<code>en_GB</code>、<code>ja_JP</code>、<code>ko_KR</code>、<code>es_ES</code>、<code>fr_FR</code>、<code>de_DE</code>，或者任何别的语言。书桌自己会七种语言；如果选了别的，程序会说你的语言，书桌说英文。你主文件夹里的那些文件夹，名称保持不变。Firefox 从一开始就会这七种语言；想要别的语言，像这样添加：<code>sudo apt install firefox-esr-l10n-it</code>。</p>
+<p><strong>给电脑换一个名称</strong>，在网络里用（小写字母、数字和连字符；这里是 <code>paper-desk</code>）：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>echo "127.0.1.1 paper-desk" | sudo tee -a /etc/hosts; sudo hostnamectl set-hostname paper-desk</code></pre></div>
+<h2 id="starting-over">重新开始<a class="hash" href="#starting-over" aria-hidden="true">#</a></h2>
+<p>不用重新安装。下面这几种做法，都不会碰你自己的文件。</p>
+<section class="step" id="step-1"><header><span class="sn">1</span><h3>只重置书桌的设置</h3><label class="tick"><input type="checkbox" data-step="advanced-1"><span>完成</span></label></header>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>mv ~/.config/desk ~/.config/desk.old</code></pre></div>
+<p>注销，再登录。书桌就像新的一样。想要回原来的那个，就删除新的文件夹，再把旧的改回原来的名称。</p>
+</section>
+<section class="step" id="step-2"><header><span class="sn">2</span><h3>连房间也一起重置</h3><label class="tick"><input type="checkbox" data-step="advanced-2"><span>完成</span></label></header>
+<p>如果房间看起来不对，或者灯光很奇怪：</p>
+<div class="code"><button type="button" class="copy">复制</button><pre><code>rm -r ~/.cache/desk</code></pre></div>
+<p>注销，再登录。房间会重新做一遍，只有这一次要多等一会儿。</p>
+</section>
+<section class="step" id="step-3"><header><span class="sn">3</span><h3>一切都回到第一天的样子</h3><label class="tick"><input type="checkbox" data-step="advanced-3"><span>完成</span></label></header>
+<p>在外壳设置 › 这台电脑 › <span class="ui nw">用户</span> 里新建一个用户，用它登录，看看毛病还在不在。如果没有了，原因就出在你原来的主文件夹里的某样东西上，系统并没有问题。</p>
+</section>
+<h2 id="made-of">DEskos 是由什么做成的？<a class="hash" href="#made-of" aria-hidden="true">#</a></h2>
+<ul><li>系统是 <strong>Debian 13</strong>，用的是 Debian 自己的程序和更新。网上写给 Debian 的内容，在这里也适用。</li><li>书桌是 <a class="ext" href="https://github.com/fyzugx/DEsk" target="_blank" rel="noopener">DEsk</a>，一个 Wayland 桌面环境，用 MIT 许可证开放源代码。</li><li>较老的、为 X11 做的程序，它们的窗口通过 Xwayland 运行。你不会察觉到，只有一点不同：把东西从这样的窗口里拖到新式的窗口里，是不行的。</li><li>旁边还可以再住一个别的桌面环境。登录时，钥匙上的小牌会写着这扇门通向哪一个；点击小牌就能换。<a href="faq.html#other-desktop">怎样添加</a></li></ul>
+</article>
+<nav class="turn"><a class="prev" href="keys.html"><small>上一页</small>所有的快捷键和手势</a><a class="next" href="trouble-start.html"><small>下一页</small>启动不了</a></nav>
+<footer class="colophon"><p class="ways"><a href="https://fyzugx.github.io/DEsk/deskos/?lang=zh">DEskos：介绍和下载</a><a href="https://fyzugx.github.io/DEsk/?lang=zh">DEsk</a><a href="https://discord.gg/bscPSCsram">社区（Discord）</a><a href="https://github.com/fyzugx/DEsk/issues">报告问题（GitHub）</a></p><p>适用于 DEskos 2026.12，带有 DEsk 0.3（测试版）。DEskos 还是测试版：有些地方还很粗糙，有些地方以后会变。本手册中的 Windows、macOS 和其他名称，归各自的所有者所有。</p></footer>
+</main>
+</div>
+<script src="../manual.js?d77ccba7" defer></script>
+</body>
+</html>

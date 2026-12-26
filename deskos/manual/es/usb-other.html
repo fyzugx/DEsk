@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pasar DEskos a una memoria USB (macOS y Linux) — El manual de DEskos</title>
+<meta name="description" content="La misma memoria, preparada en un Mac o en un ordenador que ya funciona con Linux.">
+
+<meta name="theme-color" content="#1a0f08">
+<link rel="icon" href="../art/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../usb-other.html"><link rel="alternate" hreflang="ja" href="../ja/usb-other.html"><link rel="alternate" hreflang="zh" href="../zh/usb-other.html"><link rel="alternate" hreflang="ko" href="../ko/usb-other.html"><link rel="alternate" hreflang="es" href="../es/usb-other.html"><link rel="alternate" hreflang="fr" href="../fr/usb-other.html"><link rel="alternate" hreflang="de" href="../de/usb-other.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&display=swap">
+<link rel="stylesheet" href="../manual.css?aaec634b">
+</head>
+<body class="p-setup pg-usb-other" data-root="../" data-lang="es">
+<a class="skip" href="#main">Saltar al texto</a>
+<header class="bar"><div class="in">
+<button type="button" class="menu" aria-label="Contenido" aria-expanded="false"><i></i><i></i><i></i></button>
+<a class="brand" href="index.html"><b>DEskos</b><span>Manual</span></a>
+<form class="find" role="search"><input type="search" placeholder="Buscar en el manual" aria-label="Buscar en el manual" autocomplete="off" spellcheck="false"><div class="hits" hidden></div></form>
+<div class="langs"><label class="langsel" title="Idioma"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2.2 2 10.8 0 13M8 1.5c-2 2.2-2 10.8 0 13"/></svg><select aria-label="Idioma" autocomplete="off"><option value="../usb-other.html" lang="en">English</option><option value="../ja/usb-other.html" lang="ja">日本語</option><option value="../zh/usb-other.html" lang="zh-Hans">简体中文</option><option value="../ko/usb-other.html" lang="ko">한국어</option><option value="../es/usb-other.html" lang="es" selected>Español</option><option value="../fr/usb-other.html" lang="fr">Français</option><option value="../de/usb-other.html" lang="de">Deutsch</option></select></label><noscript><a href="../usb-other.html" lang="en">English</a> <a href="../ja/usb-other.html" lang="ja">日本語</a> <a href="../zh/usb-other.html" lang="zh-Hans">简体中文</a> <a href="../ko/usb-other.html" lang="ko">한국어</a> <a href="../fr/usb-other.html" lang="fr">Français</a> <a href="../de/usb-other.html" lang="de">Deutsch</a></noscript></div>
+</div></header>
+<div class="desk">
+<aside class="toc" id="toc" aria-label="Contenido"><div class="card"><section class="p-start"><h2>Empieza aquí</h2><ol><li><a href="index.html"><span>0</span>Contenido</a></li><li><a href="quick.html"><span>1</span>Inicio rápido</a></li></ol></section><section class="p-setup"><h2>Guía de instalación</h2><ol><li><a href="before.html"><span>2</span>Antes de empezar</a></li><li><a href="download.html"><span>3</span>Descargar DEskos</a></li><li><a href="usb-windows.html"><span>4</span>La memoria USB en Windows</a></li><li class="on"><a href="usb-other.html" aria-current="page"><span>5</span>La memoria USB en macOS y Linux</a></li><li><a href="boot.html"><span>6</span>Arrancar desde la memoria</a></li><li><a href="live.html"><span>7</span>Probarlo</a></li><li><a href="install.html"><span>8</span>Instalar</a></li><li><a href="dualboot.html"><span>9</span>Junto a Windows</a></li><li><a href="first-start.html"><span>10</span>Primer arranque</a></li><li><a href="after.html"><span>11</span>Extras</a></li><li><a href="remove.html"><span>12</span>Quitar DEskos</a></li></ol></section><section class="p-user"><h2>Guía de uso</h2><ol><li><a href="desk.html"><span>13</span>El escritorio</a></li><li><a href="pointer.html"><span>14</span>Ratón, panel táctil, dedo, lápiz</a></li><li><a href="windows.html"><span>15</span>Ventanas</a></li><li><a href="drawer.html"><span>16</span>El cajón</a></li><li><a href="shelf.html"><span>17</span>La estantería</a></li><li><a href="post.html"><span>18</span>El buzón</a></li><li><a href="panel.html"><span>19</span>El Panel de control</a></li><li><a href="clock.html"><span>20</span>El reloj</a></li><li><a href="settings.html"><span>21</span>Ajustes del shell</a></li><li><a href="devices.html"><span>22</span>Dispositivos</a></li><li><a href="look.html"><span>23</span>Aspecto y materiales</a></li><li><a href="blueprint.html"><span>24</span>El plano</a></li><li><a href="desks.html"><span>25</span>Varios escritorios</a></li><li><a href="games.html"><span>26</span>Juegos</a></li><li><a href="tools.html"><span>27</span>Herramientas pequeñas</a></li><li><a href="camera.html"><span>28</span>La cámara</a></li><li><a href="programs.html"><span>29</span>Programas</a></li><li><a href="lock.html"><span>30</span>Bloquear y apagar</a></li><li><a href="update.html"><span>31</span>Actualizaciones, copias</a></li><li><a href="keys.html"><span>32</span>Teclas y gestos</a></li><li><a href="advanced.html"><span>33</span>Para usuarios avanzados</a></li></ol></section><section class="p-trouble"><h2>Solución de problemas</h2><ol><li><a href="trouble-start.html"><span>34</span>No arranca</a></li><li><a href="trouble-install.html"><span>35</span>Instalar</a></li><li><a href="trouble-desk.html"><span>36</span>El escritorio</a></li><li><a href="trouble-hardware.html"><span>37</span>Dispositivos</a></li><li><a href="report.html"><span>38</span>Pedir ayuda, avisar</a></li><li><a href="faq.html"><span>39</span>Preguntas</a></li><li><a href="glossary.html"><span>40</span>Palabras</a></li><li><a href="specs.html"><span>41</span>Datos y cifras</a></li></ol></section><p class="all"><a href="print.html">Todo el manual en una sola página (para imprimir o guardar)</a></p></div></aside>
+<main id="main" class="sheet" tabindex="-1">
+<div class="kicker">Guía de instalación <b>5</b></div>
+<h1>Pasar DEskos a una memoria USB (macOS y Linux)</h1>
+<p class="lead">La misma memoria, preparada en un Mac o en un ordenador que ya funciona con Linux.</p>
+<dl class="facts"><div><dt>Tiempo</dt><dd>De 5 a 15 minutos</dd></div><div><dt>Necesitas</dt><dd>El archivo <code>DEskos-2026.12-amd64.iso</code> y una memoria USB de 8 GB o más</dd></div><div><dt>Conviene saber</dt><dd>Se borrará todo lo que haya en la memoria</dd></div></dl><details class="here" open><summary>En esta página</summary><ul><li class="l2"><a href="#linux-disks">En Linux, con el ratón</a></li><li class="l2"><a href="#linux-dd">En Linux, con un solo comando</a></li><li class="l3"><a href="#step-1">1. Averigua cómo se llama la memoria</a></li><li class="l3"><a href="#step-2">2. Suéltala</a></li><li class="l3"><a href="#step-3">3. Graba el archivo</a></li><li class="l2"><a href="#macos">En un Mac</a></li><li class="l3"><a href="#mac-find">1. Averigua cómo se llama la memoria</a></li><li class="l3"><a href="#mac-unmount">2. Suéltala</a></li><li class="l3"><a href="#mac-write">3. Graba el archivo</a></li><li class="l3"><a href="#mac-eject">4. Sácala</a></li><li class="l2"><a href="#vm">Sin ninguna memoria: en una máquina virtual</a></li><li class="l3"><a href="#vm-new">1. Crea una máquina nueva</a></li><li class="l3"><a href="#vm-start">2. Arráncala</a></li></ul></details>
+<article>
+<p>Cómo preparar la memoria en Windows se explica en <a href="usb-windows.html">su propio capítulo</a>. Una memoria preparada en cualquiera de los tres sistemas es la misma, y arranca cualquier PC que pueda con DEskos.</p>
+<aside class="box danger"><h4>En dos de estas formas eres tú quien dice cuál es el disco</h4>
+<p>Un comando al que se le da el disco equivocado borra el disco equivocado, en el acto y para siempre. Antes de empezar, desconecta todas las demás memorias USB y todos los discos externos, y lee dos veces el tamaño del disco antes de pulsar <span class="keys"><kbd>Intro</kbd></span>.</p>
+</aside>
+<h2 id="linux-disks">En Linux, con el ratón<a class="hash" href="#linux-disks" aria-hidden="true">#</a></h2>
+<p>La mayoría de los escritorios de Linux tienen un programa llamado <strong>Discos</strong> (<code>gnome-disks</code>). DEskos también lo tiene, así que de esta forma puedes preparar además una segunda memoria desde DEskos.</p>
+<ol><li>Conecta la memoria y abre <span class="ui">Discos</span>.</li><li>Elige la memoria en la lista de la izquierda. El tamaño y el fabricante te dicen cuál es.</li><li>Abre el menú de los tres puntos, arriba a la derecha, y elige <span class="ui">Restaurar imagen de disco…</span>.</li><li>Elige <code>DEskos-2026.12-amd64.iso</code>; después, <span class="ui">Iniciar la restauración…</span> y <span class="ui">Restaurar</span>. El programa te pide la contraseña.</li><li>Espera a que la barra se llene y pulsa el botón de expulsar que hay junto al nombre de la memoria.</li></ol>
+<figure class="shot" id="fig-disks-restore"><div class="pic" style="max-width:732px"><img src="../img/os-es-disks-menu-fb8e8d8c.webp" width="732" height="482" loading="lazy" decoding="async" alt="El programa Discos, aquí en el propio DEskos."><svg class="marks" viewBox="0 0 732.0 482.0" preserveAspectRatio="none" aria-hidden="true"><path data-n="1" d="M26.9 170.4 L230.6 169.8 L230.3 215.5 L26.9 215.0 L29.4 166.3"/><path data-n="2" d="M629.6 36.9Q635.6 35.4 638.7 35.4Q641.8 35.4 644.8 36.1Q647.8 36.8 650.5 38.2Q653.3 39.5 655.5 41.6Q657.7 43.6 659.1 46.2Q660.5 48.7 661.0 51.5Q661.5 54.3 661.1 57.1Q660.7 59.8 659.7 62.4Q658.6 65.0 657.0 67.3Q655.4 69.6 653.3 71.6Q651.1 73.6 648.4 75.1Q645.7 76.6 642.5 77.3Q639.3 78.1 636.1 77.7Q632.8 77.4 629.8 76.1Q626.9 74.8 624.6 72.8Q622.3 70.7 620.7 68.2Q619.1 65.8 618.2 63.1Q617.2 60.4 616.9 57.7Q616.6 54.9 616.9 52.1Q617.3 49.3 618.4 46.6Q619.6 43.9 621.7 41.6Q623.7 39.3 626.4 37.7Q629.1 36.1 632.3 35.3Q635.4 34.5 638.6 34.5Q641.9 34.4 645.0 35.2"/></svg><b class="n" data-n="1" style="left:2.03%;top:40.04%">1</b><b class="n" data-n="2" style="left:87.30%;top:4.56%">2</b></div><div class="under"><ol class="legend"><li data-n="1"><b class="nb">1</b><span>La memoria, en la lista de discos. Fíjate en el tamaño.</span></li><li data-n="2"><b class="nb">2</b><span>El menú donde está <span class="ui">Restaurar imagen de disco…</span>.</span></li></ol><figcaption><span class="no">Fig. 5-1</span> El programa <span class="ui">Discos</span>, aquí en el propio DEskos.</figcaption></div></figure>
+<h2 id="linux-dd">En Linux, con un solo comando<a class="hash" href="#linux-dd" aria-hidden="true">#</a></h2>
+<section class="step" id="step-1"><header><span class="sn">1</span><h3>Averigua cómo se llama la memoria</h3><label class="tick"><input type="checkbox" data-step="usb-other-1"><span>Hecho</span></label></header>
+<p>Conecta la memoria y pide la lista de los discos:</p>
+<div class="code"><button type="button" class="copy">Copiar</button><pre><code>lsblk -o NAME,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS</code></pre></div>
+<p>La memoria es la línea que tiene <code>usb</code> en la columna TRAN y el tamaño correcto, por ejemplo <code>sdb</code> con <code>14.9G</code>. Debajo salen sus partes, como <code>sdb1</code> y las siguientes: lo que quieres es <strong>la memoria entera</strong>, sin número al final.</p>
+</section>
+<section class="step" id="step-2"><header><span class="sn">2</span><h3>Suéltala</h3><label class="tick"><input type="checkbox" data-step="usb-other-2"><span>Hecho</span></label></header>
+<p>Si alguna de sus partes tiene algo en la última columna, la memoria está abierta en algún sitio. Ciérrala, con el nombre de tu memoria en lugar de <code>sdX</code>:</p>
+<div class="code"><button type="button" class="copy">Copiar</button><pre><code>sudo umount /dev/sdX?*</code></pre></div>
+</section>
+<section class="step" id="step-3"><header><span class="sn">3</span><h3>Graba el archivo</h3><label class="tick"><input type="checkbox" data-step="usb-other-3"><span>Hecho</span></label></header>
+<div class="code"><button type="button" class="copy">Copiar</button><pre><code>sudo dd if=~/Downloads/DEskos-2026.12-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync</code></pre></div>
+<p>Otra vez con el nombre de tu memoria en lugar de <code>sdX</code> y, en un Linux en español, con <code>Descargas</code> en lugar de <code>Downloads</code>. El comando va contando lo que ha grabado; cuando llega a unos 2,0 GB y vuelve a aparecer la línea donde se escribe, la memoria está lista.</p>
+</section>
+<h2 id="macos">En un Mac<a class="hash" href="#macos" aria-hidden="true">#</a></h2>
+<p>Puedes <strong>preparar</strong> la memoria en cualquier Mac. Arrancará un PC, pero no un Mac con chip de la propia Apple (M1 y posteriores).</p>
+<section class="step" id="mac-find"><header><span class="sn">1</span><h3>Averigua cómo se llama la memoria</h3><label class="tick"><input type="checkbox" data-step="usb-other-4"><span>Hecho</span></label></header>
+<p>Abre <span class="ui">Terminal</span> (Aplicaciones, Utilidades). Conecta la memoria y escribe:</p>
+<div class="code"><button type="button" class="copy">Copiar</button><pre><code>diskutil list external physical</code></pre></div>
+<p>Responde con un bloque por cada memoria o disco externo, que empieza con un nombre como <code>/dev/disk4</code>. Comprueba el tamaño.</p>
+</section>
+<section class="step" id="mac-unmount"><header><span class="sn">2</span><h3>Suéltala</h3><label class="tick"><input type="checkbox" data-step="usb-other-5"><span>Hecho</span></label></header>
+<div class="code"><button type="button" class="copy">Copiar</button><pre><code>diskutil unmountDisk /dev/diskN</code></pre></div>
+<p>Con tu número en lugar de <code>N</code>.</p>
+</section>
+<section class="step" id="mac-write"><header><span class="sn">3</span><h3>Graba el archivo</h3><label class="tick"><input type="checkbox" data-step="usb-other-6"><span>Hecho</span></label></header>
+<div class="code"><button type="button" class="copy">Copiar</button><pre><code>sudo dd if=~/Downloads/DEskos-2026.12-amd64.iso of=/dev/rdiskN bs=4m</code></pre></div>
+<p>Fíjate en la <code>r</code> que hay delante de <code>disk</code>: hace que se grabe mucho más rápido. El Mac te pide la contraseña; mientras la escribes no se ve nada, y eso es normal. Después se queda en silencio unos minutos. <span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>T</kbd></span> muestra cuánto lleva.</p>
+</section>
+<section class="step" id="mac-eject"><header><span class="sn">4</span><h3>Sácala</h3><label class="tick"><input type="checkbox" data-step="usb-other-7"><span>Hecho</span></label></header>
+<p>Cuando vuelve la línea donde se escribe, puede que macOS diga que el disco <strong>no se puede leer</strong>. Es lo que tiene que pasar: un Mac no puede leer lo que hay en él. Elige <span class="ui">Expulsar</span>, nunca <span class="ui">Inicializar</span>.</p>
+</section>
+<aside class="box note"><h4>No lo hemos probado nosotros</h4>
+<p>Los pasos para macOS siguen la documentación de <code>diskutil</code> y de <code>dd</code>. La memoria de las imágenes de este manual se preparó en Windows y en Linux.</p>
+</aside>
+<h2 id="vm">Sin ninguna memoria: en una máquina virtual<a class="hash" href="#vm" aria-hidden="true">#</a></h2>
+<p>Una máquina virtual es un ordenador dentro de una ventana. Es una buena forma de ver DEskos sin memoria y sin reiniciar. Pero solo sirve para ese primer vistazo: el ordenador de verdad es más rápido y es el que enseña si funcionan <i class="em">tu</i> Wi-Fi y <i class="em">tu</i> sonido.</p>
+<section class="step" id="vm-new"><header><span class="sn">1</span><h3>Crea una máquina nueva</h3><label class="tick"><input type="checkbox" data-step="usb-other-8"><span>Hecho</span></label></header>
+<p>En un programa como VMware Workstation, VirtualBox o GNOME Boxes, elige «nueva máquina virtual» y dale el propio archivo ISO como disco de instalación. No hace falta grabarlo en ningún sitio.</p>
+<div class="tw"><table><thead><tr><th>Ajuste</th><th>Valor</th></tr></thead><tbody><tr><td data-l="Ajuste">Tipo de sistema</td><td data-l="Valor">Linux, Debian de 64 bits (13 o 12)</td></tr><tr><td data-l="Ajuste">Procesadores</td><td data-l="Valor">2, mejor 4</td></tr><tr><td data-l="Ajuste">Memoria</td><td data-l="Valor">4 GB; como mínimo, 2</td></tr><tr><td data-l="Ajuste">Disco</td><td data-l="Valor">20 GB o más, si quieres instalar</td></tr><tr><td data-l="Ajuste">Aceleración 3D</td><td data-l="Valor"><strong>Activada</strong>, con toda la memoria de vídeo que permita</td></tr><tr><td data-l="Ajuste">Firmware</td><td data-l="Valor">UEFI o BIOS, funcionan los dos</td></tr></tbody></table></div>
+</section>
+<section class="step" id="vm-start"><header><span class="sn">2</span><h3>Arráncala</h3><label class="tick"><input type="checkbox" data-step="usb-other-9"><span>Hecho</span></label></header>
+<p>Sale el mismo menú que desde una memoria. Sigue con <a href="live.html">Probarlo</a>.</p>
+</section>
+<ul><li>¿El escritorio dice que está <a href="trouble-desk.html#cpu">funcionando con la CPU</a>? Entonces la aceleración 3D está desactivada, o el programa no la tiene. Funciona igualmente, con un dibujo más sencillo.</li><li><span class="keys"><kbd>Ctrl</kbd><i>+</i><kbd>Alt</kbd><i>+</i><kbd>Supr</kbd></span> y algunas teclas con <span class="keys"><kbd>Super</kbd></span> se las queda el ordenador de fuera. Activa lo que el programa llame «capturar el teclado» o «enviar todas las teclas».</li><li>Nosotros probamos con VMware Workstation. Los demás también deberían servir, pero no los hemos probado paso a paso.</li></ul>
+<aside class="box try"><h4>Lo siguiente</h4>
+<p><a href="boot.html">Arrancar el ordenador desde la memoria</a>.</p>
+</aside>
+</article>
+<nav class="turn"><a class="prev" href="usb-windows.html"><small>Anterior</small>Pasar DEskos a una memoria USB (Windows)</a><a class="next" href="boot.html"><small>Siguiente</small>Arrancar el ordenador desde la memoria USB</a></nav>
+<footer class="colophon"><p class="ways"><a href="https://fyzugx.github.io/DEsk/deskos/?lang=es">DEskos: la página y la descarga</a><a href="https://fyzugx.github.io/DEsk/?lang=es">DEsk</a><a href="https://discord.gg/bscPSCsram">Comunidad (Discord)</a><a href="https://github.com/fyzugx/DEsk/issues">Problemas (GitHub)</a></p><p>Para DEskos 2026.12 con DEsk 0.3 (beta). DEskos es una beta: hay cosas sin pulir, y algunas cambiarán. Windows, macOS y los demás nombres que aparecen en este manual pertenecen a sus propietarios.</p></footer>
+</main>
+</div>
+<script src="../manual.js?d77ccba7" defer></script>
+</body>
+</html>
